@@ -1,8 +1,12 @@
 /*
  * pad_wgi.c: game controllers that are not XInput devices, through Windows.Gaming.Input's
  * RawGameController (DualShock, DualSense, Switch Pro, 8BitDo in D or S mode, other HID pads).
- * XInput pads are read by host_windows.c and left out here (Windows.Gaming.Input also lists
- * them, as Gamepads). A raw controller is a controller only when SDL_GameControllerDB
+ * XInput pads are read by host_windows.c and left out here: a device XInput reads has "IG_" in
+ * its HID device path, as RawInput lists it, so a raw controller whose vendor and product are
+ * such a device's is XInput's. Windows.Gaming.Input also offers other pads as Gamepads (a DualSense
+ * on some Windows 11 systems), which XInput never reads: taking every Gamepad as XInput's left
+ * them read by neither. A Microsoft pad offered as a Gamepad is
+ * taken as XInput's too, as before; without RawInput's list, every Gamepad is. A raw controller is a controller only when SDL_GameControllerDB
  * (pad_db_windows.h) lists its vendor and product; its buttons, axes and switches are then read
  * through that entry's layout (pad pad_map.h).
  *
@@ -33,7 +37,7 @@ typedef __FIVectorView_1_Windows__CGaming__CInput__CRawGameController IView;
 typedef __FIEventHandler_1_Windows__CGaming__CInput__CRawGameController IHandler;
 typedef __x_ABI_CWindows_CGaming_CInput_CGameControllerSwitchPosition SwitchPos;
 
-enum { SLOTS = 4, MAX_BUTTONS = 64, MAX_AXES = 16, MAX_SWITCHES = 4 };
+enum { SLOTS = 4, MAX_BUTTONS = 64, MAX_AXES = 16, MAX_SWITCHES = 4, MAX_XINPUT = 32 };
 
 static HRESULT (WINAPI *p_init)(RO_INIT_TYPE);
 static HRESULT (WINAPI *p_factory)(HSTRING, REFIID, void **);
@@ -43,6 +47,8 @@ static PCWSTR (WINAPI *p_raw)(HSTRING, UINT32 *);
 static IStatics *statics;
 static IGamepadStatics2 *gamepads;
 static int state;                       /* 0 not tried, 1 ready, -1 not available */
+static struct { UINT16 vid, pid; } xinput_dev[MAX_XINPUT];  /* the devices XInput reads (RawInput's "IG_" paths) */
+static int nxinput = -1;                /* -1: RawInput's list not read */
 static ULONGLONG next_list;
 
 static struct slot {
@@ -125,27 +131,100 @@ static void slot_free(struct slot *s)
     memset(s, 0, sizeof *s);
 }
 
+/* the hex number after `tag` in a device path, -1 when none */
+static int path_hex(const char *path, const char *tag)
+{
+    const char *at = strstr(path, tag);
+    unsigned v = 0;
+    int i;
+    if (!at)
+        return -1;
+    at += strlen(tag);
+    for (i = 0; i < 4; i++) {
+        char c = at[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            return -1;
+        v = v << 4 | (unsigned)d;
+    }
+    return (int)v;
+}
+
+/* the vendors and products of the HID devices XInput reads: RawInput's whose path has "IG_" */
+static void xinput_list(void)
+{
+    static RAWINPUTDEVICELIST list[256];
+    UINT n = 0, i;
+    nxinput = -1;
+    if (GetRawInputDeviceList(NULL, &n, sizeof *list) != 0)
+        return;
+    if (n > sizeof list / sizeof *list)
+        n = sizeof list / sizeof *list;
+    n = GetRawInputDeviceList(list, &n, sizeof *list);
+    if (n == (UINT)-1)
+        return;
+    nxinput = 0;
+    for (i = 0; i < n && nxinput < MAX_XINPUT; i++) {
+        char path[512];
+        UINT len = sizeof path;
+        int vid, pid;
+        if (list[i].dwType != RIM_TYPEHID)
+            continue;
+        if (GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICENAME, path, &len) == (UINT)-1)
+            continue;
+        path[sizeof path - 1] = 0;
+        if (!strstr(path, "IG_") && !strstr(path, "ig_"))
+            continue;
+        vid = path_hex(path, "VID_");
+        pid = path_hex(path, "PID_");
+        if (vid < 0)
+            vid = path_hex(path, "vid_");
+        if (pid < 0)
+            pid = path_hex(path, "pid_");
+        if (vid < 0 || pid < 0)
+            continue;
+        xinput_dev[nxinput].vid = (UINT16)vid;
+        xinput_dev[nxinput].pid = (UINT16)pid;
+        nxinput++;
+    }
+}
+
+/* whether a raw controller is one XInput reads (host_windows.c has it) */
+static int is_xinput(IRaw *raw, UINT16 vid, UINT16 pid)
+{
+    IGameCtl *gc = NULL;
+    int gamepad = 0, i;
+    if (SUCCEEDED(raw->lpVtbl->QueryInterface(raw, &IID___x_ABI_CWindows_CGaming_CInput_CIGameController, (void **)&gc)) && gc && gamepads) {
+        IGamepad *gp = NULL;
+        gamepads->lpVtbl->FromGameController(gamepads, gc, &gp);
+        if (gp) {
+            gamepad = 1;
+            gp->lpVtbl->Release(gp);
+        }
+    }
+    if (gc)
+        gc->lpVtbl->Release(gc);
+    if (nxinput < 0)                    /* no RawInput list: every Gamepad, as before */
+        return gamepad;
+    for (i = 0; i < nxinput; i++)
+        if (xinput_dev[i].vid == vid && xinput_dev[i].pid == pid)
+            return 1;
+    return gamepad && vid == 0x045E;
+}
+
 /* the controller's key (the system's id, or its vendor and product when it gives none), 0 if it
    is an XInput pad or not in the table */
 static int acceptable(IRaw *raw, int ordinal, struct slot *s)
 {
-    IGameCtl *gc = NULL;
     IRaw2 *raw2 = NULL;
     UINT16 vid = 0, pid = 0;
     INT32 n;
     char id[80] = "", name[64] = "";
     int ok = 0;
-    if (SUCCEEDED(raw->lpVtbl->QueryInterface(raw, &IID___x_ABI_CWindows_CGaming_CInput_CIGameController, (void **)&gc)) && gc && gamepads) {
-        IGamepad *gp = NULL;
-        gamepads->lpVtbl->FromGameController(gamepads, gc, &gp);
-        gc->lpVtbl->Release(gc);
-        if (gp) {                       /* an XInput pad: host_windows.c has it */
-            gp->lpVtbl->Release(gp);
-            return 0;
-        }
-    }
     raw->lpVtbl->get_HardwareVendorId(raw, &vid);
     raw->lpVtbl->get_HardwareProductId(raw, &pid);
+    if (is_xinput(raw, vid, pid))       /* an XInput pad: host_windows.c has it */
+        return 0;
     if (!pad_map_find(pad_db_windows, sizeof pad_db_windows / sizeof *pad_db_windows, vid, pid, -1, &s->map))
         return 0;
     if (SUCCEEDED(raw->lpVtbl->QueryInterface(raw, &IID___x_ABI_CWindows_CGaming_CInput_CIRawGameController2, (void **)&raw2)) && raw2) {
@@ -182,6 +261,7 @@ static void refresh(void)
     int nord = 0;
     if (FAILED(statics->lpVtbl->get_RawGameControllers(statics, &view)) || !view)
         return;
+    xinput_list();
     view->lpVtbl->get_Size(view, &count);
     for (i = 0; i < count; i++) {
         IRaw *raw = NULL;
