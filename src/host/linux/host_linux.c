@@ -79,6 +79,11 @@ static int (*pXSendEvent)(Display *, XWindow, int, long, XEvent *);
 static int (*pXGetWindowProperty)(Display *, XWindow, Atom, long, long, int, Atom, Atom *, int *, unsigned long *, unsigned long *,
                                   unsigned char **);
 static int (*pXFree)(void *);
+typedef struct { unsigned long pixel; unsigned short red, green, blue; char flags, pad; } XColor;
+static unsigned long (*pXCreateBitmapFromData)(Display *, XWindow, const char *, unsigned, unsigned);
+static unsigned long (*pXCreatePixmapCursor)(Display *, unsigned long, unsigned long, XColor *, XColor *, unsigned, unsigned);
+static int (*pXDefineCursor)(Display *, XWindow, unsigned long);
+static int (*pXUndefineCursor)(Display *, XWindow);
 
 static Display *dpy;
 static XWindow win, root;
@@ -104,6 +109,11 @@ static int load_x11(void)
     /* a held key's repeats as presses alone, not a release and a press */
     pXkbSetDetectableAutoRepeat = (int (*)(Display *, int, int *))dlsym(h, "XkbSetDetectableAutoRepeat");
     pXChangeProperty = (int (*)(Display *, XWindow, Atom, Atom, int, int, const unsigned char *, int))dlsym(h, "XChangeProperty");
+    /* the blank pointer (pointer_idle): without these the pointer is never hidden */
+    pXCreateBitmapFromData = (unsigned long (*)(Display *, XWindow, const char *, unsigned, unsigned))dlsym(h, "XCreateBitmapFromData");
+    pXCreatePixmapCursor = (unsigned long (*)(Display *, unsigned long, unsigned long, XColor *, XColor *, unsigned, unsigned))dlsym(h, "XCreatePixmapCursor");
+    pXDefineCursor = (int (*)(Display *, XWindow, unsigned long))dlsym(h, "XDefineCursor");
+    pXUndefineCursor = (int (*)(Display *, XWindow))dlsym(h, "XUndefineCursor");
     return 1;
 }
 
@@ -465,6 +475,36 @@ static int vk_of(KeySym k)
     return 0;
 }
 
+/* The pointer over the game's window is hidden once it has been still (no move, no button) for POINTER_IDLE_NS, and shown at its
+   next move: a game is played with keys and pads, and a pointer left over the picture is in the way; a menu the pointer can use
+   gets it back as soon as the mouse moves. */
+#define POINTER_IDLE_NS 2000000000ull
+static uint64_t pointer_moved;          /* when the pointer last moved or a button changed (the event thread's) */
+static int pointer_hidden;
+static unsigned long blank_cursor;
+
+/* the window's pointer blank (on) or the system's (off) */
+static void pointer_blank(int on)
+{
+    if (!pXDefineCursor || !pXUndefineCursor)
+        return;
+    if (on && !blank_cursor && pXCreateBitmapFromData && pXCreatePixmapCursor) {
+        static const char none[1] = { 0 };
+        XColor black = { 0, 0, 0, 0, 0, 0 };
+        unsigned long pm = pXCreateBitmapFromData(dpy, win, none, 1, 1);
+        if (pm)
+            blank_cursor = pXCreatePixmapCursor(dpy, pm, pm, &black, &black, 0, 0);
+    }
+    if (on && !blank_cursor)
+        return;
+    if (on)
+        pXDefineCursor(dpy, win, blank_cursor);
+    else
+        pXUndefineCursor(dpy, win);
+    pointer_hidden = on;
+    pXFlush(dpy);
+}
+
 static int last_x, last_y, buttons;
 static uint8_t key_held[256];        /* by X key code: a repeat is not a new press */
 static uint8_t key_switch[256];      /* by X key code: down as the full-screen switch, its release the game's no more */
@@ -476,6 +516,8 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             host_sleep_ms(wait_ms);
         return 0;
     }
+    if (!pointer_hidden && host_ticks_ns() - pointer_moved > POINTER_IDLE_NS)
+        pointer_blank(1);           /* the window's own pointer: shown over the window alone, so no test of where it is */
     if (!pXPending(dpy)) {
         if (wait_ms && wait_ms != 0xFFFFFFFFu)
             host_sleep_ms(wait_ms);
@@ -523,6 +565,9 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
                 ev->dx = e.button.button == 7 ? 1.0f : e.button.button == 6 ? -1.0f : 0.0f;
                 return 1;
             }
+            pointer_moved = host_ticks_ns();
+            if (pointer_hidden)
+                pointer_blank(0);
             b = e.button.button == 1 ? 1 : e.button.button == 3 ? 2 : e.button.button == 2 ? 4 : 0;
             if (e.type == X_ButtonPress)
                 buttons |= b;
@@ -535,6 +580,9 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             return 1;
         }
         case X_MotionNotify:
+            pointer_moved = host_ticks_ns();
+            if (pointer_hidden)
+                pointer_blank(0);
             ev->type = HOST_EV_MOUSE;
             ev->x = (float)e.motion.x;
             ev->y = (float)e.motion.y;
