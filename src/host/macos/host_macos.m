@@ -183,6 +183,12 @@ static void key_event(uint16_t mac, int down)
 @end
 
 static NSWindow *s_win;
+/* The pointer over the game's window is hidden once it has been still (no move, no button) for POINTER_IDLE_NS, and shown at its
+   next move: a game is played with keys and pads, and a pointer left over the picture is in the way; a menu the pointer can use
+   gets it back as soon as the mouse moves. */
+#define POINTER_IDLE_NS 2000000000ull
+static uint64_t s_pointer_moved;      /* when the pointer last moved or a button changed */
+static int s_pointer_hidden;            /* hidden for this stillness: the system shows it again at the next move */
 static PortView *s_view;
 static CGColorSpaceRef s_rgb;
 static CAMetalLayer *s_layer;           /* made with the window, on the main thread */
@@ -297,6 +303,8 @@ static unsigned s_buttons;
 
 static void mouse_event(NSView *v, NSEvent *ev)
 {
+    s_pointer_moved = host_ticks_ns();
+    s_pointer_hidden = 0;
     host_event e;
     NSPoint p = [v convertPoint:[ev locationInWindow] fromView:nil];
     NSInteger n = [ev buttonNumber];
@@ -556,6 +564,12 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             [NSApp sendEvent:e];
             until = [NSDate distantPast];      /* the rest of what is queued, no more waiting */
         }
+    }
+    /* still long enough, this program in front, and the pointer over its window: hidden until it moves (the system's own rule) */
+    if (s_win && !s_pointer_hidden && host_ticks_ns() - s_pointer_moved > POINTER_IDLE_NS && [NSApp isActive] &&
+        NSPointInRect([NSEvent mouseLocation], [s_win frame])) {
+        [NSCursor setHiddenUntilMouseMoves:YES];
+        s_pointer_hidden = 1;
     }
     if (s_qh == s_qt)
         return 0;

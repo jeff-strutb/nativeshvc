@@ -151,6 +151,13 @@ static void key_event(WPARAM vk, int down)
 
 /* ---- the window ----------------------------------------------------------------- */
 static HWND s_win;
+/* The pointer over the game's window is hidden once it has been still (no move, no button) for POINTER_IDLE_NS, and shown at its
+   next move: a game is played with keys and pads, and a pointer left over the picture is in the way; a menu the pointer can use
+   gets it back as soon as the mouse moves. */
+#define POINTER_IDLE_NS 2000000000ull
+static uint64_t s_pointer_moved;      /* when the pointer last moved or a button changed */
+static int s_pointer_hidden;
+static LPARAM s_pointer_at = -1;        /* where WM_MOUSEMOVE last put it: Windows sends one with no move too */
 static void (*s_watch)(void);  /* told when the window changes size, minimised or back (the window's thread) */
 
 /* Each monitor's own pixels: a process aware only of the system's DPI is drawn at
@@ -311,8 +318,23 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: case WM_LBUTTONUP:
     case WM_RBUTTONDOWN: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP:
+        if (m != WM_MOUSEMOVE || lp != s_pointer_at) {
+            s_pointer_moved = host_ticks_ns();
+            if (s_pointer_hidden) {
+                s_pointer_hidden = 0;
+                SetCursor(LoadCursor(NULL, IDC_ARROW));
+            }
+        }
+        if (m == WM_MOUSEMOVE)
+            s_pointer_at = lp;
         pointer_event(h, wp, lp);
         return 0;
+    case WM_SETCURSOR:                /* over the picture while hidden: none */
+        if (s_pointer_hidden && LOWORD(lp) == HTCLIENT) {
+            SetCursor(NULL);
+            return TRUE;
+        }
+        break;
     case WM_MOUSEWHEEL:               /* in lines (WHEEL_DELTA a notch), positive up and right */
     case 0x020E:                      /* WM_MOUSEHWHEEL */
         e.type = HOST_EV_WHEEL;
@@ -436,9 +458,23 @@ void host_window_pixels(int *w, int *h)
     }
 }
 
+/* still long enough and over the window's picture: hidden (WM_SETCURSOR keeps it so until it moves) */
+static void pointer_idle(void)
+{
+    POINT p;
+    RECT r;
+    if (!s_win || s_pointer_hidden || host_ticks_ns() - s_pointer_moved <= POINTER_IDLE_NS)
+        return;
+    if (!GetCursorPos(&p) || WindowFromPoint(p) != s_win || !ScreenToClient(s_win, &p) || !GetClientRect(s_win, &r) || !PtInRect(&r, p))
+        return;
+    s_pointer_hidden = 1;
+    SetCursor(NULL);
+}
+
 int host_poll_event(host_event *ev, uint32_t wait_ms)
 {
     MSG m;
+    pointer_idle();
     while (s_qh == s_qt) {
         if (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&m);
