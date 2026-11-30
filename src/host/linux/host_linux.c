@@ -599,46 +599,95 @@ static int (*p_set)(void *, int, int, unsigned, unsigned, int, unsigned);
 static long (*p_writei)(void *, const void *, unsigned long);
 static int (*p_recover)(void *, int, int);
 static int (*p_close)(void *);
+static const char *(*p_strerror)(int);
 static void *pcm;
 static host_audio_fn afn;
 static void *auser;
+static unsigned arate;
 static volatile int astop;
 static pthread_t athread;
 
+#define AUDIO_FRAMES 512
+
+static const char *alsa_error(int e)
+{
+    return p_strerror ? p_strerror(e) : "no message";
+}
+
+/* The sound a block at a time. A write the device refuses is recovered (an underrun, a suspend); one it cannot recover
+   (the device gone, or held by another program) is said once and the block's time is waited, so the music goes on at
+   its own rate, as with no device, and the thread does not spin. */
 static void *audio_main(void *arg)
 {
-    float buf[512 * 2];
+    float buf[AUDIO_FRAMES * 2];
+    int told = 0;
     (void)arg;
     while (!astop) {
         long r;
-        afn(buf, 512, auser);
-        r = p_writei(pcm, buf, 512);
-        if (r < 0)
-            p_recover(pcm, (int)r, 1);
+        afn(buf, AUDIO_FRAMES, auser);
+        r = p_writei(pcm, buf, AUDIO_FRAMES);
+        if (r >= 0)
+            continue;
+        if (p_recover(pcm, (int)r, 1) >= 0)
+            continue;
+        if (!told) {
+            fprintf(stderr, "nativeshvc: the sound device stopped taking sound (ALSA: %s); the game goes on without it\n",
+                    alsa_error((int)r));
+            told = 1;
+        }
+        {
+            struct timespec ts = { 0, (long)(AUDIO_FRAMES * 1000000000ull / arate) };
+            nanosleep(&ts, NULL);
+        }
     }
     return NULL;
 }
 
+/* ALSA's "default" device (a sound server's, when its ALSA plugin is installed: pipewire-alsa or pulseaudio-alsa).
+   Each way it can fail is said on stderr, so a player with no sound can tell which: the engine then runs the music
+   on a thread of its own, silent. */
 int host_audio_open(int rate, host_audio_fn fn, void *user)
 {
     void *h = dlopen("libasound.so.2", RTLD_NOW);
-    if (!h)
+    int e;
+
+    if (!h) {
+        fprintf(stderr, "nativeshvc: no sound: libasound.so.2 (ALSA) could not be loaded: %s\n", dlerror());
         return 0;
+    }
     p_open = dlsym(h, "snd_pcm_open");
     p_set = dlsym(h, "snd_pcm_set_params");
     p_writei = dlsym(h, "snd_pcm_writei");
     p_recover = dlsym(h, "snd_pcm_recover");
     p_close = dlsym(h, "snd_pcm_close");
-    if (!p_open || !p_set || !p_writei || !p_recover || !p_close)
+    p_strerror = dlsym(h, "snd_strerror");
+    if (!p_open || !p_set || !p_writei || !p_recover || !p_close) {
+        fprintf(stderr, "nativeshvc: no sound: libasound.so.2 lacks the functions the engine uses\n");
         return 0;
-    if (p_open(&pcm, "default", 0, 0) < 0)
+    }
+    if ((e = p_open(&pcm, "default", 0, 0)) < 0) {
+        fprintf(stderr, "nativeshvc: no sound: ALSA's default device could not be opened: %s\n", alsa_error(e));
+        pcm = NULL;
         return 0;
+    }
     /* FLOAT_LE 14, RW_INTERLEAVED 3, stereo, 40 ms */
-    if (p_set(pcm, 14, 3, 2, (unsigned)rate, 1, 40000) < 0)
+    if ((e = p_set(pcm, 14, 3, 2, (unsigned)rate, 1, 40000)) < 0) {
+        fprintf(stderr, "nativeshvc: no sound: ALSA's default device does not take stereo float at %d Hz: %s\n", rate,
+                alsa_error(e));
+        p_close(pcm);
+        pcm = NULL;
         return 0;
+    }
     afn = fn;
     auser = user;
-    return pthread_create(&athread, NULL, audio_main, NULL) == 0;
+    arate = (unsigned)rate;
+    if (pthread_create(&athread, NULL, audio_main, NULL) != 0) {
+        fprintf(stderr, "nativeshvc: no sound: the sound thread could not be started\n");
+        p_close(pcm);
+        pcm = NULL;
+        return 0;
+    }
+    return 1;
 }
 
 void host_audio_close(void)
