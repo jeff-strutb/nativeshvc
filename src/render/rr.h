@@ -229,6 +229,9 @@ int  rr_samples_at_most(int n);
 int  rr_depth_own(void);
 /* the file extension of this backend's compiled shaders */
 const char *rr_shader_ext(void);
+/* the extension of a shader's source, which the backend compiles itself where no compiled one is found; NULL none
+   (Metal's: a package made before 6.17 holds only that) */
+const char *rr_shader_ext_source(void);
 int  rr_open(void);             /* 0 when it cannot run here */
 void rr_close(void);
 const char *rr_name(void);

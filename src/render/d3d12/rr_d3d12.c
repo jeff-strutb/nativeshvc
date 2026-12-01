@@ -576,6 +576,7 @@ int rr_samples_at_most(int n)
     return 1;
 }
 const char *rr_shader_ext(void) { return "dxil"; }
+const char *rr_shader_ext_source(void) { return NULL; }
 
 /* ---- pipelines: made when first asked for, a failure kept too, found by hashing ---- */
 static int integer_kind(int kind) { return kind == KIND_INDEX || kind == KIND_INDEX32; }

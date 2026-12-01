@@ -82,7 +82,7 @@ the engine; [`examples/`](examples) also holds a full commercial-scale game conv
 |---|---|
 | `tools/nshvc-find-hardware` | Lists what a game's C must change |
 | `tools/nshvc-build PLATFORM GAME_DIR` | Builds and packages a game |
-| `tools/nshvc-shaders SRC OUT [RENDER]` | Compiles a game's shaders for every backend (`nshvc_game` runs it) |
+| `tools/nshvc-shaders SRC OUT [RENDER [SDK [MIN]]]` | Compiles a game's shaders for every backend as it is built, Metal's into a library for the SDK (`nshvc_game` runs it) |
 | `tools/nshvc-icons IMAGE OUT PLATFORM` | Makes a platform's icon from one square PNG (`nshvc_game` runs it for `ICON`) |
 | `tools/nshvc-check` | Compares a converted game's sound with its ROM's in bsnes |
 

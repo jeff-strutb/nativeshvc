@@ -4,6 +4,7 @@
 #include "rr.h"
 
 const char *rr_shader_ext(void) { return "spv"; }
+const char *rr_shader_ext_source(void) { return NULL; }
 int rr_open(void) { return 1; }
 void rr_close(void) {}
 void rr_window(void) {}
