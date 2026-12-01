@@ -209,7 +209,9 @@ int rr_samples_at_most(int n)
             return c;
     return 1;
 }
-const char *rr_shader_ext(void) { return "metal"; }
+/* a game's shaders compiled as it was built (tools/nshvc-shaders: a Metal library); the source where a package has only that */
+const char *rr_shader_ext(void) { return "metallib"; }
+const char *rr_shader_ext_source(void) { return "metal"; }
 
 static MTLPixelFormat format_of(int f) { return f == RR_R8U ? MTLPixelFormatR8Uint : f == RR_R32U ? MTLPixelFormatR32Uint : MTLPixelFormatBGRA8Unorm; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
@@ -786,7 +788,16 @@ int rr_draw(rr_frame *f)
         for (i = 0; i < f->nshaders; i++) {
             /* a game's fragment stage, with a program's vertex stage; its code is ours to let go */
             const rr_shader_load *s = &f->shaders[i];
-            if (s->id && s->id < MAX_SHADERS) {
+            if (s->id && s->id < MAX_SHADERS && s->size >= 4 && !memcmp(s->code, "MTLB", 4)) {
+                /* a library compiled as the game was built: made as it is, nothing compiled here */
+                NSError *err = nil;
+                dispatch_data_t d = dispatch_data_create(s->code, s->size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+                id<MTLLibrary> lib = [dev newLibraryWithData:d error:&err];
+                game_fns[s->id] = lib ? [lib newFunctionWithName:@"main0"] : nil;
+                if (!game_fns[s->id])
+                    fprintf(stderr, "rr: metal: a game's shader %u: %s\n", s->id, err ? [[err description] UTF8String] : "no main0");
+            } else if (s->id && s->id < MAX_SHADERS) {
+                /* its source (a package made before 6.17), compiled here */
                 char *src = (char *)malloc(s->size + 1);
                 if (!src)
                     exit(70);

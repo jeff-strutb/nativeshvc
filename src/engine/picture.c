@@ -667,6 +667,17 @@ nshvc_shader nshvc_shader_load(const char *name)
     }
     snprintf(path, sizeof path, "shaders/%s.%s", name, rr_shader_ext());
     a = nshvc_asset_open(path);
+    if (!a.id && rr_shader_ext_source()) {
+        /* a package made before its shaders were compiled as it was built (6.17): the source, compiled as the game runs */
+        static int said;
+        char compiled[256];
+        snprintf(compiled, sizeof compiled, "%s", path);
+        snprintf(path, sizeof path, "shaders/%s.%s", name, rr_shader_ext_source());
+        a = nshvc_asset_open(path);
+        if (a.id && !said++)
+            fprintf(stderr, "nativeshvc: %s: no %s in the game's package: its source is compiled as the game runs (tools/nshvc-shaders compiles "
+                            "it as the game is built)\n", call, compiled);
+    }
     if (!a.id) {
         eng_report(call, "no %s in the game's package", path);
         return r;

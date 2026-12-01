@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
-"""nshvc-shaders SRC_DIR OUT_DIR [RENDER]: compiles a game's shaders (*.shade)
-for every backend, into OUT_DIR, as NAME.spv, NAME.metal and NAME.dxil. DXIL
-needs dxc: without it, the DXIL is left out with a warning, an error only when
-RENDER, the build's renderer, is d3d12.
+"""nshvc-shaders SRC_DIR OUT_DIR [RENDER [SDK [MIN]]]: compiles a game's shaders
+(*.shade) for every backend, into OUT_DIR, as NAME.spv, NAME.metal and NAME.dxil.
+DXIL needs dxc: without it, the DXIL is left out with a warning, an error only
+when RENDER, the build's renderer, is d3d12.
+
+For Metal (6.17), when RENDER is metal or an SDK is named, each is also
+compiled as the game is built into NAME.metallib (the Metal toolchain's
+compiler, run through xcrun for SDK: macosx, the default, iphoneos or
+iphonesimulator; MIN the oldest system version it is to run on, the
+build's deployment target, else the SDK's own), which the Metal renderer
+loads with nothing to compile: no picture waits for a shader's compile. An
+error when it cannot be made. NAME.metal, the source, is written too: a
+renderer finding no NAME.metallib compiles that as the game runs.
 
 A shader is a fragment-only subset of GLSL 4.5 that defines
 vec4 shade(vec2 uv): the colour of a draw list's pixel at the material's
@@ -80,12 +89,33 @@ def run(*cmd):
         sys.exit(f'{cmd[0]}: {r.stdout}{r.stderr}')
     return r.stdout
 
+# the Metal language the source is in (spirv-cross --msl-version 20100: Metal 2.1), by SDK, and how the oldest system is named
+METAL_STD = {'macosx': 'macos-metal2.1', 'iphoneos': 'ios-metal2.1', 'iphonesimulator': 'ios-metal2.1'}
+METAL_MIN = {'macosx': '-mmacosx-version-min=', 'iphoneos': '-mios-version-min=', 'iphonesimulator': '-mios-simulator-version-min='}
+
+def metallib(msl, lib, air, sdk, least):
+    """the source compiled for the SDK's GPUs, as a library the renderer loads as it is"""
+    if not shutil.which('xcrun'):
+        sys.exit('nshvc-shaders: no xcrun: the Metal shaders are compiled with Xcode\'s tools, on a Mac')
+    cmd = ['xcrun', '-sdk', sdk, 'metal', '-std=' + METAL_STD[sdk], '-c', msl, '-o', air]
+    if least:
+        cmd.insert(5, METAL_MIN[sdk] + least)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'nshvc-shaders: the Metal compiler failed on {msl} (with no Metal toolchain installed, '
+                 f'`xcodebuild -downloadComponent MetalToolchain` installs it):\n{r.stdout}{r.stderr}')
+    run('xcrun', '-sdk', sdk, 'metallib', air, '-o', lib)
+
 def main():
     engine = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'engine', 'shaders')
-    if len(sys.argv) not in (3, 4):
+    if len(sys.argv) not in (3, 4, 5, 6):
         sys.exit(__doc__)
     src, out = sys.argv[1:3]
-    render = sys.argv[3] if len(sys.argv) == 4 else ''
+    render = sys.argv[3] if len(sys.argv) > 3 else ''
+    sdk = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ('macosx' if render == 'metal' else '')
+    least = sys.argv[5] if len(sys.argv) > 5 else ''
+    if sdk and sdk not in METAL_STD:
+        sys.exit(f'nshvc-shaders: no Metal SDK {sdk}: macosx, iphoneos or iphonesimulator')
     warned = False
     os.makedirs(out, exist_ok=True)
     dxc = os.environ.get('DXC') or shutil.which('dxc') or shutil.which('dxc', path=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'tools', 'dxc', 'bin'))
@@ -102,8 +132,11 @@ def main():
             spv = os.path.join(out, name + '.spv')
             run('glslangValidator', '-V', '-DFRAG', '-I' + engine, '-o', spv, frag)
             # the bindings as the engine's programs have them: buffers 0 and 1, textures and samplers 2, 3, 5, 11 and 12
-            with open(os.path.join(out, name + '.metal'), 'w') as f:
+            msl = os.path.join(out, name + '.metal')
+            with open(msl, 'w') as f:
                 f.write(run('spirv-cross', spv, '--msl', '--msl-version', '20100', '--msl-decoration-binding'))
+            if sdk:
+                metallib(msl, os.path.join(out, name + '.metallib'), os.path.join(tmp, name + '.air'), sdk, least)
             if not dxc:
                 if render == 'd3d12':
                     sys.exit('nshvc-shaders: dxc is not installed: the D3D12 shaders cannot be built')

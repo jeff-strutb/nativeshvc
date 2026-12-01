@@ -1552,6 +1552,7 @@ int rr_samples_at_most(int n)
     return 1;
 }
 const char *rr_shader_ext(void) { return "spv"; }
+const char *rr_shader_ext_source(void) { return NULL; }
 
 static VkFormat format_of(int f) { return f == RR_R8U ? VK_FORMAT_R8_UINT : f == RR_R32U ? VK_FORMAT_R32_UINT : COLOUR; }
 
