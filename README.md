@@ -136,7 +136,9 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
 
 What has been run: headless, at the console's size, 116 scenes on Metal, on Vulkan on Linux (dzn, AMD), on Direct3D 12 on Windows
 (AMD) and on Vulkan on Windows (AMD): on each, 112 match, 0 fail and 4 (rotated or scaled Mode 7, and Mode 7 whose scroll
-changes by two texels a line) are listed as differing by design; and `mesh.c`, `depth.c` and `feature.c` pass on each. The
+changes by two texels a line) are listed as differing by design; and `mesh.c`, `depth.c` and `feature.c` pass on each.
+`to_image.c` (6.16) passes on Metal and on Direct3D 12 and Vulkan on Windows (AMD), with the 121 scenes (117 match, the 4
+above differ) on each; on Linux it has not been run (the test machine's dzn could not open a device, for any build). The
 build with no renderer links. The example game has been looked at on the iOS Simulator and
 on the Android emulator, upright and turned, and is the picture the Mac draws. Not run: a window on Windows or Linux, a real
 phone, a whole game. A game's pictures at the window's resolution are not compared with an emulator's.
