@@ -13,7 +13,9 @@
  * GPU work in the background. The engine's game thread runs on.
  *
  * Frames are drawn by the renderer (render/metal) into the view's
- * CAMetalLayer (host_metal_layer), one drawable pixel per screen pixel.
+ * CAMetalLayer (host_metal_layer), one drawable pixel per screen pixel. A
+ * display link that draws nothing asks for up to 120 Hz on a ProMotion
+ * display (the refresh rate, below).
  *
  *   touch     every touch, as it lands, moves and lifts (HOST_EV_TOUCH):
  *             what it means is the game's; the view's safe area
@@ -542,8 +544,40 @@ static void *game_thread(void *p)
     exit(nshvc_game_main(1, argv));
 }
 
+/* ---- the refresh rate: up to 120 Hz on a ProMotion display ---------------------------- */
+/* Core Animation picks a ProMotion display's refresh rate from the rates the app's display
+   links and animations ask for; asked for none, it shows the app at 60 Hz at most (Apple,
+   "Optimizing iPhone and iPad apps to support ProMotion displays"). The pictures are drawn
+   and paced on the render thread, by the layer's drawables (render/metal); this display link
+   draws nothing, it only asks for Apple's range for a full-motion game, 80 to 120 Hz,
+   preferring 120. An iPhone also needs CADisableMinimumFrameDurationOnPhone in Info.plist
+   (nshvc_game writes it). Asked only while the app is active; the system still lowers the
+   rate in Low Power Mode or when the device is hot. (main thread) */
+@interface PortRate : NSObject
+- (void)tick:(CADisplayLink *)link;
+@end
+
+@implementation PortRate
+- (void)tick:(CADisplayLink *)link { (void)link; }
+@end
+
+static CADisplayLink *s_rate;
+
+static void rate_ask(int on)
+{
+    if (!s_rate && on) {
+        s_rate = [CADisplayLink displayLinkWithTarget:[PortRate new] selector:@selector(tick:)];
+        if (@available(iOS 15.0, *))
+            s_rate.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+        [s_rate addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    }
+    if (s_rate)
+        s_rate.paused = !on;
+}
+
 static void app_active(void)
 {
+    rate_ask(1);
     pthread_mutex_lock(&s_pm);
     atomic_store(&s_active, 1);
     pthread_cond_broadcast(&s_pc);
@@ -565,6 +599,7 @@ static void app_inactive(void)
 {
     struct timespec until;
     int i;
+    rate_ask(0);
     /* keys held go up, or they stay down for good */
     [s_controls reset];
     for (i = 0; i < 256; i++)
