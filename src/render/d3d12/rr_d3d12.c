@@ -139,6 +139,7 @@ static Tex none_colour, none_index, none_array;
    sample is drawn into its screen_res and has no screen_ms */
 static Tex screen_ms[SCREENS], screen_ds[SCREENS], screen_res[SCREENS], picture;
 static int screen_w[SCREENS], screen_h[SCREENS], screen_samp[SCREENS], screen_own[SCREENS];
+static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
 static int draw_all;                    /* RR_DRAW, read at rr_open: with no window, the window's pass is run too, into draw_tex (never read or shown) */
 static Tex draw_tex;
 static int pass_samples, samples_have;  /* the screens' samples a pixel; the counts the device has (a bit each) */
@@ -961,6 +962,16 @@ static int pass_n(const rr_pass *ps)
     return sc < 0 ? 1 : sc < 4 ? pass_samples : (int)ps->samples;
 }
 
+/* a side target with a size of its own: it feeds textures, and runs as a texture's pass does (rr.h) */
+static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
+
+/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+   without `window`, the others' without `others` */
+static int pass_out(const rr_pass *ps, int window, int others, int again)
+{
+    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+}
+
 static void screen_free(int k)
 {
     tex_free(&screen_ms[k]);
@@ -1003,29 +1014,33 @@ static void screen_fit(int k, int w, int h, int samples, int own)
    screens', the side targets' and the picture's do); one not drawn into is let
    go when long unused, or no longer the window's size, and reads of it read
    nothing */
-static void targets_fit(const rr_frame *f, int w, int h, int window, int others)
+static void targets_fit(const rr_frame *f, int w, int h, int window, int others, int again)
 {
-    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 };
+    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
     size_t p;
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         int t = ps->target, sc = screen_at(ps);
-        if (t == RR_TARGET_TEXTURE || (t == RR_TARGET_WINDOW ? !window : !others))
+        if (t == RR_TARGET_TEXTURE || pass_out(ps, window, others, again))
             continue;
         if (sc >= 0) {
             used[sc] = 1;
             count[sc] = pass_n(ps);
             own[sc] = t == RR_TARGET_SIDE && ps->depth_own;
+            tw[sc] = sized(ps) ? (int)ps->width : w;
+            th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
         }
     }
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
-            screen_fit(k, w, h, count[k], own[k]);
+            screen_fit(k, tw[k], th[k], count[k], own[k]);
+            screen_sized[k] = tw[k] != w || th[k] != h;
             screen_used[k] = frame_no;
-        } else if (screen_w[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || screen_w[k] != w || screen_h[k] != h)) {
-            /* not drawn into this frame: let go when long unused, or when no longer the window's size */
+        } else if (screen_w[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || (!screen_sized[k] && (screen_w[k] != w || screen_h[k] != h)))) {
+            /* not drawn into this frame: let go when long unused, or when no longer the window's size (one of its own size
+               is kept: a frame run again for a read leaves it out, and it is what it was) */
             screen_free(k);
         }
     }
@@ -1179,6 +1194,10 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
     *th = oh;
     if (sc >= 0) {
         *kind = KIND_SCREEN;
+        if (sized(ps)) {
+            *tw = (int)ps->width;
+            *th = (int)ps->height;
+        }
         return screen_w[sc] > 0 && (sc != 3 || wok);
     }
     if (ps->target == RR_TARGET_TEXTURE) {
@@ -1238,7 +1257,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
         D3D12_CPU_DESCRIPTOR_HANDLE rt;
         int kind, tw, th, layer = 0, vx, vy, vw, vh, sc = screen_at(ps), own = ps->target == RR_TARGET_SIDE && ps->depth_own ? (ps->depth_greater ? 2 : 1) : 0;
         Tex *to;
-        if (ps->target == RR_TARGET_TEXTURE ? again : ps->target == RR_TARGET_WINDOW ? !window : !others)
+        if (pass_out(ps, window, others, again))
             continue;
         if (!pass_target(ps, ow, oh, wres != NULL, &kind, &tw, &th, &to)) {
             if (ps->count)
@@ -1459,7 +1478,7 @@ int rr_draw(rr_frame *f)
         tex_free(&draw_tex);
     window = show || sink;
     others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
-    targets_fit(f, ow, oh, window, others);
+    targets_fit(f, ow, oh, window, others, 0);
     make_textures(f);
 
     /* the words and the uniforms, each block given its target's size and samples */
@@ -1543,7 +1562,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         }
         /* the last frame's passes again (its buffers are as it left them), the window's into a texture
            of the window's size; of an interlaced picture only the window's, the picture being that frame's */
-        targets_fit(last_frame, last_w, last_h, 1, !pic);
+        targets_fit(last_frame, last_w, last_h, 1, !pic, 1);
         memset(&img, 0, sizeof img);
         tex_make(&img, COLOUR, last_w, last_h, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_SOURCE);
         mip_blocks = mip_at = 0;

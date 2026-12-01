@@ -134,6 +134,7 @@ static void sink_free(void);
 static Image win_ms, win_ds;            /* the window's multisampled colour (the swapchain's format) and depth, with the swapchain */
 static VkFramebuffer screen_fb[SCREENS];
 static int screen_w[SCREENS], screen_h[SCREENS], screen_samp[SCREENS], screen_own[SCREENS];
+static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
 static uint64_t screen_used[SCREENS], picture_used, frame_no;
 static Buf ubuf, dbuf, staging, readback;
 static int last_w, last_h, ever;
@@ -1604,32 +1605,51 @@ static int pass_n(const rr_pass *ps)
     return ps->target <= RR_TARGET_EXTRA1 || ps->target == RR_TARGET_WINDOW ? pass_samples : ps->target == RR_TARGET_SIDE ? (int)ps->samples : 1;
 }
 
+/* a side target with a size of its own: never turned, and run as a texture's pass is (rr.h) */
+static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
+
+/* whether a pass draws into a window-sized target: turned with the display */
+static int window_sized(const rr_pass *ps) { return ps->target != RR_TARGET_TEXTURE && !sized(ps); }
+
+/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+   without `window`, the others' without `others` */
+static int pass_out(const rr_pass *ps, int window, int others, int again)
+{
+    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+}
+
 /* the window-sized targets the passes draw into, made at this size, and only
    while passes use them (`others`: the screens', the side targets' and the
    picture's passes run; the window's own are made with the swapchain); one
    not drawn into is let go when long unused, or no longer the window's size,
    and reads of it read nothing */
-static void targets_fit(const rr_frame *f, int w, int h, int others)
+static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
 {
-    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 };
+    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
     size_t p;
-    for (p = 0; others && p < f->npasses; p++) {
+    for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         int sc = screen_at(ps);
+        if (ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_WINDOW || pass_out(ps, 0, others, again))
+            continue;
         if (sc >= 0) {
             used[sc] = 1;
             count[sc] = pass_n(ps);
             own[sc] = ps->target == RR_TARGET_SIDE && ps->depth_own;
+            tw[sc] = sized(ps) ? (int)ps->width : w;
+            th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (ps->target == RR_TARGET_PICTURE) {
             pic = 1;
         }
     }
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
-            screen_fit(k, w, h, count[k], own[k]);
+            screen_fit(k, tw[k], th[k], count[k], own[k]);
+            screen_sized[k] = tw[k] != w || th[k] != h;
             screen_used[k] = frame_no;
-        } else if (screen_w[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || screen_w[k] != w || screen_h[k] != h)) {
-            /* not drawn into this frame: let go when long unused, or when no longer the window's size */
+        } else if (screen_w[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || (!screen_sized[k] && (screen_w[k] != w || screen_h[k] != h)))) {
+            /* not drawn into this frame: let go when long unused, or when no longer the window's size (one of its own size
+               is kept: a frame run again for a read leaves it out, and it is what it was) */
             screen_free(k);
         }
     }
@@ -1789,6 +1809,10 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int turns, int wkind, 
     *th = image_h(ow, oh, turns);
     if (screen_at(ps) >= 0) {
         *kind = KIND_SCREEN;
+        if (sized(ps)) {
+            *tw = (int)ps->width;
+            *th = (int)ps->height;
+        }
         return screen_fb[screen_at(ps)] != VK_NULL_HANDLE;
     }
     if (ps->target == RR_TARGET_WINDOW) {
@@ -1846,8 +1870,8 @@ static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mir
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         Image *to;
-        int kind, tw, th, wsized = ps->target != RR_TARGET_TEXTURE, samples = pass_n(ps);
-        if (again && (ps->target == RR_TARGET_TEXTURE || (only_window && ps->target != RR_TARGET_WINDOW)))
+        int kind, tw, th, wsized = window_sized(ps), samples = pass_n(ps);
+        if (again && (pass_out(ps, 1, 1, 1) || (only_window && ps->target != RR_TARGET_WINDOW)))
             continue;
         pass_target(ps, ow, oh, turns, KIND_WINDOW, 1, &kind, &tw, &th, &to);
         for (i = ps->first; i < ps->first + ps->count; i++) {
@@ -1900,9 +1924,9 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
         VkRenderPassBeginInfo bi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         VkClearValue clr[2];
         Image *to;
-        int kind, tw, th, vx, vy, vw, vh, wsized = ps->target != RR_TARGET_TEXTURE;
+        int kind, tw, th, vx, vy, vw, vh, wsized = window_sized(ps);
         uint32_t layer = 0;
-        if (ps->target == RR_TARGET_TEXTURE ? again : ps->target == RR_TARGET_WINDOW ? !window : !others)
+        if (pass_out(ps, window, others, again))
             continue;
         if (!pass_target(ps, ow, oh, turns, wkind, wfb != VK_NULL_HANDLE, &kind, &tw, &th, &to)) {
             if (ps->count)
@@ -2165,7 +2189,7 @@ int rr_draw(rr_frame *f)
     sink = draw_all && !windowed && has_window(f);
     window = show || sink;
     others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
-    targets_fit(f, iw, ih, others);
+    targets_fit(f, iw, ih, others, 0);
     if (sink)
         sink_fit(iw, ih);
     else if (draw_img.i)
@@ -2294,7 +2318,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         /* unturned: the picture's own size; an interlaced picture's targets are left as they are (the picture
            kept is the display's size, which this is not where it is turned) */
         if (!pic)
-            targets_fit(last_frame, last_w, last_h, 1);
+            targets_fit(last_frame, last_w, last_h, 1, 1);
         patch_uniforms(last_frame, last_w, last_h, 0, 0, 1, pic, last_turns, last_mirror);
         memset(&ms, 0, sizeof ms);
         memset(&ds, 0, sizeof ds);
