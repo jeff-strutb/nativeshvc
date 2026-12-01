@@ -14,6 +14,7 @@
  */
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <TargetConditionals.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -697,8 +698,18 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
    time of the newest one it showed, and how many shown in a row it did not (a covered window: nothing on screen) */
 static _Atomic uint64_t presented_ns;
 static _Atomic unsigned unseen;
-#define UNSEEN_UNPACED 3
-#define DRAWABLES 2                     /* the layer's drawables (CAMetalLayer's own is 3) */                /* so many not seen in a row: the pictures are not paced by the display */
+#define UNSEEN_UNPACED 3                /* so many not seen in a row: the pictures are not paced by the display */
+
+/* The layer's drawables. On macOS two, one picture waiting behind the one on screen (CAMetalLayer's own is 3). On iOS
+   three, CAMetalLayer's own: there a picture handed on is on screen two refreshes later, not one, so a drawable is held
+   for three refreshes (handed on, the refresh after, on screen) and two came free only every second refresh, the
+   pictures 30 a second at 60 Hz whatever the frame cost (an iPhone 15 Pro Max, 2026-11-30: a title screen with no 3D
+   30.0 a second, the render thread waiting 32.6 ms of each 33.3 for its drawable). */
+#if TARGET_OS_IPHONE
+#define DRAWABLES 3
+#else
+#define DRAWABLES 2
+#endif
 
 /* NSHVC_DEV_PRESENT_LOG=FILE, the developer's: a line a picture shown, as the display showed it: the game update it
    was drawn after, its between, the host clock's time it was handed to Metal and the time it was on screen (0: not
@@ -747,7 +758,7 @@ int rr_draw(rr_frame *f)
         /* the layer, held until the frame is committed (iOS lets none be drawn while the app is away) */
         CAMetalLayer *ml = windowed ? (__bridge CAMetalLayer *)host_window_take(NULL, NULL) : nil;
         if (ml && ml.maximumDrawableCount != DRAWABLES)
-            ml.maximumDrawableCount = DRAWABLES;    /* two in flight, not three: a picture is on screen a refresh sooner */
+            ml.maximumDrawableCount = DRAWABLES;    /* macOS two, not three: a picture is on screen a refresh sooner */
         id<CAMetalDrawable> dr = nil;
         id<MTLCommandBuffer> cb;
         int ow = 0, oh = 0, show, window, others;

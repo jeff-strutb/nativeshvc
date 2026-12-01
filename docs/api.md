@@ -685,8 +685,11 @@ renderer drew it, at the window's size with its overlays (headless, at the scree
 back from the GPU, for checks and screenshots, or for a game's own use (from `update`, `draw` or shutdown; it waits for
 a picture being drawn to finish, a picture sent and not yet drawn waits for it, the run ending or not, and it costs a
 readback, so a game calls it when it needs one). `--shots` writes the same. A headless picture is drawn only when it is read; the environment variable `RR_DRAW=1` makes a run with no window draw every picture, into a texture nothing reads, to time the drawing without a display (`RR_SIZE=WxH` sets the size). A window's pictures wait to be shown one at a time
-behind the one on screen (Metal two drawables, Vulkan the surface's fewest images, at least two, Direct3D 12 a frame
-latency of 1 through its waitable object), so a picture is on screen about two refreshes after it is drawn; while the
+behind the one on screen (Metal on macOS two drawables, Vulkan the surface's fewest images, at least two, Direct3D 12 a
+frame latency of 1 through its waitable object), so a picture is on screen about two refreshes after it is drawn. Metal
+on iOS keeps three drawables, CAMetalLayer's own: a picture there is on screen two refreshes after it is handed on, so
+with two the pictures came half as often as the display refreshed. An iPhone's app may refresh above 60 Hz
+(`CADisableMinimumFrameDurationOnPhone` in its Info.plist, which `nshvc_game` writes). While the
 display shows none of them (a covered window: Metal's presented time 0 three times running, Direct3D 12's
 `DXGI_STATUS_OCCLUDED`) the engine draws once an update at most, as for a minimised window. `NSHVC_DEV_PRESENT_LOG=FILE`
 (Metal, Direct3D 12) writes a line a picture shown: the update it was drawn after, its between, the time it was handed
