@@ -25,7 +25,11 @@
  * `samples`, resolved into its own texture (RR_TEX_SIDE0 - layer); with
  * `samples` 1 it is not multisampled and is drawn straight into its texture.
  * It is cleared to the pass's colour, turned like the other window-sized
- * targets, and run again for a read like the extra ones. A target is made
+ * targets, and run again for a read like the extra ones. A side target whose
+ * pass gives it a size of its own (`width`, `height`) is made that size
+ * instead, never turned (code 0 or 1, as a texture target's), and feeds the
+ * frame's textures, not the window: its pass runs on every frame, drawable or
+ * not, and is not run again for a read, as a texture's. A target is made
  * when passes draw into it, and let go of after some frames in which none does.
  * A texture target is one of the frame's textures made with RR_TEX_TARGET.
  * A pass into the picture or a texture clears it to the pass's colour, or
@@ -84,12 +88,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_SIDES 8              /* the most side targets a frame draws into */
-#define RR_PROGRAMS 21          /* programs compiled into the backend */
+#define RR_SIDES 16             /* the most side targets a frame draws into */
+#define RR_PROGRAMS 22          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
-#define RR_SHOW 18              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
-#define RR_MIPS 19              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
-#define RR_MIPS_LAYER 20        /* the same for a layer of an array (binding 2, an array of one layer) */
+#define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
+#define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
+#define RR_MIPS_LAYER 21        /* the same for a layer of an array (binding 2, an array of one layer) */
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
 /* texture formats */
@@ -170,6 +174,7 @@ typedef struct rr_pass {
     float depth_clear;          /* with depth_own: the depth it is cleared to (the farthest: 1 for less, 0 for greater) */
     uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES */
     uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's) */
+    uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's */
     float clear[4];             /* the colour it is cleared to */
     size_t first, count;        /* its draws */
 } rr_pass;

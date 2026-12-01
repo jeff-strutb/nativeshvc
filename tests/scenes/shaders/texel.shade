@@ -1,0 +1,4 @@
+vec4 shade(vec2 uv) {
+    vec4 t = nshvc_image(ivec2(floor(uv)));
+    return nshvc_input(0) > 0.5 ? vec4(t.a, t.a, t.a, 1.0) : vec4(t.rgb, 1.0);
+}

@@ -1,4 +1,4 @@
-# The native engine's API, version 6.13
+# The native engine's API, version 6.16
 
 **Status: released and in use. `docs/contract.md` holds the stability rules.** `native-engine-plan.md` records how the engine was planned and what has been run.
 
@@ -349,6 +349,42 @@ typedef struct nshvc_vertex {
   one, the vertices' colours, mixed across the triangle.
 - Jobs may fill separate lists in parallel.
 
+**A list drawn into an image** (6.16) gives a game its own drawing back as an image on the GPU, for an effect of several
+passes (a backdrop blurred across and then down) without showing each pass or reading the picture back:
+
+```c
+void nshvc_draw_list_to_image(nshvc_draw_list d, nshvc_image target);   /* from draw: this picture, d into target */
+```
+
+- This picture, the list is drawn into `target`, a full-colour image (`NSHVC_IMAGE_RGBA`), which it replaces, and not
+  into the picture: nothing of it is shown but what other drawing shows of the image. The list's `width` x `height`
+  pixels cover the image, as they cover the screen on a layer, so a list and an image of the same size are a pixel to a
+  texel and a smaller list is stretched over it.
+- Its pixels are the list's own colours: no layer's place, windows, colour maths or brightness apply, and no palette
+  version by row (an indexed image read in it goes through the palette as the picture's first row starts). Everything
+  else of the list does: its triangles, lines, images and meshes, a game's shader and `nshvc_pixel()` (in the list's
+  pixels), the fill rule, the draw state, and its samples (`nshvc_draw_samples`, as many as the GPU has up to that).
+- Its depth is its own, over `z`'s whole range in the list's order, cleared each time: 32-bit float where the device has
+  it (as `nshvc_draw_depth_own`, which it does not need), else the device's depth (a Vulkan device without 32-bit float
+  depth), with NEAR_1 reversed into it.
+- A texel's alpha is how much of it the list covers, its colour the list's there, straight (not multiplied by the alpha),
+  as `nshvc_image_write` takes them; a texel the list does not cover is 0x00000000. A texel the list covers partly keeps
+  its colour to the precision of the covered share (the samples are averaged in 8 bits, then divided by the alpha): exact
+  where it is covered wholly, within about 1 in 255 at half.
+- Lists drawn after it in this picture read the result as they read the image (`nshvc_draw_image`, a material's image,
+  with or without a game's shader), and so do a layer's image and an overlay. Every list drawn into an image is drawn
+  before the picture, in the order the calls were made, so a list into an image a later call reads is drawn first. A list
+  may read the image it is drawn into: it reads what the image held before.
+- It is the list as it stands when `draw` returns: a list drawn into two images in a picture draws the same into both,
+  and may be a layer's list as well. A list that has never been cleared has no size: the image is left as it was, and the
+  engine says so.
+- It is called from `draw`, each picture the image is to be drawn again; an image keeps what was last drawn into it, or
+  written, until either happens again. A write (`nshvc_image_write`) in the same picture is replaced by the drawing.
+- It is the GPU's own drawing, a pass at the image's size (multisampled at the list's samples, resolved), and a pass
+  copying it into the image: nothing waits, nothing is read back, and it runs whether or not the window is shown. A
+  picture draws lists into images of up to 8 different sizes and sample counts (any number of images and calls of
+  those); the rest are left as they were and the engine says so once.
+
 **Instanced meshes** (6.2) draw one model many times with its projection done on the GPU, for a game that draws the same few
 meshes (flat-shaded triangles, a colour a face, or textured) a thousand times a picture:
 
@@ -698,7 +734,7 @@ compare.
 
 ## 11. Stability rules
 
-- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.15: 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
+- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.16: 6.16 added `nshvc_draw_list_to_image` (a draw list drawn into a full-colour image on the GPU, section 4), and made every full-colour image one the GPU can draw into. 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
 natively (section 3): the renderer is new, and these calls change. `nshvc_vertex` has `z` and `w`, and its `colour` is
 0xAARRGGBB, no longer a palette index; `nshvc_draw_samples` is kept, as 4.7 had it, with the cost above for a list with fewer samples than the picture's; `NSHVC_FILL_EXACT` puts vertices on the list's whole pixels; a game's shader returns alpha as
 coverage; `nshvc_picture_read` and `--shots` give the picture at the window's size. 5.0 reported each input device as itself and nothing more: `nshvc_input` lost the SNES pad, mouse and gun fields, and `nshvc_players`, the `nshvc_control_*` calls, `nshvc_source` and the engine's on-screen touch controls are gone; `pointer.dx` and `dy`, `nshvc_key_name`, `nshvc_controller_name`, `nshvc_controller_label` and `nshvc_window_to_picture` are new, and `--input` replays devices. Within 4: 4.1 added `nshvc_sprites_show` and its two line fields; 4.2 `aspect` in `nshvc_screen`; 4.3 the `show_*` fields and `window_aspect` in `nshvc_game`; 4.4 `nshvc_echo_writes`; 4.5 the devices themselves in `nshvc_input`; 4.6 controller bindings; 4.7 `nshvc_draw_samples`, and draw lists smooth at their edges by default.
@@ -759,6 +795,7 @@ coverage; `nshvc_picture_read` and `--shots` give the picture at the window's si
 | `nshvc_input.controller[].seq`, `.id` | Which controller is at an index: its identity and a count of changes there; indices stay with a controller while it is connected | 6.11 |
 | `save_in_game_folder`, `nshvc_save_in_game_folder` | Saves in the game's own folder, so a copied game carries its records; the system's folder is the default and the fallback | 6.12 |
 | `brightness_sub`, `NSHVC_LINE_BRIGHTNESS_SUB` | A brightness between the 16 levels, in 256ths, for fades drawn between updates; the console's dimming at each level, mixed | 6.13 |
+| `nshvc_draw_list_to_image` | A draw list drawn into one of the game's full-colour images on the GPU, which later drawing reads, for effects of several passes | 6.16 |
 
 ### Retired, and why
 

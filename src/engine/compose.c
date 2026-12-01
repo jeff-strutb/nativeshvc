@@ -883,9 +883,10 @@ static void emit_image(int v, const eng_state *s, int n, int x0, int y0, int x1,
 }
 
 /* ---- lists with fewer samples than the screens: a side target each ---- */
+#define LIST_SIDES 8                    /* the side targets the layers' lists have; RR_SIDES' others are the images' (image_passes) */
 static uint8_t list_side[ENG_LISTS];    /* by list: 1 + its side target, or 0 (drawn in the screens' passes) */
-static uint8_t side_samples[RR_SIDES], side_own[RR_SIDES];     /* side_own: 0 none, 1 a depth of its own with NEAR_0, 2 with NEAR_1 */
-static uint32_t side_list[RR_SIDES];
+static uint8_t side_samples[LIST_SIDES], side_own[LIST_SIDES];     /* side_own: 0 none, 1 a depth of its own with NEAR_0, 2 with NEAR_1 */
+static uint32_t side_list[LIST_SIDES];
 static int nsides;
 
 /* the samples a list is drawn with: as many as asked that the device has, no more than the screens' */
@@ -898,7 +899,7 @@ static int list_samples(const eng_list *l)
 static int lists_in(const eng_state *s, int n) { return kind_of(s, n) == K_LIST && !s->blank && (s->l[n].enabled_main || s->l[n].enabled_sub); }
 
 /* the lists this picture draws with fewer samples than the screens' own, or with a depth of their own, each given a side
-   target (more than RR_SIDES: the rest said so, and drawn in the screens' passes, with the picture's depth) */
+   target (more than LIST_SIDES: the rest said so, and drawn in the screens' passes, with the picture's depth) */
 static void side_lists(void)
 {
     int r, said = 0;
@@ -925,9 +926,9 @@ static void side_lists(void)
                 }
                 if (list_side[id] || (c >= rr_samples() && !own))
                     continue;
-                if (nsides == RR_SIDES) {
+                if (nsides == LIST_SIDES) {
                     if (!said++)
-                        eng_report("nativeshvc", "more than %d draw lists with fewer samples than the picture's in one picture: the rest are drawn with its", RR_SIDES);
+                        eng_report("nativeshvc", "more than %d draw lists with fewer samples than the picture's in one picture: the rest are drawn with its", LIST_SIDES);
                     continue;
                 }
                 list_side[id] = (uint8_t)(1 + nsides);
@@ -943,8 +944,13 @@ static void side_lists(void)
 static uint32_t list_at[ENG_LISTS], list_mw_at[ENG_LISTS];   /* and its meshes' view and instance words */
 static uint8_t list_put[ENG_LISTS];
 
+/* a list drawn into an image (side 2, image_passes): whether its target's depth is 32-bit float, kept as given, and the
+   palette version its indexed images read through */
+static int image_own, image_pal;
+
 /* a list's commands over a box, for state s's layer n on view v in a screen (flagged, its stencil and group, its
-   colour maths); or, with `side`, into its side target: raw colour, alpha 1, the depths of its own */
+   colour maths); or, with `side` 1, into its side target: raw colour, alpha 1, the depths of its own; or with `side` 2
+   into a side target the size of an image it is drawn into, the same, the list's pixels covering the whole target */
 static void list_draws(uint32_t id, const float *box, int v, const eng_state *s, int n, int side)
 {
     uint32_t k;
@@ -990,7 +996,16 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
         u->f[6][0] = (float)P->w / (float)l->w;
         u->f[6][1] = (float)P->h / (float)l->h;
         /* the list's depths within its priority's: in front of what is behind it, behind what is in front */
-        if (side && side_own[list_side[id] - 1]) {
+        if (side == 2) {
+            /* an image's: its units the list's own pixels over the whole target, z over the whole range, as given in a
+               float depth (nearer greater with NEAR_1: the pass's compare); else reversed for NEAR_1, nearer less */
+            d->space = RR_SPACE_TARGET;
+            u->f[1][0] = (float)l->w;
+            u->f[1][1] = (float)l->h;
+            u->f[6][0] = u->f[6][1] = 1.0f;
+            u->f[6][2] = !image_own && l->order == NSHVC_DEPTH_NEAR_1 ? 1.0f : 0.0f;
+            u->f[6][3] = 1.0f - u->f[6][2];
+        } else if (side && side_own[list_side[id] - 1]) {
             /* a depth of its own: the list's z as it is, over the whole range */
             u->f[6][2] = 0.0f;
             u->f[6][3] = 1.0f;
@@ -1019,7 +1034,10 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
         d->shader = (uint16_t)cm->shader;
         if (!side)
             colour_set(u, d, v, s);
-        pal_set(u, (int)box[0], (int)box[1], (int)box[2], (int)box[3]);
+        if (side == 2)
+            u->i[7][0] = image_pal + 1;     /* not by row: the list's pixels are no rows of the picture */
+        else
+            pal_set(u, (int)box[0], (int)box[1], (int)box[2], (int)box[3]);
         if (cm->mesh) {
             /* one instanced draw: the mesh's vertices once for each instance, projected by list_mesh.vert from the view's and
                instances' words and the mesh's texture (ti1) */
@@ -1080,6 +1098,66 @@ static void side_passes(void)
         F->passes[F->npasses - 1].depth_greater = side_own[k] == 2;
         F->passes[F->npasses - 1].depth_clear = side_own[k] == 2 ? 0.0f : 1.0f;     /* the farthest */
         list_draws(side_list[k], box, V_MAIN, NULL, 0, 1);
+        pass_end();
+    }
+}
+
+/* ---- lists drawn into images (6.16) ---- */
+/* Each, in the order the game asked: the list into a side target of the image's size (RR_SIDES' last ones, one for each
+   size, samples and depth this picture uses, drawn into in turn), at its samples a texel, with a depth of its own over z's
+   whole range, cleared; then the target, resolved, copied into the image (straight), which it replaces. All before the
+   picture's passes, so what draws after reads the image as drawn. */
+static void image_passes(void)
+{
+    struct { uint32_t w, h; int samples; } slot[RR_SIDES - LIST_SIDES];
+    int nslots = 0, said = 0;
+    uint32_t t;
+    image_own = rr_depth_own();
+    image_pal = P->rows[0].count ? P->states[P->parts[P->rows[0].first].state].pal : 0;
+    for (t = 0; t < P->nto_images; t++) {
+        const eng_list *l = &eng_lists_of[P->to_images[t].list];
+        const eng_image *im = &eng_images_of[P->to_images[t].image];
+        int k, samples = rr_samples_at_most((int)l->samples);
+        float box[4];
+        rr_uniform *u;
+        rr_cmd *d;
+        if (!l->w) {
+            eng_report("nshvc_draw_list_to_image", "list %u has never been cleared: it has no size, and image %u is left as it was",
+                       P->to_images[t].list, P->to_images[t].image);
+            continue;
+        }
+        for (k = 0; k < nslots; k++)
+            if (slot[k].w == im->w && slot[k].h == im->h && slot[k].samples == samples)
+                break;
+        if (k == nslots) {
+            if (nslots == RR_SIDES - LIST_SIDES) {
+                if (!said++)
+                    eng_report("nativeshvc", "draw lists drawn into images of more than %d sizes and samples in one picture: the rest are left as they were",
+                               RR_SIDES - LIST_SIDES);
+                continue;
+            }
+            slot[nslots].w = im->w;
+            slot[nslots].h = im->h;
+            slot[nslots].samples = samples;
+            nslots++;
+        }
+        pass_begin(RR_TARGET_SIDE, 0);
+        F->passes[F->npasses - 1].layer = (uint32_t)(LIST_SIDES + k);
+        F->passes[F->npasses - 1].samples = (uint32_t)samples;
+        F->passes[F->npasses - 1].width = im->w;
+        F->passes[F->npasses - 1].height = im->h;
+        F->passes[F->npasses - 1].depth_own = (uint8_t)image_own;
+        F->passes[F->npasses - 1].depth_greater = image_own && l->order == NSHVC_DEPTH_NEAR_1;
+        F->passes[F->npasses - 1].depth_clear = image_own && l->order == NSHVC_DEPTH_NEAR_1 ? 0.0f : 1.0f;     /* the farthest */
+        box[0] = box[1] = 0.0f;
+        box[2] = (float)l->w;
+        box[3] = (float)l->h;
+        list_draws(P->to_images[t].list, box, V_MAIN, NULL, 0, 2);
+        pass_end();
+        pass_begin(RR_TARGET_TEXTURE, im->tex);
+        d = draw(P_STRAIGHT, &u);
+        d->space = RR_SPACE_TARGET;
+        d->tex[0] = RR_TEX_SIDE0 - (LIST_SIDES + k);
         pass_end();
     }
 }
@@ -2573,6 +2651,7 @@ void eng_compose(rr_frame *f, const eng_picture *p)
     memset(list_put, 0, sizeof list_put);
     memset(cls_put, 0, sizeof cls_put);
     sprite_pieces();
+    image_passes();
     plane_pass();
     tint_passes();
     side_lists();

@@ -55,6 +55,7 @@ static id<MTLTexture> none_colour, none_index, none_array;
 #define SCREENS (4 + RR_SIDES)
 static id<MTLTexture> screen_ms[SCREENS], screen_ds[SCREENS], screen_res[SCREENS], picture, read_tex;
 static int screen_samples[SCREENS];     /* the samples a side target was made with */
+static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
 static int draw_all;                    /* RR_DRAW, read at rr_open: with no window, the window's pass is run too, into draw_tex */
 static id<MTLTexture> draw_tex;
 static int pass_samples, samples_have;  /* the screens' samples a pixel; the counts the device has (a bit each) */
@@ -429,6 +430,15 @@ static id<MTLBuffer> buffer_fit(id<MTLBuffer> b, size_t bytes)
 static int screen_of(int target) { return target <= RR_TARGET_EXTRA1 ? target : target == RR_TARGET_WINDOW ? 3 : -1; }
 static int screen_at(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE ? 4 + (int)(ps->layer % RR_SIDES) : screen_of(ps->target); }
 
+/* a side target with a size of its own: it feeds textures, and runs as a texture's pass does (rr.h) */
+static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
+/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+   without `window`, the others' without `others` */
+static int pass_out(const rr_pass *ps, int window, int others, int again)
+{
+    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+}
+
 /* the samples a pixel of what a pass draws into has: the screens', a side target's own, a colour texture's 1 */
 static int pass_n(const rr_pass *ps)
 {
@@ -441,18 +451,20 @@ static int pass_n(const rr_pass *ps)
    other screens', the side targets' and the picture's do); one not drawn into
    is let go when long unused, or no longer the window's size, and reads of it
    read nothing */
-static void targets_fit(const rr_frame *f, int w, int h, int window, int others)
+static void targets_fit(const rr_frame *f, int w, int h, int window, int others, int again)
 {
-    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 };
+    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
     size_t p;
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         int t = ps->target, sc = screen_at(ps);
-        if (t == RR_TARGET_TEXTURE || (t == RR_TARGET_WINDOW ? !window : !others))
+        if (t == RR_TARGET_TEXTURE || pass_out(ps, window, others, again))
             continue;
         if (sc >= 0) {
             used[sc] = 1;
             count[sc] = pass_n(ps);
+            tw[sc] = sized(ps) ? (int)ps->width : w;
+            th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
         }
@@ -463,16 +475,19 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others)
             if (screen_ds[k] && screen_samples[k] != n)
                 screen_ms[k] = screen_ds[k] = screen_res[k] = nil;      /* made again at the samples a side target now has */
             screen_samples[k] = n;
+            screen_sized[k] = tw[k] != w || th[k] != h;
             if (n > 1)
-                screen_ms[k] = target(screen_ms[k], MTLPixelFormatBGRA8Unorm, w, h, n, MTLTextureUsageRenderTarget, 1);
+                screen_ms[k] = target(screen_ms[k], MTLPixelFormatBGRA8Unorm, tw[k], th[k], n, MTLTextureUsageRenderTarget, 1);
             else
                 screen_ms[k] = nil;
-            screen_ds[k] = target(screen_ds[k], DEPTH_FORMAT, w, h, n, MTLTextureUsageRenderTarget, 1);
+            screen_ds[k] = target(screen_ds[k], DEPTH_FORMAT, tw[k], th[k], n, MTLTextureUsageRenderTarget, 1);
             if (k != 3)
-                screen_res[k] = target(screen_res[k], MTLPixelFormatBGRA8Unorm, w, h, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, 0);
+                screen_res[k] = target(screen_res[k], MTLPixelFormatBGRA8Unorm, tw[k], th[k], 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, 0);
             screen_used[k] = frame_no;
-        } else if (screen_ds[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || (int)screen_ds[k].width != w || (int)screen_ds[k].height != h)) {
-            /* not drawn into this frame: let go when long unused, or when no longer the window's size */
+        } else if (screen_ds[k] && (frame_no - screen_used[k] > UNUSED_FRAMES ||
+                                    (!screen_sized[k] && ((int)screen_ds[k].width != w || (int)screen_ds[k].height != h)))) {
+            /* not drawn into this frame: let go when long unused, or when no longer the window's size (one of its own size
+               is kept: a frame run again for a read leaves it out, and it is what it was) */
             screen_ms[k] = screen_ds[k] = screen_res[k] = nil;
         }
     }
@@ -548,7 +563,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         id<MTLRenderCommandEncoder> e;
         id<MTLTexture> to;
         int kind, tw, th, vx, vy, vw, vh, sc = screen_at(ps);
-        if (ps->target == RR_TARGET_TEXTURE ? again : ps->target == RR_TARGET_WINDOW ? !window : !others)
+        if (pass_out(ps, window, others, again))
             continue;
         if (ps->target == RR_TARGET_WINDOW && ml) {
             /* shown only when a drawable of this size is there; paced only when shown */
@@ -816,7 +831,7 @@ int rr_draw(rr_frame *f)
             draw_tex = nil;
         window = show || draw_tex != nil;
         others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
-        targets_fit(f, ow, oh, window, others);
+        targets_fit(f, ow, oh, window, others, 0);
         last_w = ow;
         last_h = oh;
         last_aspect = aspect;
@@ -831,7 +846,7 @@ int rr_draw(rr_frame *f)
             const rr_pass *ps = &f->passes[p];
             id<MTLTexture> to;
             int kind, samples = pass_n(ps), tw = ow, th = oh;
-            if (screen_at(ps) < 0 && pass_target(ps, nil, &kind, &to) && to) {
+            if ((screen_at(ps) < 0 || sized(ps)) && pass_target(ps, nil, &kind, &to) && to) {
                 tw = (int)to.width;
                 th = (int)to.height;
             }
@@ -888,7 +903,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
             /* the last frame's passes again (its buffers are as it left them), the window's into a texture of the window's size */
             /* the window's pass again; the others' too, but of an interlaced picture, whose picture is already this frame's */
             pic = has_picture(last_frame);
-            targets_fit(last_frame, last_w, last_h, 1, !pic);
+            targets_fit(last_frame, last_w, last_h, 1, !pic, 1);
             read_tex = target(read_tex, MTLPixelFormatBGRA8Unorm, last_w, last_h, 1, MTLTextureUsageRenderTarget, 0);
             cb = [queue commandBuffer];
             encode(cb, last_frame, last_w, last_h, last_aspect, 1, !pic, 1, nil, read_tex, NULL);

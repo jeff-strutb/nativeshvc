@@ -42,6 +42,8 @@ The engine is at API 6.12. `docs/native-engine-plan.md` opens with what has and 
   - a draw's state: face culling, depth bias, and a see-through draw that is tested against the depth without writing it;
   - a list's own depth, the whole range in 32-bit float, with either end nearest (nearest at 1 keeps precision far away);
   - a list's own samples a pixel;
+  - a list drawn into one of the game's images on the GPU instead of the picture, for later lists, layers and overlays
+    to read: effects of several passes, such as a blur, without the picture shown or read back;
   - in a game's shader, the material's texel, its eight inputs and the place of the pixel being shaded.
 
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
@@ -122,6 +124,10 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   triangles, at the near plane, kept and rewritten, and thousands in a call.
 - `tests/scenes/depth.c` checks culling, depth bias, a kept depth, the later of equal depths and a list's own depth in
   both orders, with the precision far away, and an image over a list's other drawing.
+- `tests/scenes/to_image.c` checks draw lists drawn into images: coverage, a list smaller than its image, a list reading
+  what another drew, depth in both orders, a texel's alpha as its covered share with its colour straight, several lists in
+  order in one picture, an image kept until drawn again, a list reading the image it draws into, an indexed image through
+  the first row's palette, and a mesh.
 - `tests/scenes/sprite_y_sub.c` checks that pieces of one sprite stacked in y, each at a fraction of a row, draw with no line between
   them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
 - `m7check` measures Mode 7's anti-aliasing against the exact area mean of the console's lookup, and `cost` times the
@@ -130,7 +136,9 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
 
 What has been run: headless, at the console's size, 116 scenes on Metal, on Vulkan on Linux (dzn, AMD), on Direct3D 12 on Windows
 (AMD) and on Vulkan on Windows (AMD): on each, 112 match, 0 fail and 4 (rotated or scaled Mode 7, and Mode 7 whose scroll
-changes by two texels a line) are listed as differing by design; and `mesh.c`, `depth.c` and `feature.c` pass on each. The
+changes by two texels a line) are listed as differing by design; and `mesh.c`, `depth.c` and `feature.c` pass on each.
+`to_image.c` (6.16) passes on Metal and on Direct3D 12 and Vulkan on Windows (AMD), with the 121 scenes (117 match, the 4
+above differ) on each; on Linux it has not been run (the test machine's dzn could not open a device, for any build). The
 build with no renderer links. The example game has been looked at on the iOS Simulator and
 on the Android emulator, upright and turned, and is the picture the Mac draws. Not run: a window on Windows or Linux, a real
 phone, a whole game. A game's pictures at the window's resolution are not compared with an emulator's.

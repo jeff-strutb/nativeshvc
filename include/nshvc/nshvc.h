@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 15
+#define NSHVC_VERSION_MINOR 16
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -379,6 +379,17 @@ void nshvc_draw_rule(nshvc_draw_list d, nshvc_fill_rule r);
    else 4) is drawn into a target of its own, a window-sized pass for it.
    Kept until changed (6.0) */
 void nshvc_draw_samples(nshvc_draw_list d, uint32_t samples);
+/* (6.16) this picture, the list is drawn into one of the game's full-colour images on the GPU, which it replaces, and
+   not into the picture: its width x height cover the image, at the list's samples a texel, with a depth of its own
+   over z's whole range in the list's order, cleared each time; its own colours, none of a layer's windows, colour
+   maths or brightness. A texel's alpha is how much of it the list covers, its colour the list's there (straight, as
+   nshvc_image_write's); a texel the list does not cover is 0x00000000. Lists drawn after it in this picture (a later
+   call, the layers, the overlays) read the result as they read the image. From draw, each picture it is wanted, in
+   the order the calls are made, before the picture is drawn; the list as it stands when draw returns, so one list
+   drawn into two images draws the same into both. A list may read the image it is drawn into: it reads what the
+   image held before. An indexed image read in it goes through the palette as the picture's first row starts.
+   docs/api.md section 4 */
+void nshvc_draw_list_to_image(nshvc_draw_list d, nshvc_image target);
 
 /* ---- a list's depth state (6.3): which faces are drawn, and how depth is tested and kept ---- */
 

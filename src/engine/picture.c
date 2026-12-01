@@ -60,6 +60,8 @@ static uint8_t *ext_dirty;          /* a page written since it was last sent */
 static size_t cap_ext_dirty;
 static int show_main = 1, show_sub, sprite_interlace;
 static eng_overlay overlays[NSHVC_OVERLAYS];   /* kept between pictures */
+static eng_to_image *to_images;     /* this picture's lists drawn into images, in the order asked (6.16) */
+static size_t nto_images, cap_to_images;
 static int last_screen_w = 256, last_screen_h = 224;
 
 static void *grow(void *p, size_t *cap, size_t want, size_t size)
@@ -384,7 +386,8 @@ nshvc_image nshvc_image_create(uint32_t w, uint32_t h, nshvc_image_format f)
     o->w = w;
     o->h = h;
     o->format = (uint32_t)f;
-    eng_texture_create(&frames[cur], o->tex, w, h, f == NSHVC_IMAGE_RGBA ? RR_BGRA8 : RR_R8U, 0);
+    /* a full-colour image can be drawn into (nshvc_draw_list_to_image), and is made so from the first */
+    eng_texture_create(&frames[cur], o->tex, w, h, f == NSHVC_IMAGE_RGBA ? RR_BGRA8 : RR_R8U, f == NSHVC_IMAGE_RGBA ? RR_TEX_TARGET : 0);
     return r;
 }
 
@@ -619,6 +622,21 @@ void nshvc_draw_depth_order(nshvc_draw_list d, nshvc_depth_order order)
         return;
     }
     l->order = (uint32_t)order;
+}
+
+void nshvc_draw_list_to_image(nshvc_draw_list d, nshvc_image target)
+{
+    static const char call[] = "nshvc_draw_list_to_image";
+    if (!eng_on(call, ENG_GAME))
+        return;
+    if (!d.id || d.id >= eng_nlists || !target.id || target.id >= eng_nimages || eng_images_of[target.id].format != NSHVC_IMAGE_RGBA) {
+        eng_report(call, "list %u, image %u", d.id, target.id);
+        return;
+    }
+    to_images = (eng_to_image *)grow(to_images, &cap_to_images, nto_images + 1, sizeof *to_images);
+    to_images[nto_images].list = d.id;
+    to_images[nto_images].image = target.id;
+    nto_images++;
 }
 
 void nshvc_draw_rule(nshvc_draw_list d, nshvc_fill_rule r)
@@ -1240,6 +1258,8 @@ static void build(rr_frame *f)
     p.sprite_first = sprite_first;
     p.obj_interlace = sprite_interlace;
     p.overlays = overlays;
+    p.to_images = to_images;
+    p.nto_images = (uint32_t)nto_images;
 
     f->width = w;
     f->height = h;
@@ -1287,6 +1307,7 @@ void eng_picture_begin(void)
     show_sub = 0;
     sprite_interlace = 0;
     nchanges = 0;
+    nto_images = 0;
 }
 
 static void inspect(FILE *f)
@@ -1322,6 +1343,8 @@ static void inspect(FILE *f)
     for (k = 1; k < eng_nlists; k++)
         fprintf(f, "  draw list %u: %u x %u, %zu vertices, %zu commands\n", k, eng_lists_of[k].w, eng_lists_of[k].h, eng_lists_of[k].nv,
                 eng_lists_of[k].nc);
+    for (k = 0; k < nto_images; k++)
+        fprintf(f, "  draw list %u into image %u\n", to_images[k].list, to_images[k].image);
     eng_inspect_voices(f);
     fflush(f);
 }

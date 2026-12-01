@@ -39,3 +39,6 @@ set_target_properties(brightness_sub PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE
 add_executable(sprite_y_sub scenes/sprite_y_sub.c)
 target_link_libraries(sprite_y_sub PRIVATE nshvc)
 set_target_properties(sprite_y_sub PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+add_executable(to_image scenes/to_image.c)
+target_link_libraries(to_image PRIVATE nshvc)
+set_target_properties(to_image PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)

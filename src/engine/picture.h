@@ -76,6 +76,7 @@ typedef struct { int x0; uint32_t state; } eng_part;   /* from screen column x0 
 typedef struct { uint32_t first, count; } eng_row;
 
 typedef struct { uint32_t image; float corners[6]; float alpha; } eng_overlay;
+typedef struct { uint32_t list, image; } eng_to_image;     /* a list drawn into an image (6.16) */
 
 /* the picture as draw left it */
 typedef struct {
@@ -94,6 +95,8 @@ typedef struct {
     uint32_t nsprites, sprite_first;
     int obj_interlace;          /* OBJ interlace: sprites half as high, every other row of each, by field */
     const eng_overlay *overlays;
+    const eng_to_image *to_images;  /* in the order the game asked */
+    uint32_t nto_images;
 } eng_picture;
 
 /* a texture's id, never used before */
