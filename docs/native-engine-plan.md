@@ -98,6 +98,18 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
   Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
   2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
+- **6.21's own depth in the picture's pass, what has been run.** A reversed list with a depth of its own, at the picture's
+  samples and on the main screen alone, is drawn first in the picture's pass, not in a window-sized target of its own:
+  a one-player race picture of Stunt Race FX, its 3D such a list, goes from two 4x window-sized targets to one. Headless
+  on Metal at 960 x 540: the 121 scenes drawn by 6.20 and 6.21, identical, all 121, and the same on Vulkan through
+  MoltenVK; `depth.c` and `mesh.c` pass on both, their pictures identical to 6.20's (one of `depth.c`'s pictures takes the
+  new path). `to_image.c` and `feature.c` fail on this machine as they do with 6.20, the same lines. Stunt Race FX courses
+  0 and 12, 500 pictures each: 496 of them take the new path; against 6.20, 0.39% and 0.08% of pixels differ, by 5 levels
+  at most, at the 3D's edges (its colour maths now on each sample, not on the pixel the samples were mixed into). At 2560
+  x 1440 on an M4 Pro (`RR_DRAW=1`), the GPU's time a picture is the same within its noise (1.0 to 1.8 ms either
+  way): Apple's GPUs resolve on chip. Stunt Race FX and the engine's tests for Windows (Direct3D 12 and 11 in one
+  program) compile and link; `m7check.c` does not build with mingw, as before. Not run: Windows, Vulkan on a device whose
+  depth was 24 bits before (MoltenVK on Apple's GPUs has none), and the GPU it is for (an i7-1280P's Iris Xe on battery).
 - **6.8, what has been run.** `tests/scenes/palettes.c` (sprite palettes 8, 100, 70000, the palette's last entry, unwritten
   palettes, colour maths, line changes past entry 255, incremental page writes) passes on macOS Metal and on Vulkan
   through MoltenVK, and on Direct3D 12 on Windows 11 (AMD RX 6950 XT, cross-built with mingw), all eight pictures
