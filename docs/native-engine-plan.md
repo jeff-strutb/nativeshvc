@@ -91,6 +91,13 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   one opens in 0.3. Not run: Direct3D 11 presenting to a window (the swap chain), the
   fall-back from 12 to 11 on a computer without Direct3D 12 (the test machine has it, so only `NSHVC_D3D=11` chose 11),
   a GPU of feature level 11_0, and Vulkan on Linux, Android or Windows with the new `mode7.frag`.
+- **6.20's 4 samples and bare sub screens, what has been run.** Headless on Metal at 960 x 540, Stunt Race FX's title and
+  courses 0, 3, 8 and 12, 500 pictures each, hashed before and after: the title and courses 0, 3 and 12 are identical
+  (Apple's GPUs had no 8x, and the bare sub screen's maths are the fixed colour's own); course 8 differs between two runs
+  of the same engine, so says nothing. The 121 scenes drawn by 6.19 and 6.20 on Metal: identical, all 121. Stunt Race
+  FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
+  Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
+  2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
 - **6.8, what has been run.** `tests/scenes/palettes.c` (sprite palettes 8, 100, 70000, the palette's last entry, unwritten
   palettes, colour maths, line changes past entry 255, incremental page writes) passes on macOS Metal and on Vulkan
   through MoltenVK, and on Direct3D 12 on Windows 11 (AMD RX 6950 XT, cross-built with mingw), all eight pictures
@@ -325,7 +332,7 @@ an iPhone 15 Pro Max once a draw-list layer existed). It is gone. In its place:
    picture that keeps the other field (the only picture drawn through a kept target; any other is one pass into the window). Mode 7 is read from the plane's colours and their smaller levels where it
    shrinks, by arithmetic in the fragment stage (the level whose texels the footprint is no longer than, then each texel of it by its share of the footprint's area; no GPU filter): the plane in its most-used palette, and in the four other
    palettes with the nearest rows, full size; past those, a quarter-size plane in the row's palette adds its difference,
-   so only that difference's finest detail is lost. All at the window's resolution, texels sharp, edges smoothed by the picture's samples a pixel (8 where the GPU has them, else 4).
+   so only that difference's finest detail is lost. All at the window's resolution, texels sharp, edges smoothed by the picture's samples a pixel (4 where the GPU has them, else fewer; 8 before 6.20).
 3. **Custom work through the lower API:** draw lists, materials and game shaders, drawn straight into the frame in their
    layer's place, with depth.
 
