@@ -73,6 +73,24 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   Aladdin, whose driver sets a voice's source about 8 ms before its key-on. Not run: the other examples' sound before
   and after (a game that only keys on sees a change only if its old sample ends in the one or two samples between the
   key-on call and the key-on, where the voice now goes into the new sample's loop, as the DSP does).
+- **6.19's Direct3D 11 renderer, what has been run.** Cross-built with mingw-w64 on macOS (the engine's tests and Stunt
+  Race FX, each one program holding both Direct3D renderers) and run headless on Windows 11 in a virtual machine given part
+  of an AMD RX 6950 XT, once with `NSHVC_D3D=11` and once with `NSHVC_D3D=12`: the 121 scenes against bsnes (117 match, the
+  4 KNOWN differ as before) and `mesh.c`, `depth.c`, `feature.c`, `to_image.c` and `sprite_y_sub.c` pass on each. Every
+  engine program's two stages and every game and example shader (`NAME.hlsl50`: Stunt Race FX's seven, comet's moon,
+  the scenes' pixel, texel and tint) compile with Windows' own `D3DCompile` (`d3dcompiler_47.dll`). Two things in
+  `mode7.frag` failed there and were changed: an array in a struct written at an index known only as it runs (fxc:
+  "not natively addressable"), and, once the arrays were gathered apart and copied in whole, weights read back as 0 in
+  some pixels of `mode7-line-matrix`, different ones each run; the cover is now kept in the shader's own variables.
+  With that change Metal and Vulkan through MoltenVK pass the 121 scenes as before (117, the 4 KNOWN) and `m7check`
+  measures the same on Metal as the build without it. Stunt Race FX, headless, 3600 updates (the title and the attract
+  mode's race) with every picture kept: each renderer gives the same pictures run after run; Direct3D 11 and 12 give the
+  same first 1457, then the race's 3D differs at polygon edges and in textured objects, as Metal's and Direct3D 12's do
+  (frame 2400: Direct3D 11 differs from Metal in 779 pixels, 56 of them by more than 8 levels; Direct3D 12 from Metal
+  in 2734 and 1662). The first run compiles the engine's programs in 2.9 seconds on 8 threads (3.9 on one core); a later
+  one opens in 0.3. Not run: Direct3D 11 presenting to a window (the swap chain), the
+  fall-back from 12 to 11 on a computer without Direct3D 12 (the test machine has it, so only `NSHVC_D3D=11` chose 11),
+  a GPU of feature level 11_0, and Vulkan on Linux, Android or Windows with the new `mode7.frag`.
 - **6.8, what has been run.** `tests/scenes/palettes.c` (sprite palettes 8, 100, 70000, the palette's last entry, unwritten
   palettes, colour maths, line changes past entry 255, incremental page writes) passes on macOS Metal and on Vulkan
   through MoltenVK, and on Direct3D 12 on Windows 11 (AMD RX 6950 XT, cross-built with mingw), all eight pictures

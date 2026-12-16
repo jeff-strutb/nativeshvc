@@ -9,7 +9,9 @@
  * hashing. The programs are DXIL (rr_dxil.h). One frame is in flight. A frame
  * read back (rr_read) is run again: the backend keeps a reference to the last
  * frame it ran, and its passes but the textures' are recorded again, the
- * window's into a texture.
+ * window's into a texture. d3d12.dll is loaded when the renderer opens, not
+ * linked: a program with Direct3D 11 built in too (rr_pick.c) starts on a
+ * system without it.
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -22,6 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef RR_PICK
+#define RR_PICK_AS d3d12
+#include "rr_pick.h"
+#endif
 #include "rr.h"
 #include "rr_window.h"
 #include "rr_dxil.h"
@@ -64,6 +70,9 @@ typedef struct {
 typedef struct { void *code; size_t size; } Code;
 
 static ID3D12Device *dev;
+static HMODULE d3d12_dll;               /* d3d12.dll, and the two calls of it the renderer makes */
+static PFN_D3D12_CREATE_DEVICE create_device;
+static PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root;
 static ID3D12CommandQueue *queue;
 static ID3D12CommandAllocator *alloc;
 static ID3D12GraphicsCommandList *list;
@@ -417,9 +426,15 @@ int rr_open(void)
         draw_all = e && *e && strcmp(e, "0");
     }
 
+    if (!d3d12_dll && !(d3d12_dll = LoadLibraryA("d3d12.dll")))
+        return open_failed();           /* no Direct3D 12 on this system */
+    create_device = (PFN_D3D12_CREATE_DEVICE)(void (*)(void))GetProcAddress(d3d12_dll, "D3D12CreateDevice");
+    serialize_root = (PFN_D3D12_SERIALIZE_ROOT_SIGNATURE)(void (*)(void))GetProcAddress(d3d12_dll, "D3D12SerializeRootSignature");
+    if (!create_device || !serialize_root)
+        return open_failed();
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory)))
         return open_failed();
-    if (FAILED(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev)))
+    if (FAILED(create_device(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev)))
         return open_failed();
     memset(&qd, 0, sizeof qd);
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -511,7 +526,7 @@ int rr_open(void)
         rs.pParameters = p;
         rs.NumStaticSamplers = RR_TEX_SLOTS;
         rs.pStaticSamplers = s;
-        if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err))) {
+        if (FAILED(serialize_root(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err))) {
             if (err)
                 ID3D10Blob_Release(err);
             return open_failed();

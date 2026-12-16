@@ -1,8 +1,10 @@
 #!/bin/sh
 # Compiles the programs every backend runs (rr.h) from one GLSL source each,
-# and writes them into ../vulkan/rr_spv.h (SPIR-V), ../metal/rr_msl.h (MSL) and
-# ../d3d12/rr_dxil.h (DXIL), which are checked in: building a game needs no
-# shader compiler. Run after editing these or ../../engine/shaders.
+# and writes them into ../vulkan/rr_spv.h (SPIR-V), ../metal/rr_msl.h (MSL),
+# ../d3d12/rr_dxil.h (DXIL) and ../d3d11/rr_hlsl.h (HLSL for shader model 5.0,
+# which the D3D11 renderer compiles to DXBC when it opens: dxc makes no DXBC),
+# which are checked in: building a game needs no shader compiler. Run after
+# editing these or ../../engine/shaders.
 # Needs glslangValidator, spirv-cross and dxc (DXC names it; else the one in
 # build/tools/dxc, git-ignored). Without dxc, rr_dxil.h is left as it was (so
 # stale: the D3D12 renderer needs it rebuilt) and the script says so.
@@ -24,8 +26,10 @@ trap 'rm -rf "$tmp"' EXIT
 spv=$here/../vulkan/rr_spv.h
 msl=$here/../metal/rr_msl.h
 dxil=$here/../d3d12/rr_dxil.h
+hlsl=$here/../d3d11/rr_hlsl.h
 echo "/* rr_spv.h: the SPIR-V of the renderer's programs, written by shaders/build.sh: do not edit. */" > "$spv"
 echo "/* rr_msl.h: the MSL of the renderer's programs, written by shaders/build.sh: do not edit. */" > "$msl"
+echo "/* rr_hlsl.h: the HLSL (shader model 5.0) of the renderer's programs, written by shaders/build.sh: do not edit. */" > "$hlsl"
 [ -z "$have_dxc" ] || echo "/* rr_dxil.h: the DXIL of the renderer's programs, written by shaders/build.sh: do not edit. */" > "$dxil"
 n=0
 for p in $programs; do
@@ -42,6 +46,8 @@ for p in $programs; do
     sed -n '/^const uint32_t/,$p' "$tmp/$v.h" | sed 's/^const/static const/' >> "$spv"
     spirv-cross "$tmp/$v.spv" --msl --msl-version 20100 --msl-decoration-binding > "$tmp/$v.metal"
     (cd "$tmp" && printf '\0' >> "$v.metal" && cp "$v.metal" "$v" && xxd -i "$v") | sed 's/^unsigned char/static const char/; s/^unsigned int.*$//' >> "$msl"
+    spirv-cross "$tmp/$v.spv" --hlsl --shader-model 50 > "$tmp/$v.hlsl50"
+    (cd "$tmp" && printf '\0' >> "$v.hlsl50" && cp "$v.hlsl50" "$v" && xxd -i "$v") | sed 's/^unsigned char/static const char/; s/^unsigned int.*$//' >> "$hlsl"
     [ -n "$have_dxc" ] || continue
     spirv-cross "$tmp/$v.spv" --hlsl --shader-model 60 > "$tmp/$v.hlsl"
     "$DXC" -T $t -E main -Fo "$tmp/${v}_dxil" "$tmp/$v.hlsl" > /dev/null
@@ -50,7 +56,7 @@ for p in $programs; do
   echo "/* $n: $name */" >> "$spv"
   n=$((n + 1))
 done
-for f in "$spv" "$msl" "$dxil"; do
+for f in "$spv" "$msl" "$dxil" "$hlsl"; do
   [ "$f" != "$dxil" ] || [ -n "$have_dxc" ] || continue
   {
     echo "#define RR_PROGRAM_TABLE \\"
