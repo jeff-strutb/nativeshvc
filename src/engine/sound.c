@@ -53,6 +53,7 @@ static uint32_t nsamples = 1, used_bytes;
 static uint32_t limit_voices, limit_bytes;
 
 static Voice voice[MAX_VOICES];
+static int voices_used;         /* one more than the highest voice ever keyed on: those past it have never sounded */
 static int every_other = 1, counter, c3 = 1040 % 3, c5 = 536 % 5, noise_bits = 0x4000, noise_rate;
 static int main_sum[2], echo_sum[2], echo_in[2];
 static int echo_hist[8][2], echo_at, echo_index, echo_length, echo_ptr, echo_len_set;
@@ -121,16 +122,29 @@ static const uint16_t rate_phase[32] = {
     0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 536, 0, 1040, 0, 0,
 };
 
+/* each rate's period as a power of two times 1, 3 or 5 (0: never), made once from rate_frames */
+static uint16_t rate_mask[32];
+static uint8_t rate_by[32];
+
+static void rates_make(void)
+{
+    int r;
+    for (r = 0; r < 32; r++) {
+        unsigned n = rate_frames[r];
+        rate_by[r] = !n ? 0 : n % 3 == 0 ? 3 : n % 5 == 0 ? 5 : 1;
+        rate_mask[r] = (uint16_t)(!n ? 0 : n / rate_by[r] - 1);
+    }
+}
+
 static int rate_due(int rate)
 {
-    unsigned n = rate_frames[rate], x = (unsigned)counter + rate_phase[rate];
-    if (!n)
-        return 0;
-    if (n % 3 == 0)
-        return !c3 && !(x & (n / 3 - 1));
-    if (n % 5 == 0)
-        return !c5 && !(x & (n / 5 - 1));
-    return !(x & (n - 1));
+    unsigned x = (unsigned)counter + rate_phase[rate];
+    switch (rate_by[rate]) {
+    case 0: return 0;
+    case 3: return !c3 && !(x & rate_mask[rate]);
+    case 5: return !c5 && !(x & rate_mask[rate]);
+    default: return !(x & rate_mask[rate]);
+    }
 }
 
 static int clamp16(int v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : v; }
@@ -246,12 +260,19 @@ static void voice_sample(int v, int nvoices)
     Voice *vc = &voice[v];
     const Sample *s = vc->sample;
     int d;
+    /* a voice with no sample has never been keyed on, so it is silent and in release, its level and output 0: its
+       sample changes nothing heard or read until a key-on, which starts it afresh (its block, byte, position and
+       envelope set, and its history all decoded again before it is heard) */
+    if (!s && !vc->kon_now && !vc->kon_delay)
+        return;
+    /* nor does one that has ended and gone quiet: in release at level 0, its output 0, ended set, and every loop it
+       makes going back into the sample it plays (its source); until a key-on or another source it stays so */
+    if (!vc->level && !vc->out && vc->stage == RELEASE && vc->ended && s == vc->source && !vc->kon_now && !vc->kon_delay)
+        return;
     /* the next block after one with the end flag: the source's loop, as the
        DSP reads its source's directory entry each sample */
     vc->next_block = vc->kon_delay ? 0 : (vc->source ? vc->source->loop : 0);
     vc->header = brr_byte(s, vc->block);
-    vc->data = brr_byte(s, vc->block + (uint32_t)vc->byte);
-    vc->second = brr_byte(s, vc->block + (uint32_t)vc->byte + 1);
     vc->step_pitch = vc->pitch;
     if (vc->pmod && v > 0)
         vc->step_pitch += ((voice[v - 1].out >> 4) * vc->step_pitch) >> 10;
@@ -291,6 +312,10 @@ static void voice_sample(int v, int nvoices)
     /* the decode, the block moved on at its end, the pitch added */
     vc->looped = 0;
     if (vc->pos >= 0x4000) {
+        /* the block's two bytes this decode takes: read where they were at the sample's start, as nothing moves them
+           in between but the key-on's restart (kon_delay 5), which sets no position that decodes */
+        vc->data = brr_byte(s, vc->block + (uint32_t)vc->byte);
+        vc->second = brr_byte(s, vc->block + (uint32_t)vc->byte + 1);
         decode(vc);
         if (s && s->pcm) {
             vc->block += 8;
@@ -356,6 +381,8 @@ static void one_sample(int16_t *l, int16_t *r)
     int v, ch, nvoices = limit_voices ? (int)limit_voices : MAX_VOICES;
     if (nvoices > MAX_VOICES)
         nvoices = MAX_VOICES;
+    if (nvoices > voices_used)
+        nvoices = voices_used;     /* those past it: never keyed on, nothing to do (voice_sample) */
     if ((every_other ^= 1) != 0)
         for (v = 0; v < nvoices; v++)
             if (voice[v].kon_now)
@@ -480,6 +507,7 @@ void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path)
     int v;
     music = *m;
     dsp_used = !music.mix;
+    rates_make();
     for (v = 0; v < MAX_VOICES; v++)
         voice[v].byte = 1;
     if (music.queue_bytes) {
@@ -631,6 +659,8 @@ void nshvc_voice_key_on(uint32_t v, nshvc_sample s)
         eng_report("nshvc_voice_key_on", "sample %u", s.id);
         return;
     }
+    if ((int)v >= voices_used)
+        voices_used = (int)v + 1;
     voice[v].source = atomic_load(&samples[s.id]);
     voice[v].key_on = 1;
     dsp_used = 1;
