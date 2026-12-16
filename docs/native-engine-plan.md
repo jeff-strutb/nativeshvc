@@ -98,6 +98,20 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
   Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
   2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
+- **6.23's two pictures in flight, what has been run.** The game updates and draws picture N+1 while N is recorded and
+  on the GPU; Metal, Vulkan and Direct3D 12 keep two frames' buffers (Direct3D 12 its command allocators and
+  shader-visible heaps too, Vulkan its command buffers, fences, acquire semaphores and descriptor sets) and let go of a
+  target or texture only once the GPU is past every frame that could use it, Metal's texture writes are blits in the
+  frame's command buffer, and Direct3D 11 with no window waits for the frame two before. Headless on Metal and on Vulkan
+  through MoltenVK, against 6.21 built from the same tree: the 121 scenes (`scene_player`, as many pictures as each has
+  references) and Stunt Race FX courses 0 and 12, 500 pictures each at 960 x 540, identical, all 1146 pictures on each;
+  the two courses again on Metal, identical. Stunt Race FX in a window on an M4 Pro (`SRFX_PROFILE=1`, full screen at
+  5760 x 3240): 60 pictures a second before and after, the render thread's time a picture 14.8 ms before and 16.7 after
+  (it no longer waits for the game's 1.9 ms of draw and build); headless at 2560 x 1440 with `RR_DRAW=1`, about 600
+  pictures a second before and 750 after (1.67 ms to 1.32 ms a picture). The engine's tests (but `m7check.c`, as before)
+  and Stunt Race FX for Windows (Direct3D 12 and 11 in one program), and the engine for Windows on Vulkan, compile and
+  link with mingw. Not run: Windows, Direct3D 12 and 11 at all, Vulkan under the validation layers or on a GPU of its
+  own, and the GPU it is for (an i7-1280P's Iris Xe on battery).
 - **6.21's own depth in the picture's pass, what has been run.** A reversed list with a depth of its own, at the picture's
   samples and on the main screen alone, is drawn first in the picture's pass, not in a window-sized target of its own:
   a one-player race picture of Stunt Race FX, its 3D such a list, goes from two 4x window-sized targets to one. Headless

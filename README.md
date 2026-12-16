@@ -11,7 +11,8 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.21: 6.21 draws a reversed draw list with a depth of its own in the picture's own pass, not a
+The engine is at API 6.23: 6.23 keeps two pictures in flight, the game updating and drawing the next while the one
+before is recorded and on the GPU; 6.21 draws a reversed draw list with a depth of its own in the picture's own pass, not a
 window-sized target of its own, where the main screen alone shows it; 6.20 gave the screens 4 samples a pixel, not 8,
 and leaves out a sub screen that shows only the fixed colour, for GPUs that keep their samples in memory; 6.19 added a Direct3D 11 renderer on Windows, which the
 same program opens where Direct3D 12 cannot (`docs/api.md` says what each version added). `docs/native-engine-plan.md` opens with what has and has not been run

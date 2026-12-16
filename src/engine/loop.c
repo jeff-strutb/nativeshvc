@@ -6,12 +6,19 @@
  * render thread never holds up the game: when it has not asked for a picture,
  * the game thread waits only for the next update's time.
  *
+ * Two pictures are in flight (6.23): the render thread asks for the next
+ * picture as soon as it takes one, so the game updates and draws picture N+1
+ * while N is recorded and on the GPU, and the backends keep two frames' worth
+ * of what they write (rr.h). The game is never more than one picture ahead:
+ * a picture is drawn at most one picture longer before it is shown.
+ *
  * Game state depends on the update count and the input alone. A machine too
  * slow for the update rate catches up on at most MAX_BACKLOG_NS of real time;
  * older time is dropped, so it runs slower instead of falling further behind.
  *
- * Headless, real time is not used at all: one update, then one draw, each
- * picture finished before the next update.
+ * Headless, real time is not used at all: one update, then one draw, the
+ * next update while that picture is drawn; every picture drawn and shot in
+ * order, so the shots are the same however the two threads run.
  */
 #include <stdatomic.h>
 #include <stdio.h>
@@ -47,6 +54,7 @@ static int hs_reading;       /* the game thread is reading the last picture from
 static int hs_window;        /* the window went, came or changed since the render thread last looked */
 static int hs_inited;        /* the game's init has returned */
 static int hs_shown;         /* the system thread has shown the window, after init */
+static int hs_gone;          /* the render thread has ended: no picture sent is drawn after */
 static uint64_t hs_updates;  /* the game's updates so far */
 static rr_frame *hs_packet;
 
@@ -201,14 +209,16 @@ static void render_thread(void *arg)
     (void)arg;
     eng_role = ENG_RENDER;
     host_thread_interactive();
+    host_mutex_lock(hs_lock);
+    /* the first picture asked for; each later one as the one before it is taken */
+    hs_want = 1;
+    host_cond_broadcast(game_wake);
+    host_mutex_unlock(hs_lock);
     for (;;) {
         rr_frame *p;
         uint64_t drawn, began;
         int paced;
         host_mutex_lock(hs_lock);
-        /* the next picture asked for once; the game may be drawing it already */
-        hs_want = 1;
-        host_cond_broadcast(game_wake);
         for (;;) {
             /* the renderer is the game thread's while it reads the picture: a
                picture to draw, a window change and the end all wait for that */
@@ -228,6 +238,8 @@ static void render_thread(void *arg)
             host_cond_broadcast(game_wake);
         }
         if (!hs_ready) {
+            hs_gone = 1;
+            host_cond_broadcast(game_wake);
             host_mutex_unlock(hs_lock);
             return;
         }
@@ -235,6 +247,9 @@ static void render_thread(void *arg)
         hs_busy = 1;
         p = hs_packet;
         drawn = p->update;
+        /* the next picture asked for now (6.23): the game updates and draws it while this one is drawn and on the GPU */
+        hs_want = 1;
+        host_cond_broadcast(game_wake);
         host_mutex_unlock(hs_lock);
         began = host_ticks_ns();
         paced = show(p);
@@ -242,8 +257,9 @@ static void render_thread(void *arg)
         hs_busy = 0;
         host_cond_broadcast(game_wake);
         /* nothing showed it and nothing paced it (no window, one minimised, a
-           host that shows nothing): the next picture once the game has moved
-           on, the window has changed, or a game update's time has passed since
+           host that shows nothing): the next picture (drawn already, as it was
+           asked for when this one was taken) taken once the game has moved on,
+           the window has changed, or a game update's time has passed since
            this one began, so pictures go on while paused at the game's own
            rate, never faster */
         if (!paced && !headless) {
@@ -331,14 +347,15 @@ const uint32_t *nshvc_picture_read(int *width, int *height)
     int w = 0, h = 0;
     if (!eng_on("nshvc_picture_read", ENG_GAME))
         return NULL;
-    /* the last finished picture: once the render thread is done with the
-       renderer (a picture, or a window let go), which it always is in time,
-       the run ending or not. While this thread reads (hs_reading) the render
-       thread touches the renderer for nothing, a picture already sent
-       included, so the two never use it at once (from update, draw or
+    /* the last picture this thread sent, finished: once the render thread has
+       drawn every picture sent (6.23: one may wait to be taken while another
+       is drawn) and is done with the renderer (a picture, or a window let
+       go), which it always is in time, the run ending or not. While this
+       thread reads (hs_reading) the render thread touches the renderer for
+       nothing, so the two never use it at once (from update, draw or
        shutdown alike) */
     host_mutex_lock(hs_lock);
-    while (hs_busy)
+    while (hs_busy || (hs_ready && !hs_gone))
         host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
     hs_reading = 1;
     host_mutex_unlock(hs_lock);
@@ -402,7 +419,7 @@ static void one_draw(float between)
 
 static int ended(void) { return atomic_load(&quit_asked) || updates >= max_updates; }
 
-/* until the render thread has finished the last picture; 0 if the run ended */
+/* until the render thread has asked for the next picture (taking the last); 0 if the run ended */
 static int wait_for_render(void)
 {
     int ok;
@@ -422,10 +439,9 @@ static void run_headless(void)
         eng_sound_advance(updates, game.update_hz);
         one_draw(0);
     }
-    /* the last picture finished; the render thread's request stands, for a
-       read of it at shutdown */
+    /* every picture drawn (and shot) before the game shuts down */
     host_mutex_lock(hs_lock);
-    while (!hs_want && !hs_quit)
+    while ((hs_busy || hs_ready) && !hs_gone)
         host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
     host_mutex_unlock(hs_lock);
 }
@@ -466,8 +482,7 @@ static void run_live(void)
                     host_cond_wait(game_wake, hs_lock, due - t);
             }
         }
-        /* once the run has ended the render thread's request stands, for a read
-           of the last picture at shutdown */
+        /* once the run has ended the render thread's request stands: no picture is drawn after */
         if (hs_want && !ended()) {
             hs_want = 0;
             take = 1;
