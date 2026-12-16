@@ -11,7 +11,8 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.21: 6.21 draws a reversed draw list with a depth of its own in the picture's own pass, not a
+The engine is at API 6.24: 6.24 adds `mix` to `nshvc_music`, a game's own sound as plain PCM, mixed with the voices'
+output at `NSHVC_SOUND_HZ`; 6.21 draws a reversed draw list with a depth of its own in the picture's own pass, not a
 window-sized target of its own, where the main screen alone shows it; 6.20 gave the screens 4 samples a pixel, not 8,
 and leaves out a sub screen that shows only the fixed colour, for GPUs that keep their samples in memory; 6.19 added a Direct3D 11 renderer on Windows, which the
 same program opens where Direct3D 12 cannot (`docs/api.md` says what each version added). `docs/native-engine-plan.md` opens with what has and has not been run
@@ -54,7 +55,7 @@ on each platform.
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
   for a see-through surface a step a sample (a quarter with 4 samples, an eighth with 8). There is no blended drawing.
 - **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules at 32,040 Hz, with the game's music code
-  on the audio thread.
+  on the audio thread; or (6.24) the game's own sound as plain PCM, made on the audio thread and mixed in.
 - **Input.** Every keyboard key, controller button, stick and trigger, the pointer and every finger on a touch screen,
   each as the device has it. The game decides what each one does.
 - **Saves and game data.** Native files, written off the game's thread, in the system's save folder or, when the game asks, in its own folder so a copied game carries its records; and packaged assets.

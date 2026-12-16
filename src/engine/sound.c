@@ -3,6 +3,7 @@
  * time at 32,040 Hz, resampled to the device. The game's music code runs here
  * at its own rate. Nothing on this thread waits on the game: samples are
  * published once made, and messages cross in a one-way queue. */
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,6 +60,7 @@ static uint8_t echo_mem[ECHO_BYTES];
 static int8_t mvol_l, mvol_r, evol_l, evol_r, efb, fir[8];
 static int muted;
 static int echo_writes_off;
+static int dsp_used;            /* with mix(): a voice keyed on or the echo heard; the voices are not run until then (6.24) */
 
 /* the music code */
 static nshvc_music music;
@@ -406,21 +408,38 @@ static void step(int16_t *lr)
             ticks_done++;
         }
     }
-    one_sample(&lr[0], &lr[1]);
+    if (dsp_used)
+        one_sample(&lr[0], &lr[1]);
+    else
+        lr[0] = lr[1] = 0;
     samples_done++;
+}
+
+/* n samples (at most 128): the voices', then the game's own PCM mixed in (6.24) */
+static void block(int16_t *lr, int n)
+{
+    float add[128 * 2];
+    int k;
+    for (k = 0; k < n; k++)
+        step(lr + 2 * k);
+    if (!music.mix)
+        return;
+    memset(add, 0, (size_t)n * 2 * sizeof *add);
+    music.mix(add, (uint32_t)n);
+    for (k = 0; k < 2 * n; k++)
+        lr[k] = muted ? 0 : (int16_t)clamp16(lr[k] + (int)lrintf(add[k] * 32767.0f));
 }
 
 /* ---- on the host's audio thread ---- */
 static void audio_cb(float *lr, int frames, void *user)
 {
     int16_t in[128 * 2];
-    int k, made;
+    int made;
     uint64_t t0 = host_ticks_ns();
     (void)user;
     eng_role = ENG_AUDIO;
     while (resample_queued(rs) < frames * 2 + 64) {
-        for (k = 0; k < 128; k++)
-            step(in + 2 * k);
+        block(in, 128);
         resample_push(rs, in, 128);
     }
     made = resample_pull(rs, lr, frames);
@@ -449,9 +468,9 @@ static void silent_thread(void *arg)
     eng_role = ENG_AUDIO;
     while (!stop_flag) {
         uint64_t due = (host_ticks_ns() - start) * DSP_RATE / 1000000000u;
-        int16_t lr[2];
+        int16_t lr[128 * 2];
         while (samples_done < due)
-            step(lr);
+            block(lr, due - samples_done < 128 ? (int)(due - samples_done) : 128);
         host_sleep_ms(4);
     }
 }
@@ -460,6 +479,7 @@ void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path)
 {
     int v;
     music = *m;
+    dsp_used = !music.mix;
     for (v = 0; v < MAX_VOICES; v++)
         voice[v].byte = 1;
     if (music.queue_bytes) {
@@ -497,10 +517,11 @@ void eng_sound_advance(uint64_t updates, uint32_t update_hz)
     uint64_t due = updates * DSP_RATE / update_hz;
     eng_role = ENG_AUDIO;
     while (samples_done < due) {
-        int16_t lr[2];
-        step(lr);
+        int16_t lr[128 * 2];
+        int n = due - samples_done < 128 ? (int)(due - samples_done) : 128;
+        block(lr, n);
         if (sound_file)
-            fwrite(lr, 2, 2, sound_file);
+            fwrite(lr, 2, (size_t)n * 2, sound_file);
     }
     eng_role = role;
 }
@@ -612,6 +633,7 @@ void nshvc_voice_key_on(uint32_t v, nshvc_sample s)
     }
     voice[v].source = atomic_load(&samples[s.id]);
     voice[v].key_on = 1;
+    dsp_used = 1;
     voice[v].key_off = 0;
 }
 
@@ -679,6 +701,8 @@ void nshvc_echo(uint8_t delay, int8_t feedback, int8_t l, int8_t r, const int8_t
     if (!eng_on("nshvc_echo", ENG_AUDIO))
         return;
     echo_len_set = delay & 15;
+    if (l || r)
+        dsp_used = 1;
     efb = feedback;
     evol_l = l;
     evol_r = r;

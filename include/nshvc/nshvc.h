@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 21
+#define NSHVC_VERSION_MINOR 24
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -94,7 +94,11 @@ typedef struct nshvc_music {
     uint32_t hz;                /* how often tick() runs on the audio thread */
     void (*tick)(void);         /* the game's music code */
     uint32_t queue_bytes;       /* room for messages from the game */
+    /* (6.24) the game's own sound, plain PCM: called on the audio thread to fill `frames` frames of stereo
+       (left, right, left...) in -1 to 1 at NSHVC_SOUND_HZ, mixed with the voices' output; NULL for none */
+    void (*mix)(float *lr, uint32_t frames);
 } nshvc_music;
+#define NSHVC_SOUND_HZ 32040    /* (6.24) the rate the engine mixes at: the voices' and mix()'s; resampled to the device */
 
 /* ---- the game and the loop ---------------------------------------------------- */
 

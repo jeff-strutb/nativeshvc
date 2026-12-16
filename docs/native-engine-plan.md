@@ -98,6 +98,13 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
   Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
   2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
+- **6.24's plain PCM (`nshvc_music.mix`), what has been run.** Stunt Race FX with its sound made by the game (its own
+  voices in PCM, `src/audio/synth.c`) through `mix` alone, no voice call and no tick: headless on Metal, `--sound`
+  captures of the attract demo (4,000 updates), a race and a Battle Trax race with the throttle held (3,600 and 2,400)
+  and the title's menus (2,400), against the same game on 6.21's voices: the same sounds at the same times, the
+  spectrum within 0.3 dB on average a 2 s window. Not run: a device's output (the same mixing, then the resampler that
+  carries the voices), Windows, Linux, iOS and Android, and a game using voices and `mix` together. A game without
+  `mix` is untouched: the same game's earlier build (all voices) on 6.24, its attract capture byte for byte 6.21's.
 - **6.21's own depth in the picture's pass, what has been run.** A reversed list with a depth of its own, at the picture's
   samples and on the main screen alone, is drawn first in the picture's pass, not in a window-sized target of its own:
   a one-player race picture of Stunt Race FX, its 3D such a list, goes from two 4x window-sized targets to one. Headless
