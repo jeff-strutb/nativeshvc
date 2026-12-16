@@ -1,4 +1,4 @@
-# The native engine's API, version 6.17
+# The native engine's API, version 6.19
 
 **Status: released and in use. `docs/contract.md` holds the stability rules.** `native-engine-plan.md` records how the engine was planned and what has been run.
 
@@ -452,7 +452,7 @@ void nshvc_draw_depth_order(nshvc_draw_list d, nshvc_depth_order order);    /* w
 - **Bias**, positive nearer whatever is stored, is a constant of `depth_bias` of the depth's smallest steps plus
   `depth_slope` times the triangle's greatest depth change a pixel, as a GPU's polygon offset. The step is the format's:
   dependable only in a list with a depth of its own (32-bit float, the same on every backend); in the picture's depth it
-  is 2^-24 of the range on Vulkan and Direct3D 12 and float's on Metal, so there the same bias is a different amount.
+  is 2^-24 of the range on Vulkan and Direct3D 12 and 11 and float's on Metal, so there the same bias is a different amount.
 - **`depth_keep`** is for a see-through surface (water): it is tested against the depth and does not write it, so what is
   drawn after it behind it shows through.
 - **A depth of its own** is for a list whose 3D needs the precision: it keeps the `z` it is given, unchanged, in 32-bit
@@ -461,7 +461,7 @@ void nshvc_draw_depth_order(nshvc_draw_list d, nshvc_depth_order order);    /* w
   fewer samples than the picture's is. A picture has room for 8 such targets together (the rest of the lists draw in the
   picture's passes, with the picture's depth, and the engine says so once), and each costs a target of the window's size at
   the list's samples, with its depth. A device that has no 32-bit float depth attachment (a Vulkan device may lack it; Metal
-  and Direct3D 12 have it) draws the list in the picture's passes the same way, and says so once in the log.
+  and Direct3D 12 and 11 have it) draws the list in the picture's passes the same way, and says so once in the log.
 - **The depth order** says which end of `z` is nearer, kept until changed. `NSHVC_DEPTH_NEAR_0` (the default): 0 nearest,
   cleared to 1, drawn where less or equal. `NSHVC_DEPTH_NEAR_1`: 1 nearest, cleared to 0, drawn where greater or equal. Of
   equal depths the later in both; a positive bias is nearer in both. `z` of `nshvc_vertex` and the view of `nshvc_draw_mesh`
@@ -480,8 +480,9 @@ void nshvc_draw_depth_order(nshvc_draw_list d, nshvc_depth_order order);    /* w
   With NEAR_0 and z = 0.998 - 255.488 / Z = 0.98297, in [0.5, 1), step 2^-24 = 6e-8, in Z 6e-8 * Z^2 / b = 0.07 units (a
   mesh computes a * Z - b in float, a bit worse, about 0.14). The picture's shared slice, one sixteenth of 24 bits, is 1.2
   units. A game that draws far away uses NEAR_1 with a depth that falls with distance, and a depth of its own.
-- A pipeline is made for each different cull and front a game draws with (Vulkan, Direct3D 12) and, on Direct3D 12 alone, for each
-  different `depth_bias` and `depth_slope` it uses, since that backend holds them in the pipeline: a game should use a few fixed
+- A pipeline is made for each different cull and front a game draws with (Vulkan, Direct3D 12 and 11) and, on Direct3D 12 and 11
+  alone, for each different `depth_bias` and `depth_slope` it uses, since those backends hold them in the pipeline (11 in its
+  rasteriser state): a game should use a few fixed
   values, not a value that varies.
 
 ```c
@@ -496,14 +497,19 @@ vertices' colour without an image), `nshvc_input(int)` and (6.4) `vec2 nshvc_pix
 (principle 11).
 
 A game's shaders are compiled as the game is built (`tools/nshvc-shaders`, which `nshvc_game` runs): SPIR-V for Vulkan,
-DXIL for Direct3D 12, and (6.17) a Metal library for Metal, for the SDK the game is built for (macOS, iOS or the iOS
+DXIL for Direct3D 12, (6.19) HLSL for shader model 5.0 for Direct3D 11 (`NAME.hlsl50`), and (6.17) a Metal library for Metal, for the SDK the game is built for (macOS, iOS or the iOS
 simulator) and its deployment target. `nshvc_shader_load` reads the compiled shader, and the renderer makes it as it is:
 nothing of a shader is compiled while the game runs, so no picture waits for that. Building for Metal needs Xcode's
 Metal toolchain (`xcodebuild -downloadComponent MetalToolchain` where Xcode has not installed it); the build stops if the
 shader cannot be compiled. A package made before 6.17 holds only the Metal source: the renderer then compiles it in the
 picture after the load, as before, and says so once. What remains for the first picture that draws with a shader, on
 every backend, is the GPU pipeline the renderer makes for each way it is drawn (the target's kind, samples and blend):
-the driver turns the compiled shader into the GPU's own code then, which the system keeps between runs.
+the driver turns the compiled shader into the GPU's own code then, which the system keeps between runs. Direct3D 11 is
+the exception: no tool off Windows makes its DXBC, so its renderer compiles the HLSL itself (Windows' `d3dcompiler_47.dll`),
+the engine's own programs as it opens and a game's shader as it is loaded, and keeps what it compiles in
+`%LOCALAPPDATA%\nativeshvc\d3d11` by its source's hash: the first run on a computer waits for that (on the test machine
+2.9 seconds for the engine's programs, compiled on 8 threads, and 3.9 on one core; most of it Mode 7's), and a later one
+compiles nothing (it opens in 0.3).
 
 `nshvc_pixel()` is the place of the pixel being shaded in the draw list's own pixels, the frame the vertices' `x` and `y` are
 given in: x to the right, y down, the centre of the list's first pixel at (0.5, 0.5). It is the pixel's centre, not a sample's:
@@ -731,20 +737,20 @@ renderer drew it, at the window's size with its overlays (headless, at the scree
 back from the GPU, for checks and screenshots, or for a game's own use (from `update`, `draw` or shutdown; it waits for
 a picture being drawn to finish, a picture sent and not yet drawn waits for it, the run ending or not, and it costs a
 readback, so a game calls it when it needs one). `--shots` writes the same. A headless picture is drawn only when it is read; the environment variable `RR_DRAW=1` makes a run with no window draw every picture, into a texture nothing reads, to time the drawing without a display (`RR_SIZE=WxH` sets the size). A window's pictures wait to be shown one at a time
-behind the one on screen (Metal on macOS two drawables, Vulkan the surface's fewest images, at least two, Direct3D 12 a
-frame latency of 1 through its waitable object), so a picture is on screen about two refreshes after it is drawn. Metal
+behind the one on screen (Metal on macOS two drawables, Vulkan the surface's fewest images, at least two, Direct3D 12 and 11 a
+frame latency of 1 through the swap chain's waitable object), so a picture is on screen about two refreshes after it is drawn. Metal
 on iOS keeps three drawables, CAMetalLayer's own: a picture there is on screen two refreshes after it is handed on, so
 with two the pictures came half as often as the display refreshed. An iPhone's app may refresh above 60 Hz
 (`CADisableMinimumFrameDurationOnPhone` in its Info.plist, which `nshvc_game` writes). While the
 display shows none of them (a covered window: Metal's presented time 0 three times running, Direct3D 12's
-`DXGI_STATUS_OCCLUDED`) the engine draws once an update at most, as for a minimised window. `NSHVC_DEV_PRESENT_LOG=FILE`
-(Metal, Direct3D 12) writes a line a picture shown: the update it was drawn after, its between, the time it was handed
-on and the time it was on screen, in nanoseconds; `NSHVC_DEV_FRAME_LATENCY=N` (Direct3D 12) queues N in place of 1, to
+and 11's `DXGI_STATUS_OCCLUDED`) the engine draws once an update at most, as for a minimised window. `NSHVC_DEV_PRESENT_LOG=FILE`
+(Metal, Direct3D 12 and 11) writes a line a picture shown: the update it was drawn after, its between, the time it was handed
+on and the time it was on screen, in nanoseconds; `NSHVC_DEV_FRAME_LATENCY=N` (Direct3D 12 and 11) queues N in place of 1, to
 compare.
 
 ## 11. Stability rules
 
-- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.17: 6.17 compiles a game's Metal shaders as the game is built (a Metal library, `NAME.metallib`, beside the source; section 4), which the Metal renderer loads with nothing compiled at run time; a package with the source only is compiled as before. 6.16 added `nshvc_draw_list_to_image` (a draw list drawn into a full-colour image on the GPU, section 4), and made every full-colour image one the GPU can draw into. 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
+- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.19: 6.19 adds a Direct3D 11 renderer on Windows, built into the same program as Direct3D 12, which opens where Direct3D 12 cannot (no Direct3D 12 on the system, or no GPU of feature level 11_0 for it; `NSHVC_D3D=11` opens it alone, `NSHVC_D3D=12` Direct3D 12 alone), and `NAME.hlsl50` among a game's compiled shaders (section 4); nothing of the API changes. 6.17 compiles a game's Metal shaders as the game is built (a Metal library, `NAME.metallib`, beside the source; section 4), which the Metal renderer loads with nothing compiled at run time; a package with the source only is compiled as before. 6.16 added `nshvc_draw_list_to_image` (a draw list drawn into a full-colour image on the GPU, section 4), and made every full-colour image one the GPU can draw into. 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
 natively (section 3): the renderer is new, and these calls change. `nshvc_vertex` has `z` and `w`, and its `colour` is
 0xAARRGGBB, no longer a palette index; `nshvc_draw_samples` is kept, as 4.7 had it, with the cost above for a list with fewer samples than the picture's; `NSHVC_FILL_EXACT` puts vertices on the list's whole pixels; a game's shader returns alpha as
 coverage; `nshvc_picture_read` and `--shots` give the picture at the window's size. 5.0 reported each input device as itself and nothing more: `nshvc_input` lost the SNES pad, mouse and gun fields, and `nshvc_players`, the `nshvc_control_*` calls, `nshvc_source` and the engine's on-screen touch controls are gone; `pointer.dx` and `dy`, `nshvc_key_name`, `nshvc_controller_name`, `nshvc_controller_label` and `nshvc_window_to_picture` are new, and `--input` replays devices. Within 4: 4.1 added `nshvc_sprites_show` and its two line fields; 4.2 `aspect` in `nshvc_screen`; 4.3 the `show_*` fields and `window_aspect` in `nshvc_game`; 4.4 `nshvc_echo_writes`; 4.5 the devices themselves in `nshvc_input`; 4.6 controller bindings; 4.7 `nshvc_draw_samples`, and draw lists smooth at their edges by default.
@@ -830,7 +836,8 @@ coverage; `nshvc_picture_read` and `--shots` give the picture at the window's si
 ## 13. Settled on review (the maintainer, 2026-11-08)
 
 1. **The shading language** is a fragment-only subset of GLSL 4.5. The engine's tools compile it at build time to SPIR-V for
-   Vulkan, Metal Shading Language for Metal, and DXIL for D3D12.
+   Vulkan, Metal Shading Language for Metal, and DXIL for D3D12 (6.19: and HLSL for shader model 5.0, for Direct3D 11, which
+   its renderer compiles on the player's computer: nothing off Windows makes DXBC).
 2. **`draw` sets the whole picture each time.** The settings of sections 3.1 and 3.3 to 3.7 apply to the picture being
    drawn and nothing carries over. Tile sets, maps, palettes, images and samples are objects that persist until changed.
 3. **The mouse's speed setting and the guns' extra buttons are the game's own.** The engine reports each device as it is

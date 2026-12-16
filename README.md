@@ -11,7 +11,9 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.12. `docs/native-engine-plan.md` opens with what has and has not been run on each platform.
+The engine is at API 6.19: 6.19 added a Direct3D 11 renderer on Windows, which the same program opens where Direct3D 12
+cannot (`docs/api.md` says what each version added). `docs/native-engine-plan.md` opens with what has and has not been run
+on each platform.
 
 ![How a game and nativeshvc fit together: the game calls the API and the engine calls the game; the engine's parts; the picture's layers and how each picture reaches the window through the renderer and the host](docs/architecture.svg)
 
@@ -28,7 +30,8 @@ The engine is at API 6.12. `docs/native-engine-plan.md` opens with what has and 
   windows stencil, per-line changes strips of rows; the colour maths are done where each layer's colour is written,
   exactly as the SNES defines them, so a picture is one pass into the window. Texels stay sharp, with only the pixel an
   edge falls in mixed, and edges are smoothed by 8 samples a pixel where the GPU has them, else 4 (`nshvc_draw_samples`
-  sets a draw list's own). Nothing renders a console-sized picture. Backends: Vulkan, Metal and Direct3D 12.
+  sets a draw list's own). Nothing renders a console-sized picture. Backends: Vulkan, Metal, Direct3D 12 and Direct3D 11
+  (6.19: in the same Windows program as Direct3D 12, which it stands in for where 12 cannot open).
 - **The picture's shape in the window.** 4:3 by default, centred with black margins. A game can name another shape, such as
   8:7, or fill the window, and open its window at that shape. A wider screen keeps the original's pixel shape, and a game can
   say which part of it is shown.
@@ -90,10 +93,12 @@ the engine; [`examples/`](examples) also holds a full commercial-scale game conv
 tools/nshvc-build macos path/to/game
 ```
 
-Platforms: `headless`, `macos`, `ios`, `android`, `windows` (Direct3D 12), `windows-vulkan`, `linux`.
+Platforms: `headless`, `macos`, `ios`, `android`, `windows` (Direct3D 12, and Direct3D 11 where 12 cannot open: a GPU or
+system without it; `NSHVC_D3D=11` or `12` names one), `windows-vulkan`, `linux`.
 
 Android needs `ANDROID_HOME` and `ANDROID_NDK_HOME` and produces a signed APK. Building a game with shaders needs
 `glslangValidator` and `spirv-cross` on the build machine, and `dxc` for D3D12 (other builds leave its shaders out).
+Direct3D 11's are HLSL (`NAME.hlsl50`), which its renderer compiles on the player's computer once and keeps.
 
 ## Running
 
@@ -142,3 +147,8 @@ above differ) on each; on Linux it has not been run (the test machine's dzn coul
 build with no renderer links. The example game has been looked at on the iOS Simulator and
 on the Android emulator, upright and turned, and is the picture the Mac draws. Not run: a window on Windows or Linux, a real
 phone, a whole game. A game's pictures at the window's resolution are not compared with an emulator's.
+Direct3D 11 (6.19), on Windows 11 (AMD, in a virtual machine), in the same program as Direct3D 12 with `NSHVC_D3D=11`: the
+121 scenes (117 match, the 4 differ as above), and `mesh.c`, `depth.c`, `feature.c`, `to_image.c` and `sprite_y_sub.c`
+pass; every engine and game shader compiles with Windows' own compiler; in a minute of Stunt Race FX's attract mode its
+pictures are Direct3D 12's until the race, whose 3D then differs at polygon edges and in textured objects, as Direct3D
+12's and Metal's do from each other. Not run: Direct3D 11 in a window, or chosen because Direct3D 12 could not open.

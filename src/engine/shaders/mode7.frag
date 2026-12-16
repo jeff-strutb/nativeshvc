@@ -140,12 +140,17 @@ vec4 magnified(vec2 t, vec2 dx, vec2 dy)
    fetched from that level, counts by its share of the area. The result is the area mean over the footprint
    except that a level-k texel the footprint covers in part is read as its whole mean: the error is how far
    the plane varies inside that texel, at most one footprint (a level-k texel is at most twice the footprint's
-   longer edge), and nothing where the footprint covers whole texels or the plane is flat. */
-struct Cover { ivec2 c[16]; float w[16]; int n; int k; };
+   longer edge), and nothing where the footprint covers whole texels or the plane is flat.
+   The cover is kept in the shader's own variables (cover_c, cover_w, cover_n, cover_k), not a struct: an array in a
+   struct written at an index known only as the shader runs is not addressable in shader model 5.0 (fxc, Direct3D 11's
+   compiler), and arrays gathered apart and copied into one whole read back as weights of 0 there (an AMD GPU). */
+ivec2 cover_c[16];
+float cover_w[16];
+int cover_n, cover_k;
 
 /* the cover of the footprint (centre t, edges dx and dy, in the texels of a texture of side `size`, itself
-   a power of two) at its level k */
-void cover(vec2 t, vec2 dx, vec2 dy, int size, out Cover cv)
+   a power of two) at its level k, into cover_c, cover_w, cover_n and cover_k */
+void cover(vec2 t, vec2 dx, vec2 dy, int size)
 {
     float l = max(length(dx), length(dy)) * (64.0 / 65.0);
     int k = 0, top = findMSB(size);
@@ -159,12 +164,12 @@ void cover(vec2 t, vec2 dx, vec2 dy, int size, out Cover cv)
     vec2 hx = 0.5 * ex, hy = 0.5 * ey, e = abs(hx) + abs(hy);
     ivec2 i0 = ivec2(floor(c0 - e)), i1 = ivec2(floor(c0 + e));
     float area = abs(ex.x * ey.y - ex.y * ey.x);
-    cv.k = k;
-    cv.n = 0;
+    cover_k = k;
+    cover_n = 0;
     if (i0 == i1 || area < 1e-9) {
-        cv.c[0] = ivec2(floor(c0));
-        cv.w[0] = 1.0;
-        cv.n = 1;
+        cover_c[0] = ivec2(floor(c0));
+        cover_w[0] = 1.0;
+        cover_n = 1;
         return;
     }
     vec2 c = c0 - vec2(i0);                         /* from the first texel: a few units, as in magnified */
@@ -194,43 +199,43 @@ void cover(vec2 t, vec2 dx, vec2 dy, int size, out Cover cv)
             if (nr < 3)
                 continue;
             float wt = polygon_area(r, nr);
-            if (wt > 0.0 && cv.n < 16) {
-                cv.c[cv.n] = i0 + ivec2(ci, cj);
-                cv.w[cv.n] = wt * inv;
-                cv.n++;
+            if (wt > 0.0 && cover_n < 16) {
+                cover_c[cover_n] = i0 + ivec2(ci, cj);
+                cover_w[cover_n] = wt * inv;
+                cover_n++;
             }
         }
     }
 }
 
-/* the texels of a cover from a 2D texture (rep: repeating, else transparent outside it) or a layer of an array,
+/* the texels of the cover (cover_c ...) from a 2D texture (rep: repeating, else transparent outside it) or a layer of an array,
    each at the cover's level */
-vec4 gather(sampler2D tex, Cover cv, bool rep)
+vec4 gather(sampler2D tex, bool rep)
 {
     vec4 acc = vec4(0.0);
-    ivec2 sz = textureSize(tex, cv.k);
-    for (int i = 0; i < cv.n; i++) {
-        ivec2 c = cv.c[i];
+    ivec2 sz = textureSize(tex, cover_k);
+    for (int i = 0; i < cover_n; i++) {
+        ivec2 c = cover_c[i];
         if (rep)
             c &= sz - 1;
         else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
             continue;
-        acc += texelFetch(tex, c, cv.k) * cv.w[i];
+        acc += texelFetch(tex, c, cover_k) * cover_w[i];
     }
     return acc;
 }
 
-vec4 gather(sampler2DArray tex, int layer, Cover cv, bool rep)
+vec4 gather(sampler2DArray tex, int layer, bool rep)
 {
     vec4 acc = vec4(0.0);
-    ivec2 sz = textureSize(tex, cv.k).xy;
-    for (int i = 0; i < cv.n; i++) {
-        ivec2 c = cv.c[i];
+    ivec2 sz = textureSize(tex, cover_k).xy;
+    for (int i = 0; i < cover_n; i++) {
+        ivec2 c = cover_c[i];
         if (rep)
             c &= sz - 1;
         else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
             continue;
-        acc += texelFetch(tex, ivec3(c, layer), cv.k) * cv.w[i];
+        acc += texelFetch(tex, ivec3(c, layer), cover_k) * cover_w[i];
     }
     return acc;
 }
@@ -248,41 +253,40 @@ vec4 filtered(vec2 t, vec2 dx, vec2 dy)
 {
     int outside = u.i[6].y, over = u.i[7].y, kind = u.i[6].x;
     vec4 c;
-    Cover cv;
     if (outside == 0) {
-        cover(t, dx, dy, textureSize(tc1, 0).x, cv);
-        c = gather(tc1, cv, true);
+        cover(t, dx, dy, textureSize(tc1, 0).x);
+        c = gather(tc1, true);
         if (over >= 0) {
             int sz = textureSize(ta0, 0).x;
             float sc = float(sz) / 1024.0;
-            cover(t * sc, dx * sc, dy * sc, sz, cv);
-            c.rgb += gather(ta0, over, cv, true).rgb - gather(ta0, kind - 1, cv, true).rgb;
+            cover(t * sc, dx * sc, dy * sc, sz);
+            c.rgb += gather(ta0, over, true).rgb - gather(ta0, kind - 1, true).rgb;
         }
     } else {
-        cover(t, dx, dy, textureSize(tc2, 0).x, cv);
-        c = gather(tc2, cv, false);
+        cover(t, dx, dy, textureSize(tc2, 0).x);
+        c = gather(tc2, false);
         if (over >= 0) {
             int sz = textureSize(ta1, 0).x;
             float sc = float(sz) / 1024.0;
-            cover(t * sc, dx * sc, dy * sc, sz, cv);
-            c.rgb += gather(ta1, over, cv, false).rgb - gather(ta1, kind - 1, cv, false).rgb;
+            cover(t * sc, dx * sc, dy * sc, sz);
+            c.rgb += gather(ta1, over, false).rgb - gather(ta1, kind - 1, false).rgb;
         }
         if (outside == 2) {
             vec4 t0, r;
             if (over >= 0) {
-                cover(t, dx, dy, textureSize(ta0, 0).x, cv);
-                t0 = gather(ta0, over, cv, true);
+                cover(t, dx, dy, textureSize(ta0, 0).x);
+                t0 = gather(ta0, over, true);
             } else {
-                cover(t, dx, dy, textureSize(tc1, 0).x, cv);
-                t0 = gather(tc1, cv, true);
+                cover(t, dx, dy, textureSize(tc1, 0).x);
+                t0 = gather(tc1, true);
             }
-            cover(t, dx, dy, textureSize(ta2, 0).x, cv);
-            r = gather(ta2, u.i[5].z, cv, false);
+            cover(t, dx, dy, textureSize(ta2, 0).x);
+            r = gather(ta2, u.i[5].z, false);
             if (over >= 0 && u.i[5].x >= 0) {
                 int sz = textureSize(ta1, 0).x;
                 float sc = float(sz) / 1024.0;
-                cover(t * sc, dx * sc, dy * sc, sz, cv);
-                r.rgb += gather(ta1, u.i[5].x, cv, false).rgb - gather(ta1, kind + 2, cv, false).rgb;
+                cover(t * sc, dx * sc, dy * sc, sz);
+                r.rgb += gather(ta1, u.i[5].x, false).rgb - gather(ta1, kind + 2, false).rgb;
             }
             c += t0 - r;
         }

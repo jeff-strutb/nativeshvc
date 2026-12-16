@@ -64,7 +64,8 @@
  * whole target.
  *
  * Programs. A program is a vertex and a fragment stage, compiled into the
- * backend (rr_spv.h, rr_msl.h, rr_dxil.h, from src/render/shaders). It reads
+ * backend (rr_spv.h, rr_msl.h, rr_dxil.h, from src/render/shaders), or for
+ * Direct3D 11 its HLSL (rr_hlsl.h), compiled when the renderer opens. It reads
  * the draw's uniform block (binding 0), the frame's words (binding 1) and up
  * to nine textures (bindings 2-10): binding 2 sampled at its texels, bindings
  * 3 and 4 with their levels (a sampler of linear, anisotropic filtering is set for a game's own
@@ -157,7 +158,7 @@ typedef struct rr_cmd {
                                    as a GPU's polygon offset; the backend gives it the sign that is nearer for the pass's
                                    compare. Steps are those of the format the pass's depth has: dependable only in a pass
                                    with `depth_own` (float, the same everywhere); the frame's own differ by backend (24 bits
-                                   on Vulkan and Direct3D 12, float on Metal) */
+                                   on Vulkan and Direct3D 12 and 11, float on Metal) */
     uint16_t shader;            /* a game's shader in place of the fragment stage; 0 none */
     uint32_t uniform;           /* its block in the frame's */
     int32_t tex[RR_TEX_SLOTS];  /* the frame's textures, or RR_TEX_EXTRA*; 0 none */
@@ -224,8 +225,8 @@ int  rr_samples(void);
    that is not above n; 1 always is */
 int  rr_samples_at_most(int n);
 /* whether a side target can have a depth of its own (rr_pass.depth_own): a 32-bit float depth, no stencil. Metal and
-   Direct3D 12 always (their frame depth is, or must be able to be, that format); a Vulkan device may lack it. Fixed when the
-   renderer opens */
+   Direct3D 12 and 11 always (their frame depth is, or must be able to be, that format); a Vulkan device may lack it. Fixed
+   when the renderer opens */
 int  rr_depth_own(void);
 /* the file extension of this backend's compiled shaders */
 const char *rr_shader_ext(void);

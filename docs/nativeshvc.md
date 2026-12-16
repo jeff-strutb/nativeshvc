@@ -4,8 +4,10 @@
   picture's capabilities as the renderer's draws (`compose.c`) and the programs they draw with (`shaders/`, GLSL), sound
   (`sound.c`), input (`input.c`), saves and game data (`files.c`), inspection (`inspect.c`).
 - `src/render`: the renderer (`rr.h`): textures, render targets, depth, stencil, blend state, instanced draws and
-  programs, knowing nothing of any console, on Metal, Vulkan and Direct3D 12. `shaders/build.sh` compiles the programs from
-  their one GLSL source into each backend's form (`rr_spv.h`, `rr_msl.h`, `rr_dxil.h`).
+  programs, knowing nothing of any console, on Metal, Vulkan, Direct3D 12 and Direct3D 11. `shaders/build.sh` compiles the
+  programs from their one GLSL source into each backend's form (`rr_spv.h`, `rr_msl.h`, `rr_dxil.h`, and `rr_hlsl.h`, HLSL
+  for shader model 5.0 that the Direct3D 11 renderer compiles as it opens). On Windows Direct3D 12 and 11 are built into
+  one program (`rr_pick.c`): Direct3D 12 opens, and Direct3D 11 where it cannot.
 - `src/host`: what each operating system supplies, through `host.h`.
 - `src/dsp`: the resampler.
 

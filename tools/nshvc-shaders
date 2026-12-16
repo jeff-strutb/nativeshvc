@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """nshvc-shaders SRC_DIR OUT_DIR [RENDER [SDK [MIN]]]: compiles a game's shaders
-(*.shade) for every backend, into OUT_DIR, as NAME.spv, NAME.metal and NAME.dxil.
-DXIL needs dxc: without it, the DXIL is left out with a warning, an error only
-when RENDER, the build's renderer, is d3d12.
+(*.shade) for every backend, into OUT_DIR, as NAME.spv, NAME.metal, NAME.dxil
+and NAME.hlsl50. DXIL needs dxc: without it, the DXIL is left out with a
+warning, an error only when RENDER, the build's renderer, is d3d12.
+NAME.hlsl50 is HLSL for shader model 5.0, which the Direct3D 11 renderer
+compiles to DXBC as the game runs (once: it keeps what it compiles); dxc makes
+no DXBC.
 
 For Metal (6.17), when RENDER is metal or an SDK is named, each is also
 compiled as the game is built into NAME.metallib (the Metal toolchain's
@@ -137,6 +140,9 @@ def main():
                 f.write(run('spirv-cross', spv, '--msl', '--msl-version', '20100', '--msl-decoration-binding'))
             if sdk:
                 metallib(msl, os.path.join(out, name + '.metallib'), os.path.join(tmp, name + '.air'), sdk, least)
+            # for Direct3D 11 (6.19): shader model 5.0, compiled by the renderer
+            with open(os.path.join(out, name + '.hlsl50'), 'w') as f:
+                f.write(run('spirv-cross', spv, '--hlsl', '--shader-model', '50'))
             if not dxc:
                 if render == 'd3d12':
                     sys.exit('nshvc-shaders: dxc is not installed: the D3D12 shaders cannot be built')

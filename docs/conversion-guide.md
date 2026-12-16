@@ -69,9 +69,9 @@ nshvc_game(mygame SOURCES src/a.c src/b.c ASSETS data SHADERS shaders ICON icon.
 (compiled by Xcode's `actool`; iOS shows no transparency), an `.ico` linked into the program on Windows, the window's icon
 and a PNG for a desktop file beside the program on Linux, and the launcher's on Android. It needs Python 3.
 
-Building a game with shaders needs `glslangValidator` and `spirv-cross` on the build machine, and `dxc` for D3D12; without `dxc` other builds leave the D3D12 shaders out, with a warning.
+Building a game with shaders needs `glslangValidator` and `spirv-cross` on the build machine, and `dxc` for D3D12; without `dxc` other builds leave the D3D12 shaders out, with a warning. Direct3D 11's (`NAME.hlsl50`) need nothing more: its renderer compiles them on the player's computer, once.
 
-Then run this, or name `ios`, `android`, `windows` (Direct3D 12), `windows-vulkan` or `linux` instead:
+Then run this, or name `ios`, `android`, `windows` (Direct3D 12, and Direct3D 11 where 12 cannot open), `windows-vulkan` or `linux` instead:
 
 ```bash
 tools/nshvc-build macos path/to/game

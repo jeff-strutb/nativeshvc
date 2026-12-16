@@ -1,7 +1,8 @@
 #!/bin/sh
 # nshvc-build PLATFORM GAME_DIR: builds and packages a game for a platform.
 # PLATFORM: headless | macos | ios | android | windows | windows-vulkan | linux
-# windows is Direct3D 12; windows-vulkan the same host on Vulkan (windows-d3d12, the old name, is windows).
+# windows is Direct3D 12, with Direct3D 11 in the same program where 12 cannot open (6.19); windows-vulkan the
+# same host on Vulkan (windows-d3d12, the old name, is windows).
 # GAME_DIR holds the game's CMakeLists.txt, which adds the engine from
 # ${NSHVC_ROOT} (this tool sets it) and calls nshvc_game(); see docs/conversion-guide.md.
 # android needs ANDROID_HOME (the SDK, with platforms;android-35 and
