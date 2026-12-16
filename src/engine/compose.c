@@ -34,8 +34,10 @@
  *                 settings, the colour window read from a bit table
  *   the picture   one pass into the window: the main screen, the black outside
  *                 the part shown, the overlays; a draw list with fewer samples
- *                 than that pass has is drawn first into a side target of its
- *                 own at its count and placed where its layer is
+ *                 than that pass has, or a depth of its own, is drawn first
+ *                 into a side target of its own and placed where its layer is;
+ *                 but one reversed list with a depth of its own on the main
+ *                 screen alone is drawn first in that pass (inpass_list)
  *   hires         the sub screen in the main's even half-columns: a stencil
  *                 bit; the first half-column black, drawn nearest
  *   interlace     the one picture that keeps state: the screen is drawn into
@@ -202,8 +204,12 @@ static int zobj(int mode, int prio)
     return 2 + 2 * prio;
 }
 
-/* priority z as depth: the backdrop (0) farthest, at 1 */
-static float depth_of(int z) { return (float)(16 - z) / 16.0f; }
+/* priority z as depth: the backdrop (0) farthest, at 1; or in a pass whose depth is reversed (greater, 6.21: a list drawn
+   in it with a depth of its own, inpass_list), nearer greater: the backdrop at 0. The same levels either way, exact */
+static int greater;
+static float depth_of(int z) { return greater ? (float)z / 16.0f : (float)(16 - z) / 16.0f; }
+/* the nearest depth there is */
+static float depth_nearest(void) { return greater ? 1.0f : 0.0f; }
 
 static int hires_of(const eng_state *s) { return s->hires || s->m == 5 || s->m == 6; }
 static int maths_of(const eng_state *s) { return (s->b.layers & 63) != 0; }
@@ -906,6 +912,15 @@ static uint8_t list_side[ENG_LISTS];    /* by list: 1 + its side target, or 0 (d
 static uint8_t side_samples[LIST_SIDES], side_own[LIST_SIDES];     /* side_own: 0 none, 1 a depth of its own with NEAR_0, 2 with NEAR_1 */
 static uint32_t side_list[LIST_SIDES];
 static int nsides;
+/* (6.21) the list drawn in the main screen's pass with a depth of its own, not in a side target: 0 none. One a picture,
+   reversed (NSHVC_DEPTH_NEAR_1), at the screens' samples, on one layer of the main screen alone, its rows of one group (no
+   hires row, no sub screen that shows it), where the screens' depth is float. That pass's depth is then reversed too
+   (greater): the list is drawn first in it, its z kept as it is but scaled by a power of two no greater than its
+   priority's depth (rr_cmd.depth_max), so its order and steps are as exact as in a target of its own; the samples it
+   covers, marked by a stencil bit, are then set to its priority's depth, as a placed list's are. A multisampled
+   window-sized target, its clear and resolve, saved each picture */
+static uint32_t inpass_list;
+static int inpass_n;
 
 /* the samples a list is drawn with: as many as asked that the device has, no more than the screens' */
 static int list_samples(const eng_list *l)
@@ -916,6 +931,38 @@ static int list_samples(const eng_list *l)
 
 static int lists_in(const eng_state *s, int n) { return kind_of(s, n) == K_LIST && !s->blank && (s->l[n].enabled_main || s->l[n].enabled_sub); }
 
+/* whether list id can be drawn in the main screen's pass (inpass_list): every state that shows it, on layer n alone, shows
+   it on the main screen, on no hires row and no sub screen drawn, its settings those of the first (one group) */
+static int inpass_can(uint32_t id, int n)
+{
+    const eng_list *l = &eng_lists_of[id];
+    const eng_state *first = NULL;
+    Ctx c = { V_MAIN, 0 };
+    int r;
+    if (!l->own || l->order != NSHVC_DEPTH_NEAR_1 || list_samples(l) < rr_samples() || !rr_depth_float() || !rr_depth_own())
+        return 0;
+    c.n = n;
+    for (r = 0; r < P->h; r++) {
+        uint32_t i;
+        for (i = 0; i < P->rows[r].count; i++) {
+            const eng_state *s = &P->states[P->parts[P->rows[r].first + i].state];
+            int k;
+            for (k = 0; k < 4; k++)
+                if (lists_in(s, k) && s->l[k].draw_list.id == id && k != n)
+                    return 0;
+            if (!lists_in(s, n) || s->l[n].draw_list.id != id)
+                continue;
+            if (hires_of(s) || bg_on(V_SUB, s, n) || !bg_on(V_MAIN, s, n))
+                return 0;
+            if (!first)
+                first = s;
+            else if (!eq_bg(&c, first, s))
+                return 0;
+        }
+    }
+    return first != NULL;
+}
+
 /* the lists this picture draws with fewer samples than the screens' own, or with a depth of their own, each given a side
    target (more than LIST_SIDES: the rest said so, and drawn in the screens' passes, with the picture's depth) */
 static void side_lists(void)
@@ -923,6 +970,7 @@ static void side_lists(void)
     int r, said = 0;
     memset(list_side, 0, sizeof list_side);
     nsides = 0;
+    inpass_list = 0;
     for (r = 0; r < P->h; r++) {
         uint32_t i;
         for (i = 0; i < P->rows[r].count; i++) {
@@ -934,6 +982,13 @@ static void side_lists(void)
                 if (!lists_in(s, n))
                     continue;
                 id = s->l[n].draw_list.id;
+                if (id == inpass_list)
+                    continue;
+                if (!inpass_list && !list_side[id] && inpass_can(id, n)) {
+                    inpass_list = id;
+                    inpass_n = n;
+                    continue;
+                }
                 c = list_samples(&eng_lists_of[id]);
                 int own = eng_lists_of[id].own != 0;
                 if (own && !rr_depth_own()) {
@@ -1027,13 +1082,21 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
             /* a depth of its own: the list's z as it is, over the whole range */
             u->f[6][2] = 0.0f;
             u->f[6][3] = 1.0f;
-        } else if (l->order == NSHVC_DEPTH_NEAR_1) {
-            /* the picture's slice is nearer-is-less: the list's order reversed into it, z = 1 nearest at its near end */
-            u->f[6][2] = z;
-            u->f[6][3] = z - 0.999f / 16.0f;
+        } else if (!side && id == inpass_list) {
+            /* drawn in the screen's pass with a depth of its own (inpass_list): its z as it is, reversed as the pass is, scaled
+               by the power of two at or below its priority's depth; the samples it covers marked (SB_SPRITE: no sprite is
+               drawn yet), then set to that depth (inpass_draw) */
+            int e;
+            u->f[6][2] = 0.0f;
+            u->f[6][3] = 1.0f;
+            frexpf(z, &e);
+            d->depth_max = ldexpf(0.5f, e);
         } else {
-            u->f[6][2] = z - 0.999f / 16.0f;
-            u->f[6][3] = z;
+            /* the picture's slice: from its priority's depth to just short of a sixteenth nearer (nearer less, or greater in a
+               reversed pass); the list's nearest z at the slice's near end: 0, or for NEAR_1 1 */
+            float nearz = greater ? z + 0.999f / 16.0f : z - 0.999f / 16.0f;
+            u->f[6][2] = l->order == NSHVC_DEPTH_NEAR_1 ? z : nearz;
+            u->f[6][3] = l->order == NSHVC_DEPTH_NEAR_1 ? nearz : z;
         }
         u->i[0][0] = (int32_t)(list_at[id] + cm->first * 7);
         if (cm->image) {
@@ -1075,6 +1138,11 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
         if (!side) {
             stencil_of(d, v, s, n);
             in_group(d);
+            if (id == inpass_list) {
+                d->stencil = RR_STENCIL_MARK;
+                d->ref |= SB_SPRITE;
+                d->write_mask = SB_SPRITE;
+            }
         }
     }
 }
@@ -1098,6 +1166,31 @@ static void emit_list(const Ctx *c, const eng_state *s, const float *box)
         return;
     }
     list_draws(id, box, v, s, n, 0);
+}
+
+/* the list drawn in the main screen's pass (inpass_list), its group of strips first of all in it: its draws, then the
+   samples they marked set to its priority's depth, nearer than all its own (depth_max), and the mark cleared: SB_SPRITE is
+   stencil bit 0, so adding 1 where it is set clears it (no other bit is all set there: SB_STRIPE is on hires rows alone) */
+static void inpass_draw(const Ctx *c, const eng_state *s, const float *box)
+{
+    rr_uniform *u;
+    rr_cmd *d;
+    list_draws(inpass_list, box, c->view, s, c->n, 0);
+    d = fill(box[0], box[1], box[2], box[3], &u);
+    u->f[4][0] = depth_of(zbg(s, c->n, 0));
+    d->blend = RR_BLEND_NOCOLOUR;
+    d->depth = RR_DEPTH_LEQUAL;
+    d->stencil = RR_STENCIL_EQUAL_INC;
+    d->read_mask = SB_SPRITE;
+    d->write_mask = SB_SPRITE;
+    d->ref = SB_SPRITE;
+}
+
+/* its strips, gathered: those of the states that show it */
+static void inpass_gather(const Ctx *c, const eng_state *s, int x0, int y0, int x1, int y1)
+{
+    if (bg_on(c->view, s, c->n) && kind_of(s, c->n) == K_LIST && s->l[c->n].draw_list.id == inpass_list && clip_layer(c->n, &x0, &y0, &x1, &y1))
+        gather(s, x0, y0, x1, y1);
 }
 
 /* the side targets' passes: each list once, over the picture, at its own samples */
@@ -1188,7 +1281,10 @@ static void emit_bg(const Ctx *c, const eng_state *s, int x0, int y0, int x1, in
     switch (kind_of(s, n)) {
     case K_TILES: emit_tiles(v, s, n, x0, y0, x1, y1); break;
     case K_IMAGE: emit_image(v, s, n, x0, y0, x1, y1); break;
-    default: gather(s, x0, y0, x1, y1); break;
+    default:
+        if (!(v == V_MAIN && s->l[n].draw_list.id == inpass_list))   /* drawn already (inpass_draw) */
+            gather(s, x0, y0, x1, y1);
+        break;
     }
 }
 
@@ -1821,6 +1917,8 @@ static void target_pass(int target, int v)
     int L;
     pass_begin(target, 0);
     F->passes[F->npasses - 1].clear[3] = in_frame(v) ? 1.0f : 0.0f;     /* opaque black; no layer, no backdrop */
+    greater = in_frame(v) && inpass_list;
+    F->passes[F->npasses - 1].depth_greater = (uint8_t)greater;
     for (L = 0; L < 5; L++)
         if (any_state(masks_of[L]))
             window_bits(L, SB_LAYER0 << L);
@@ -1836,10 +1934,19 @@ static void target_pass(int target, int v)
                 d->write_mask = SB_STRIPE;
                 d->ref = 0xFF;
             }
+        }
+        if (inpass_list) {
+            /* the list with a depth of its own, before anything else has a depth here */
+            c.n = inpass_n;
+            strips(&c, eq_bg, inpass_gather);
+            groups(&c, eq_bg, inpass_draw);
+            c.n = 0;
+        }
+        if (any_state(hires_of)) {
             strips(&c, eq_hires, emit_first);
             if ((d = fill_rects(&u))) {
                 u->f[3][3] = 1.0f;
-                u->f[4][0] = 0.0f;
+                u->f[4][0] = depth_nearest();
                 d->depth = RR_DEPTH_LEQUAL;
             }
         }
@@ -1848,6 +1955,7 @@ static void target_pass(int target, int v)
     } else {
         screen_draws(v);
     }
+    greater = 0;
 }
 
 /* the overlays over the window */

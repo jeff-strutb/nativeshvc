@@ -531,6 +531,7 @@ static VkRenderPass render_pass(VkFormat f, int samples, int screen, VkAttachmen
 }
 
 int rr_depth_own(void) { return have_d32; }
+int rr_depth_float(void) { return depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT; }
 
 static int integer_kind(int kind) { return kind == KIND_INDEX || kind == KIND_INDEX32; }
 
@@ -608,7 +609,7 @@ static PipeSlot *pipe_slot(uint64_t key)
 
 /* rast: how the draw rasterises: 0 no culling, else 1 + 2 * (front culled) + (front is counter-clockwise on the target), plus
    8 where the depth is biased (the bias itself is dynamic state, so a pipeline is not made for each value), plus 16 where
-   a depth of its own has nearer as greater */
+   the pass's depth has nearer as greater (rr_pass.depth_greater) */
 static VkPipeline pipe_of(int program, int fshader, int blend, int depth, int stencil, int kind, int samples, int rast)
 {
     uint64_t key = (uint64_t)program | (uint64_t)fshader << 8 | (uint64_t)blend << 20 | (uint64_t)depth << 24 | (uint64_t)stencil << 28 |
@@ -664,10 +665,11 @@ static VkPipeline pipe_of(int program, int fshader, int blend, int depth, int st
     else if (stencil == RR_STENCIL_SET) {
         so.compareOp = VK_COMPARE_OP_ALWAYS;
         so.passOp = so.depthFailOp = VK_STENCIL_OP_REPLACE;
-    }
+    } else if (stencil == RR_STENCIL_MARK)
+        so.passOp = VK_STENCIL_OP_REPLACE;
     dsi.depthTestEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_KEEP;
     dsi.depthWriteEnable = depth == RR_DEPTH_LEQUAL;
-    dsi.depthCompareOp = kind == KIND_OWN && (rast & 16) ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    dsi.depthCompareOp = rast & 16 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
     dsi.stencilTestEnable = stencil != RR_STENCIL_OFF && kind != KIND_OWN;
     dsi.front = dsi.back = so;
     dsi.maxDepthBounds = 1;
@@ -1264,8 +1266,9 @@ int rr_open(void)
     }
     if (!phys)
         return open_failed();
-    depth_format = depth_ok(VK_FORMAT_D24_UNORM_S8_UINT) ? VK_FORMAT_D24_UNORM_S8_UINT
-                 : depth_ok(VK_FORMAT_D32_SFLOAT_S8_UINT) ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_UNDEFINED;
+    /* the screens' depth: float with its stencil where the device has it (rr_depth_float; 6.21), else 24 bits */
+    depth_format = depth_ok(VK_FORMAT_D32_SFLOAT_S8_UINT) ? VK_FORMAT_D32_SFLOAT_S8_UINT
+                 : depth_ok(VK_FORMAT_D24_UNORM_S8_UINT) ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_UNDEFINED;
     have_d32 = depth_ok(VK_FORMAT_D32_SFLOAT);
     if (!have_d32)
         fprintf(stderr, "rr: vulkan: no 32-bit float depth attachment: a list's own depth is not made (its shared depth is used)\n");
@@ -1948,7 +1951,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
         if (kind == KIND_SCREEN || kind == KIND_WINDOW || kind == KIND_OWN) {
             bi.renderPass = ps->target == RR_TARGET_WINDOW ? wrp : kind == KIND_OWN ? own_pass(pass_n(ps)) : ps->target == RR_TARGET_SIDE ? side_pass(pass_n(ps)) : rp_screen;
             bi.framebuffer = ps->target == RR_TARGET_WINDOW ? wfb : screen_fb[screen_at(ps)];
-            clr[1].depthStencil.depth = kind == KIND_OWN ? ps->depth_clear : 1;
+            clr[1].depthStencil.depth = kind == KIND_OWN ? ps->depth_clear : ps->depth_greater ? 0 : 1;
             clr[1].depthStencil.stencil = 0;
             bi.clearValueCount = 2;
         } else {
@@ -1978,7 +1981,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
                view's (the programs draw upright: clip y down here) */
             int ccw = (c->front_ccw != 0) ^ (wsized && mirror != 0);
             int rast = (c->cull ? 1 + (c->cull == RR_CULL_FRONT ? 2 : 0) + (ccw ? 1 : 0) : 0) | (c->bias != 0.0f || c->slope != 0.0f ? 8 : 0) |
-                       (kind == KIND_OWN && ps->depth_greater ? 16 : 0);
+                       (ps->depth_greater ? 16 : 0);
             VkPipeline pl = pipe_of(c->program, c->shader < MAX_SHADERS ? c->shader : 0, c->blend, screen ? c->depth : 0, screen ? c->stencil : 0, kind,
                                     screen ? pass_n(ps) : 1, screen ? rast : 0);
             VkViewport vp;
@@ -1997,7 +2000,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             vp.width = (float)pw;
             vp.height = (float)ph;
             vp.minDepth = 0;
-            vp.maxDepth = 1;
+            vp.maxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sc.offset.x = sc.offset.y = 0;
             sc.extent.width = (uint32_t)tw;
             sc.extent.height = (uint32_t)th;

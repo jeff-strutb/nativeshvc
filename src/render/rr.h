@@ -129,8 +129,10 @@ enum { RR_CULL_NONE, RR_CULL_BACK, RR_CULL_FRONT };
 /* stencil, with the draw's masks and reference:
    EQUAL     drawn where (stencil & read_mask) == ref
    EQUAL_INC the same, and where drawn or hidden by depth, stencil + 1 under write_mask
-   SET       stencil = ref under write_mask */
-enum { RR_STENCIL_OFF, RR_STENCIL_EQUAL, RR_STENCIL_EQUAL_INC, RR_STENCIL_SET, RR_STENCILS };
+   SET       stencil = ref under write_mask
+   MARK      drawn where (stencil & read_mask) == (ref & read_mask), and where drawn (depth passed too), stencil = ref under
+             write_mask: what a draw covered, marked (6.21) */
+enum { RR_STENCIL_OFF, RR_STENCIL_EQUAL, RR_STENCIL_EQUAL_INC, RR_STENCIL_SET, RR_STENCIL_MARK, RR_STENCILS };
 enum { RR_SPACE_VIEW, RR_SPACE_TARGET };
 
 /* a draw's uniform block: 256 bytes. f[0] is the backend's: the target's
@@ -156,13 +158,16 @@ typedef struct rr_cmd {
     float bias, slope;          /* depth bias, nearer when positive, whatever the depth holds: `bias` whole steps of the depth's
                                    smallest (rounded to a whole number), and `slope` times the triangle's depth slope a pixel,
                                    as a GPU's polygon offset; the backend gives it the sign that is nearer for the pass's
-                                   compare. Steps are those of the format the pass's depth has: dependable only in a pass
-                                   with `depth_own` (float, the same everywhere); the frame's own differ by backend (24 bits
-                                   on Vulkan and Direct3D 12 and 11, float on Metal) */
+                                   compare. Steps are those of the format the pass's depth has: float in a pass with
+                                   `depth_own`, and in the screens' where rr_depth_float() (Metal and Direct3D 12 and 11
+                                   always, since 6.21); else 24 bits (a Vulkan device without a float depth with stencil) */
     uint16_t shader;            /* a game's shader in place of the fragment stage; 0 none */
     uint32_t uniform;           /* its block in the frame's */
     int32_t tex[RR_TEX_SLOTS];  /* the frame's textures, or RR_TEX_EXTRA*; 0 none */
     uint32_t vertices, instances;
+    float depth_max;            /* (6.21) the depth clip z 1 is put at, as a viewport's far depth (its near 0): the draw's depths
+                                   scaled by it after clipping, bias and its steps with them; 0 is 1. A power of two keeps
+                                   every float depth exact, their order as the draw gave it */
 } rr_cmd;
 
 typedef struct rr_pass {
@@ -171,7 +176,8 @@ typedef struct rr_pass {
     uint8_t depth_own;          /* RR_TARGET_SIDE's: its depth is 32-bit float, the clip z the draws give kept as it is (the
                                    whole range 0 to 1), without stencil: a pass of draws that use no stencil. Only where
                                    rr_depth_own() */
-    uint8_t depth_greater;      /* with depth_own: nearer is greater or equal (else less or equal) */
+    uint8_t depth_greater;      /* with depth_own: nearer is greater or equal (else less or equal); (6.21) in a pass into the
+                                   window, frame or extra targets, the same, its depth cleared to 0 (else 1) */
     float depth_clear;          /* with depth_own: the depth it is cleared to (the farthest: 1 for less, 0 for greater) */
     uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES */
     uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's) */
@@ -226,6 +232,9 @@ int  rr_samples(void);
 /* the largest count of samples a pixel the device supports (for those formats)
    that is not above n; 1 always is */
 int  rr_samples_at_most(int n);
+/* (6.21) whether the window, frame and extra targets' depth is 32-bit float, with its stencil: Metal and Direct3D 12 and 11
+   always; a Vulkan device may lack it (then 24 bits). Fixed when the renderer opens */
+int  rr_depth_float(void);
 /* whether a side target can have a depth of its own (rr_pass.depth_own): a 32-bit float depth, no stencil. Metal and
    Direct3D 12 and 11 always (their frame depth is, or must be able to be, that format); a Vulkan device may lack it. Fixed
    when the renderer opens */

@@ -15,6 +15,7 @@
     int rr_##p##_samples(void); \
     int rr_##p##_samples_at_most(int n); \
     int rr_##p##_depth_own(void); \
+    int rr_##p##_depth_float(void); \
     const char *rr_##p##_shader_ext(void); \
     const char *rr_##p##_shader_ext_source(void); \
     int rr_##p##_open(void); \
@@ -30,6 +31,7 @@ typedef struct {
     int (*samples)(void);
     int (*samples_at_most)(int n);
     int (*depth_own)(void);
+    int (*depth_float)(void);
     const char *(*shader_ext)(void);
     const char *(*shader_ext_source)(void);
     int (*open)(void);
@@ -40,7 +42,7 @@ typedef struct {
     int (*read)(uint32_t *argb, int *w, int *h);
 } Backend;
 
-#define RR_PICK_TABLE(p) { rr_##p##_samples, rr_##p##_samples_at_most, rr_##p##_depth_own, rr_##p##_shader_ext, rr_##p##_shader_ext_source, \
+#define RR_PICK_TABLE(p) { rr_##p##_samples, rr_##p##_samples_at_most, rr_##p##_depth_own, rr_##p##_depth_float, rr_##p##_shader_ext, rr_##p##_shader_ext_source, \
                            rr_##p##_open, rr_##p##_close, rr_##p##_name, rr_##p##_draw, rr_##p##_window, rr_##p##_read }
 static const Backend d3d12 = RR_PICK_TABLE(d3d12);
 static const Backend d3d11 = RR_PICK_TABLE(d3d11);
@@ -69,6 +71,7 @@ int rr_open(void)
 int rr_samples(void) { return on->samples(); }
 int rr_samples_at_most(int n) { return on->samples_at_most(n); }
 int rr_depth_own(void) { return on->depth_own(); }
+int rr_depth_float(void) { return on->depth_float(); }
 const char *rr_shader_ext(void) { return on->shader_ext(); }
 const char *rr_shader_ext_source(void) { return on->shader_ext_source(); }
 void rr_close(void) { on->close(); }

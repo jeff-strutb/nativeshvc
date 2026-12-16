@@ -50,7 +50,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define UNUSED_FRAMES 120               /* a target unused this many frames is let go */
 #define SLOTS RR_TEX_SLOTS              /* bindings 2 to 12 */
 #define COLOUR DXGI_FORMAT_B8G8R8A8_UNORM
-#define DEPTH DXGI_FORMAT_D24_UNORM_S8_UINT
+#define DEPTH DXGI_FORMAT_D32_FLOAT_S8X24_UINT   /* the screens' depth: float, with its stencil (rr_depth_float; 6.21, 24 bits before) */
 #define DEPTH_OWN DXGI_FORMAT_D32_FLOAT   /* a side target with a depth of its own (rr_pass.depth_own): float, no stencil */
 #define SC_LATENCY 1                    /* pictures queued to be shown at most (DXGI's own is 3): a refresh or two sooner */
 
@@ -774,6 +774,7 @@ int rr_open(void)
 
 const char *rr_name(void) { return "d3d11"; }
 int rr_depth_own(void) { return 1; }      /* D32_FLOAT is a required depth-stencil format of feature level 11_0 */
+int rr_depth_float(void) { return 1; }    /* D32_FLOAT_S8X24_UINT: required as well */
 int rr_samples(void) { return pass_samples ? pass_samples : 4; }
 int rr_samples_at_most(int n)
 {
@@ -837,20 +838,21 @@ static void pipe_free(Pipe *p)
     free(p);
 }
 
-/* own: 0 the frame's depth; 1 a depth of its own (rr_pass.depth_own), nearer less; 2 the same, nearer greater. The
-   key as Direct3D 12's: the program, the shader, blend, depth, stencil and its masks, the target's kind and samples;
+/* own: 0 the frame's depth; 1 a depth of its own (rr_pass.depth_own), nearer less; 2 the same, nearer greater; 3 the
+   frame's depth, nearer greater (rr_pass.depth_greater in a screen's pass). The key as Direct3D 12's: the program, the shader, blend, depth, stencil and its masks, the target's kind and samples;
    key2 the cull, own, the bias as a whole number and the slope's bits */
 static const Pipe *pipe_of(const rr_cmd *c, int kind, int samples, int own)
 {
-    int depth = kind == KIND_SCREEN ? c->depth : 0, stencil = kind == KIND_SCREEN && !own ? c->stencil : 0;
+    int depth = kind == KIND_SCREEN ? c->depth : 0, stencil = kind == KIND_SCREEN && (own == 0 || own == 3) ? c->stencil : 0;
+    int up = own == 2 || own == 3;
     int cull = kind == KIND_SCREEN ? c->cull : 0, bias_i = 0;
     float slope = 0.0f;
     UINT64 key2;
     if (kind == KIND_SCREEN && (c->bias != 0.0f || c->slope != 0.0f)) {
         /* positive is nearer: added where nearer is greater (reversed), taken where less */
-        float b = own == 2 ? c->bias : -c->bias;
+        float b = up ? c->bias : -c->bias;
         bias_i = (int)(b < -32767.0f ? -32767.0f : b > 32767.0f ? 32767.0f : b);
-        slope = own == 2 ? c->slope : -c->slope;
+        slope = up ? c->slope : -c->slope;
     }
     {
         UINT32 sb;
@@ -909,7 +911,7 @@ static const Pipe *pipe_of(const rr_cmd *c, int kind, int samples, int own)
     if (kind == KIND_SCREEN) {
         dd.DepthEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_KEEP;
         dd.DepthWriteMask = depth == RR_DEPTH_LEQUAL ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-        dd.DepthFunc = own == 2 ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
+        dd.DepthFunc = up ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
         dd.StencilEnable = stencil != RR_STENCIL_OFF;
         dd.StencilReadMask = c->read_mask;
         dd.StencilWriteMask = c->write_mask;
@@ -920,7 +922,8 @@ static const Pipe *pipe_of(const rr_cmd *c, int kind, int samples, int own)
         else if (stencil == RR_STENCIL_SET) {
             so.StencilFunc = D3D11_COMPARISON_ALWAYS;
             so.StencilDepthFailOp = so.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
-        }
+        } else if (stencil == RR_STENCIL_MARK)
+            so.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
         dd.FrontFace = dd.BackFace = so;
     } else {
         dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
@@ -1388,7 +1391,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         ID3D11RenderTargetView *rt;
-        int kind, tw, th, layer = 0, vx, vy, vw, vh, sc = screen_at(ps), own = ps->target == RR_TARGET_SIDE && ps->depth_own ? (ps->depth_greater ? 2 : 1) : 0;
+        int kind, tw, th, layer = 0, vx, vy, vw, vh, sc = screen_at(ps), own = ps->target == RR_TARGET_SIDE && ps->depth_own ? (ps->depth_greater ? 2 : 1) : ps->depth_greater ? 3 : 0;
         Tex *to;
         const Pipe *last = NULL;
         UINT last_ref = 0x100;
@@ -1409,10 +1412,10 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             rt = screen_ms[sc].r ? screen_ms[sc].rtv[0] : screen_res[sc].rtv[0];     /* at one sample, drawn straight into */
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rt, ds);
             ID3D11DeviceContext_ClearRenderTargetView(ctx, rt, ps->clear);
-            if (own)
+            if (own == 1 || own == 2)
                 ID3D11DeviceContext_ClearDepthStencilView(ctx, ds, D3D11_CLEAR_DEPTH, ps->depth_clear, 0);
             else
-                ID3D11DeviceContext_ClearDepthStencilView(ctx, ds, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+                ID3D11DeviceContext_ClearDepthStencilView(ctx, ds, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, own == 3 ? 0.0f : 1.0f, 0);
         } else {
             layer = to->array ? (int)ps->layer : 0;
             rt = to->rtv[layer * to->levels];
@@ -1441,7 +1444,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
             vp.Height = view ? (FLOAT)vh : (FLOAT)th;
             vp.MinDepth = 0;
-            vp.MaxDepth = 1;
+            vp.MaxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sr.left = sr.top = 0;
             sr.right = tw;
             sr.bottom = th;
