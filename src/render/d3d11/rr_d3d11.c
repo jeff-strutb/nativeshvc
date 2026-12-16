@@ -913,9 +913,10 @@ static const Pipe *pipe_of(const rr_cmd *c, int kind, int samples, int own)
     rd.MultisampleEnable = kind == KIND_SCREEN && samples > 1;
     memset(&dd, 0, sizeof dd);
     if (kind == KIND_SCREEN) {
-        dd.DepthEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_KEEP;
-        dd.DepthWriteMask = depth == RR_DEPTH_LEQUAL ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-        dd.DepthFunc = up ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
+        dd.DepthEnable = depth != RR_DEPTH_OFF;
+        dd.DepthWriteMask = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_SET ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+        dd.DepthFunc = depth == RR_DEPTH_SET ? D3D11_COMPARISON_ALWAYS
+                        : up ? D3D11_COMPARISON_GREATER_EQUAL : D3D11_COMPARISON_LESS_EQUAL;
         dd.StencilEnable = stencil != RR_STENCIL_OFF;
         dd.StencilReadMask = c->read_mask;
         dd.StencilWriteMask = c->write_mask;

@@ -123,6 +123,10 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   and Stunt Race FX for Windows (Direct3D 12 and 11 in one program), and the engine for Windows on Vulkan, compile and
   link with mingw. Not run: Windows, Direct3D 12 and 11 at all, Vulkan under the validation layers or on a GPU of its
   own, and the GPU it is for (an i7-1280P's Iris Xe on battery).
+- **6.25's picture of draw lists alone (`nshvc_picture_lists`), what has been run.** A game's lists into the window one
+  over another, with none of the console's picture model (`docs/api.md` section 3.8), for Stunt Race FX, whose 2D is its
+  own drawing. A renderer gained one depth state (written without a test) to give each list the whole of the depth.
+  Compiled on macOS (Metal); the Vulkan, Direct3D 12 and Direct3D 11 renderers compiled with mingw. Not run.
 - **6.24's plain PCM (`nshvc_music.mix`), what has been run.** Stunt Race FX with its sound made by the game (its own
   voices in PCM, `src/audio/synth.c`) through `mix` alone, no voice call and no tick: headless on Metal, `--sound`
   captures of the attract demo (4,000 updates), a race and a Battle Trax race with the throttle held (3,600 and 2,400)

@@ -754,9 +754,10 @@ static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int 
     d.SampleDesc.Count = kind == KIND_SCREEN ? (UINT)samples : 1;
     if (kind == KIND_SCREEN) {
         d.DSVFormat = own == 1 || own == 2 ? DEPTH_OWN : DEPTH;
-        d.DepthStencilState.DepthEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_KEEP;
-        d.DepthStencilState.DepthWriteMask = depth == RR_DEPTH_LEQUAL ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-        d.DepthStencilState.DepthFunc = up ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        d.DepthStencilState.DepthEnable = depth != RR_DEPTH_OFF;
+        d.DepthStencilState.DepthWriteMask = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_SET ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+        d.DepthStencilState.DepthFunc = depth == RR_DEPTH_SET ? D3D12_COMPARISON_FUNC_ALWAYS
+                        : up ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_LESS_EQUAL;
         d.DepthStencilState.StencilEnable = stencil != RR_STENCIL_OFF;
         d.DepthStencilState.StencilReadMask = c->read_mask;
         d.DepthStencilState.StencilWriteMask = c->write_mask;

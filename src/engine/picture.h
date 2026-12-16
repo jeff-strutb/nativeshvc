@@ -97,6 +97,11 @@ typedef struct {
     const eng_overlay *overlays;
     const eng_to_image *to_images;  /* in the order the game asked */
     uint32_t nto_images;
+    int plain;                  /* (6.25) a picture of draw lists alone (nshvc_picture_lists): the lists, in order; no rows,
+                                   parts, states, palette versions or sprites */
+    const uint32_t *lists;
+    uint32_t nlists;
+    uint32_t over;              /* 0xAARRGGBB blended over them by its alpha */
 } eng_picture;
 
 /* a texture's id, never used before */

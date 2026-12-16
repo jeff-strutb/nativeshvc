@@ -121,9 +121,10 @@ enum {
     RR_BLEND_OVER,              /* rgba = s + rgba * (1 - s.a): premultiplied */
     RR_BLENDS
 };
-/* depth: off; tested "nearer or equal" and written; or tested the same and not written (RR_DEPTH_KEEP). Nearer is less,
+/* depth: off; tested "nearer or equal" and written; or tested the same and not written (RR_DEPTH_KEEP); or written
+   without a test (RR_DEPTH_SET, 6.25: a list's depth cleared for the next). Nearer is less,
    unless the pass says `depth_greater` (below): then nearer is greater. Of equal depths the later draw wins either way */
-enum { RR_DEPTH_OFF, RR_DEPTH_LEQUAL, RR_DEPTH_KEEP, RR_DEPTHS };
+enum { RR_DEPTH_OFF, RR_DEPTH_LEQUAL, RR_DEPTH_KEEP, RR_DEPTH_SET, RR_DEPTHS };
 /* which triangles a draw leaves out, by their winding as the draw's view has them (x right, y down, in the draw's own
    units), whatever the backend's clip space and the display's turns and mirror do to it: RR_CULL_BACK those whose
    winding is not the front's, RR_CULL_FRONT those whose is */

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 24
+#define NSHVC_VERSION_MINOR 25
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -395,6 +395,19 @@ void nshvc_draw_samples(nshvc_draw_list d, uint32_t samples);
    image held before. An indexed image read in it goes through the palette as the picture's first row starts.
    docs/api.md section 4 */
 void nshvc_draw_list_to_image(nshvc_draw_list d, nshvc_image target);
+
+/* ---- a picture of draw lists alone (6.25) ---- */
+/* This picture is `count` of the game's lists, each drawn over the ones before, and nothing of the console's picture:
+   no layers, mode, Mode 7, sprites, windows, colour maths, brightness, blanking, limits or changes by line are read,
+   whatever was set. Of nshvc_screen_set it takes width, height, aspect and the part shown (black outside it); the
+   overlays are drawn over it as over any picture. Each list's width x height cover the picture, at the picture's
+   samples, with a depth of its own over z's whole range in the list's order, so nothing of one list hides another's.
+   A pixel is what the list draws: the vertex colour, the image or the game's shader, its alpha how much of the pixel
+   it covers. Then `over`, 0xAARRGGBB, is blended over all of them by its alpha (a fade or a flash as the game's own
+   colour; 0 none), under the overlays. An indexed image reads palette entries 0-255 as they stand when draw returns. A list never cleared or
+   with nothing drawn is left out; count 0 is a black picture. At most NSHVC_PICTURE_LISTS. From draw, each picture */
+#define NSHVC_PICTURE_LISTS 64
+void nshvc_picture_lists(const nshvc_draw_list *lists, uint32_t count, uint32_t over);
 
 /* ---- a list's depth state (6.3): which faces are drawn, and how depth is tested and kept ---- */
 
