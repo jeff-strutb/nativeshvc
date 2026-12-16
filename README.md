@@ -11,7 +11,8 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.24: 6.24 adds `mix` to `nshvc_music`, a game's own sound as plain PCM, mixed with the voices'
+The engine is at API 6.25: 6.25 adds `nshvc_picture_lists`, a picture of a game's own draw lists alone, each over the
+one before, with nothing of the console's picture model; 6.24 adds `mix` to `nshvc_music`, a game's own sound as plain PCM, mixed with the voices'
 output at `NSHVC_SOUND_HZ`; 6.23 keeps two pictures in flight, the game updating and drawing the next while the one
 before is recorded and on the GPU; 6.22 makes the shaders' work a pixel cheaper (a game's shader looks up the palette's
 version once a pixel, not once a texel it reads; the colour maths takes a short path in the common case); 6.21 draws a reversed draw list with a depth of its own in the picture's own pass, not a

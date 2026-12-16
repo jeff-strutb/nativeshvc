@@ -402,6 +402,8 @@ static id<MTLDepthStencilState> ds_of(const rr_cmd *c, int kind, int greater)
         if (c->depth == RR_DEPTH_LEQUAL || c->depth == RR_DEPTH_KEEP) {
             d.depthCompareFunction = greater ? MTLCompareFunctionGreaterEqual : MTLCompareFunctionLessEqual;
             d.depthWriteEnabled = c->depth == RR_DEPTH_LEQUAL;
+        } else if (c->depth == RR_DEPTH_SET) {
+            d.depthWriteEnabled = YES;
         }
         if (c->stencil != RR_STENCIL_OFF) {
             MTLStencilDescriptor *st = [MTLStencilDescriptor new];

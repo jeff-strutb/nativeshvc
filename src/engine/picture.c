@@ -64,6 +64,8 @@ static int show_main = 1, show_sub, sprite_interlace;
 static eng_overlay overlays[NSHVC_OVERLAYS];   /* kept between pictures */
 static eng_to_image *to_images;     /* this picture's lists drawn into images, in the order asked (6.16) */
 static size_t nto_images, cap_to_images;
+static uint32_t plain_lists[NSHVC_PICTURE_LISTS], nplain, plain_over;   /* (6.25) nshvc_picture_lists */
+static int plain;
 static int last_screen_w = 256, last_screen_h = 224;
 
 static void *grow(void *p, size_t *cap, size_t want, size_t size)
@@ -641,6 +643,27 @@ void nshvc_draw_list_to_image(nshvc_draw_list d, nshvc_image target)
     nto_images++;
 }
 
+void nshvc_picture_lists(const nshvc_draw_list *lists, uint32_t count, uint32_t over)
+{
+    static const char call[] = "nshvc_picture_lists";
+    uint32_t i;
+    if (!eng_on(call, ENG_GAME))
+        return;
+    if ((count && !lists) || count > NSHVC_PICTURE_LISTS) {
+        eng_report(call, "%u lists", count);
+        return;
+    }
+    plain = 1;
+    plain_over = over;
+    nplain = 0;
+    for (i = 0; i < count; i++) {
+        if (!lists[i].id || lists[i].id >= eng_nlists)
+            eng_report(call, "list %u", lists[i].id);
+        else
+            plain_lists[nplain++] = lists[i].id;
+    }
+}
+
 void nshvc_draw_rule(nshvc_draw_list d, nshvc_fill_rule r)
 {
     eng_list *l = list_of("nshvc_draw_rule", d);
@@ -1087,6 +1110,55 @@ static uint32_t *bgra;           /* the same, as the palette texture's rows */
 static size_t cap_bgra;
 static uint32_t palette_tex, palette_rows;
 
+/* the picture's frame, empty, at the screen's size: then its draws */
+static void compose(rr_frame *f, eng_picture *p)
+{
+    p->show_l = screen.show_left > 0 ? screen.show_left : 0;
+    p->show_r = screen.show_right > 0 && screen.show_right < p->w ? screen.show_right : p->w;
+    p->show_t = screen.show_top > 0 ? screen.show_top : 0;
+    p->show_b = screen.show_bottom > 0 && screen.show_bottom < p->h ? screen.show_bottom : p->h;
+    p->palette_tex = palette_tex;
+    p->overlays = overlays;
+    p->to_images = to_images;
+    p->nto_images = (uint32_t)nto_images;
+
+    f->width = p->w;
+    f->height = p->h;
+    f->aspect = eng_picture_aspect();
+    f->data_words = 0;
+    f->nuniforms = 0;
+    f->npasses = 0;
+    f->ncmds = 0;
+    eng_compose(f, p);
+    last_screen_w = p->w;
+    last_screen_h = p->h;
+}
+
+/* (6.25) a picture of draw lists alone: nothing by row; the palette's first row is entries 0-255 as they stand */
+static void build_lists(rr_frame *f)
+{
+    eng_picture p;
+    uint32_t *out, i;
+
+    if (!palette_tex)
+        palette_tex = eng_texture_id();
+    if (!palette_rows) {
+        palette_rows = 16;              /* no picture has made it yet, so it holds no pages past entry 255 */
+        eng_texture_create(f, palette_tex, 256, palette_rows, RR_BGRA8, 0);
+    }
+    out = (uint32_t *)eng_texture_write(f, palette_tex, 0, 0, 256, 1, 4);
+    for (i = 0; i < 256; i++)
+        out[i] = bgra_of(palette[i]);
+    memset(&p, 0, sizeof p);
+    p.w = screen.width > 0 ? screen.width : 256;
+    p.h = screen.height > 0 ? screen.height : 224;
+    p.plain = 1;
+    p.lists = plain_lists;
+    p.nlists = nplain;
+    p.over = plain_over;
+    compose(f, &p);
+}
+
 static void build(rr_frame *f)
 {
     int w = screen.width > 0 ? screen.width : 256, h = screen.height > 0 ? screen.height : 224;
@@ -1286,37 +1358,19 @@ static void build(rr_frame *f)
     p.oy = oy;
     p.lines = screen.overscan ? 239 : 224;
     p.interlace = screen.interlace != 0;
-    p.show_l = screen.show_left > 0 ? screen.show_left : 0;
-    p.show_r = screen.show_right > 0 && screen.show_right < w ? screen.show_right : w;
-    p.show_t = screen.show_top > 0 ? screen.show_top : 0;
-    p.show_b = screen.show_bottom > 0 && screen.show_bottom < h ? screen.show_bottom : h;
     p.limits = limits;
     p.rows = rows;
     p.parts = parts;
     p.states = states;
     p.palettes = bgra;
     p.npalettes = (int)npal;
-    p.palette_tex = palette_tex;
     p.ext_rows = build_pages ? ext_tab : NULL;
     p.ext_pages = (int)build_pages;
     p.sprites = sprites;
     p.nsprites = nsprites;
     p.sprite_first = sprite_first;
     p.obj_interlace = sprite_interlace;
-    p.overlays = overlays;
-    p.to_images = to_images;
-    p.nto_images = (uint32_t)nto_images;
-
-    f->width = w;
-    f->height = h;
-    f->aspect = eng_picture_aspect();
-    f->data_words = 0;
-    f->nuniforms = 0;
-    f->npasses = 0;
-    f->ncmds = 0;
-    eng_compose(f, &p);
-    last_screen_w = w;
-    last_screen_h = h;
+    compose(f, &p);
 }
 
 /* the shape the screen is shown at: the game's, else the original's pixels,
@@ -1354,6 +1408,8 @@ void eng_picture_begin(void)
     sprite_interlace = 0;
     nchanges = 0;
     nto_images = 0;
+    plain = 0;
+    nplain = 0;
 }
 
 static void inspect(FILE *f)
@@ -1362,6 +1418,12 @@ static void inspect(FILE *f)
     uint32_t k;
     fprintf(f, "picture\n  screen %d x %d origin %d,%d brightness %u blank %u\n  mode %u bg3 %u hires %u\n", screen.width, screen.height,
             screen.origin_x, screen.origin_y, screen_set ? screen.brightness : 15, screen.blank, mode, bg3, mode_hires);
+    if (plain) {
+        fprintf(f, "  over %08x, draw lists alone:", plain_over);
+        for (k = 0; k < nplain; k++)
+            fprintf(f, " %u", plain_lists[k]);
+        fprintf(f, "\n");
+    }
     for (i = 0; i < 4; i++) {
         const nshvc_layer *l = &layers[i];
         fprintf(f, "  layer %d main %u sub %u tiles %u map %u tile_size %u scroll %d,%d mosaic %u wrap %u image %u list %u\n", i, l->enabled_main,
@@ -1401,7 +1463,10 @@ rr_frame *eng_picture_end(void)
     FILE *f;
     if ((f = eng_inspect_take()))
         inspect(f);
-    build(done);
+    if (plain)
+        build_lists(done);
+    else
+        build(done);
     cur = (cur + 1) % FRAMES;
     /* the frame to fill next was drawn two before the one just finished: the render thread has taken the one between */
     frames[cur].ntexops = 0;

@@ -40,6 +40,8 @@
  *                 screen alone is drawn first in that pass (inpass_list)
  *   hires         the sub screen in the main's even half-columns: a stencil
  *                 bit; the first half-column black, drawn nearest
+ *   lists alone   (6.25) none of the above: the game's lists into the window one after another, each with the whole of
+ *                 the depth, cleared between them (lists_picture)
  *   interlace     the one picture that keeps state: the screen is drawn into
  *                 the frame, this field's half-rows of it into the picture
  *                 (kept from the picture before), the picture into the window
@@ -1053,7 +1055,8 @@ static int image_own, image_pal;
 
 /* a list's commands over a box, for state s's layer n on view v in a screen (flagged, its stencil and group, its
    colour maths); or, with `side` 1, into its side target: raw colour, alpha 1, the depths of its own; or with `side` 2
-   into a side target the size of an image it is drawn into, the same, the list's pixels covering the whole target */
+   into a side target the size of an image it is drawn into, the same, the list's pixels covering the whole target; or
+   with `side` 3 (6.25) into the window of a picture of lists alone: raw colour, a depth of its own, nearer greater */
 static void list_draws(uint32_t id, const float *box, int v, const eng_state *s, int n, int side)
 {
     uint32_t k;
@@ -1108,6 +1111,11 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
             u->f[6][0] = u->f[6][1] = 1.0f;
             u->f[6][2] = !image_own && l->order == NSHVC_DEPTH_NEAR_1 ? 1.0f : 0.0f;
             u->f[6][3] = 1.0f - u->f[6][2];
+        } else if (side == 3) {
+            /* the list's z over the whole range, as given with NEAR_1, turned over with NEAR_0: the pass's depth is nearer
+               greater */
+            u->f[6][2] = l->order == NSHVC_DEPTH_NEAR_1 ? 0.0f : 1.0f;
+            u->f[6][3] = 1.0f - u->f[6][2];
         } else if (side && side_own[list_side[id] - 1]) {
             /* a depth of its own: the list's z as it is, over the whole range */
             u->f[6][2] = 0.0f;
@@ -1145,8 +1153,9 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
         d->shader = (uint16_t)cm->shader;
         if (!side)
             colour_set(u, d, v, s);
-        if (side == 2)
-            u->i[7][0] = image_pal + 1;     /* not by row: the list's pixels are no rows of the picture */
+        if (side >= 2)
+            u->i[7][0] = side == 2 ? image_pal + 1 : 1;     /* not by row: an image's pixels are no rows of the picture,
+                                                               and lists alone have one palette */
         else
             pal_set(u, (int)box[0], (int)box[1], (int)box[2], (int)box[3]);
         if (cm->mesh) {
@@ -1254,7 +1263,7 @@ static void image_passes(void)
     int nslots = 0, said = 0;
     uint32_t t;
     image_own = rr_depth_own();
-    image_pal = P->rows[0].count ? P->states[P->parts[P->rows[0].first].state].pal : 0;
+    image_pal = !P->plain && P->rows[0].count ? P->states[P->parts[P->rows[0].first].state].pal : 0;
     for (t = 0; t < P->nto_images; t++) {
         const eng_list *l = &eng_lists_of[P->to_images[t].list];
         const eng_image *im = &eng_images_of[P->to_images[t].image];
@@ -2783,12 +2792,64 @@ static int m7_filtered(const eng_state *s, int kind, rr_cmd *d, rr_uniform *u)
     return 1;
 }
 
+/* (6.25) a picture of draw lists alone (nshvc_picture_lists): each list into the window over the ones before. A list has
+   the whole of the depth: between two, every sample's depth is set back to the farthest */
+static void lists_picture(void)
+{
+    float box[4];
+    uint32_t k;
+    int drawn = 0;
+
+    box[0] = box[1] = 0.0f;
+    box[2] = (float)P->w;
+    box[3] = (float)P->h;
+    rows_at = 0;
+    words(1);                           /* the frame's words are never empty */
+    memset(list_put, 0, sizeof list_put);
+    image_passes();
+    pass_begin(RR_TARGET_WINDOW, 0);
+    F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
+    F->passes[F->npasses - 1].depth_greater = 1;
+    for (k = 0; k < P->nlists; k++) {
+        if (!eng_lists_of[P->lists[k]].nc)
+            continue;
+        if (drawn) {
+            rr_uniform *u;
+            rr_cmd *d = fill(box[0], box[1], box[2], box[3], &u);
+            u->f[4][0] = 0.0f;
+            d->blend = RR_BLEND_NOCOLOUR;
+            d->depth = RR_DEPTH_SET;
+        }
+        list_draws(P->lists[k], box, V_MAIN, NULL, 0, 3);
+        drawn = 1;
+    }
+    if (P->over >> 24) {
+        /* the game's fade or flash: premultiplied over the lists */
+        rr_uniform *u;
+        rr_cmd *d = fill(box[0], box[1], box[2], box[3], &u);
+        float a = (float)(P->over >> 24) / 255.0f;
+        colour_of(P->over, u->f[3]);
+        u->f[3][0] *= a;
+        u->f[3][1] *= a;
+        u->f[3][2] *= a;
+        u->f[3][3] = a;
+        d->blend = RR_BLEND_OVER;
+    }
+    show_rects();
+    overlay_draws();
+    pass_end();
+}
+
 void eng_compose(rr_frame *f, const eng_picture *p)
 {
     rr_uniform *u;
     rr_cmd *d;
     F = f;
     P = p;
+    if (p->plain) {
+        lists_picture();
+        return;
+    }
     nany_seen = 0;
     rows_mark();
     field = field == 1 ? 2 : 1;

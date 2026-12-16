@@ -733,9 +733,9 @@ static VkPipeline pipe_of(int program, int fshader, int blend, int depth, int st
         so.passOp = so.depthFailOp = VK_STENCIL_OP_REPLACE;
     } else if (stencil == RR_STENCIL_MARK)
         so.passOp = VK_STENCIL_OP_REPLACE;
-    dsi.depthTestEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_KEEP;
-    dsi.depthWriteEnable = depth == RR_DEPTH_LEQUAL;
-    dsi.depthCompareOp = rast & 16 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    dsi.depthTestEnable = depth != RR_DEPTH_OFF;
+    dsi.depthWriteEnable = depth == RR_DEPTH_LEQUAL || depth == RR_DEPTH_SET;
+    dsi.depthCompareOp = depth == RR_DEPTH_SET ? VK_COMPARE_OP_ALWAYS : rast & 16 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
     dsi.stencilTestEnable = stencil != RR_STENCIL_OFF && kind != KIND_OWN;
     dsi.front = dsi.back = so;
     dsi.maxDepthBounds = 1;
