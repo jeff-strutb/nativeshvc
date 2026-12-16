@@ -908,14 +908,48 @@ void nshvc_draw_image(nshvc_draw_list d, nshvc_image i, const nshvc_rect *to, co
 }
 
 /* ---- the picture's states ---- */
-static int change_cmp(const void *a, const void *b)
+/* whether change x goes after y: by line, then column, then the order made (each change's own, so the order is whole) */
+static int change_after(const Change *x, const Change *y)
 {
-    const Change *x = (const Change *)a, *y = (const Change *)b;
     if (x->line != y->line)
-        return x->line < y->line ? -1 : 1;
+        return x->line > y->line;
     if (x->column != y->column)
-        return x->column < y->column ? -1 : 1;
-    return x->order < y->order ? -1 : 1;
+        return x->column > y->column;
+    return x->order > y->order;
+}
+
+/* the changes in that order: a merge of the runs already in order, which a game's changes mostly are (one run, or a
+   run for each kind of change it makes down the picture) */
+static Change *changes_tmp;
+static size_t cap_changes_tmp;
+static void changes_sort(void)
+{
+    size_t width, i;
+    Change *a = changes, *b;
+    for (i = 1; i < nchanges && !change_after(&a[i - 1], &a[i]); i++)
+        ;
+    if (i >= nchanges)
+        return;
+    changes_tmp = (Change *)grow(changes_tmp, &cap_changes_tmp, nchanges, sizeof *changes_tmp);
+    b = changes_tmp;
+    for (width = 1; width < nchanges; width *= 2) {
+        for (i = 0; i < nchanges; i += 2 * width) {
+            size_t lo = i, mid = i + width < nchanges ? i + width : nchanges, hi = i + 2 * width < nchanges ? i + 2 * width : nchanges;
+            size_t p = lo, q = mid, k = lo;
+            if (mid == hi || !change_after(&a[mid - 1], &a[mid])) {
+                memcpy(b + lo, a + lo, (hi - lo) * sizeof *a);
+                continue;
+            }
+            while (p < mid && q < hi)
+                b[k++] = change_after(&a[p], &a[q]) ? a[q++] : a[p++];
+            memcpy(b + k, a + p, (mid - p) * sizeof *a);
+            k += mid - p;
+            memcpy(b + k, a + q, (hi - q) * sizeof *a);
+        }
+        { Change *x = a; a = b; b = x; }
+    }
+    if (a != changes)
+        memcpy(changes, a, nchanges * sizeof *a);
 }
 
 /* Entries 256 on under line changes (6.8). A version of the palette is the 256 entries copied (pals) and, for the
@@ -1074,8 +1108,7 @@ static void build(rr_frame *f)
     n.w = windows;
     n.b = blend;
     memcpy(cur_pal, palette, sizeof cur_pal);
-    if (nchanges)
-        qsort(changes, nchanges, sizeof *changes, change_cmp);
+    changes_sort();
 
     rows = (eng_row *)grow(rows, &cap_rows, (size_t)h, sizeof *rows);
     parts = (eng_part *)grow(parts, &cap_parts_a, (size_t)h * 2 + nchanges * 2 + 1, sizeof *parts);

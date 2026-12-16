@@ -400,11 +400,33 @@ static int clip_layer(int L, int *x0, int *y0, int *x1, int *y1)
 }
 
 /* ---- strips ---- */
+/* an eq holds between a state and itself (every one compares whole numbers the state makes), so a part of the same
+   state as its neighbour's is not compared */
 typedef int (*eq_fn)(const Ctx *c, const eng_state *a, const eng_state *b);
 typedef void (*emit_fn)(const Ctx *c, const eng_state *s, int x0, int y0, int x1, int y1);
 typedef struct { int x0, x1, y0; const eng_state *s; } Seg;
 static Seg *open_s, *cur_s;
 static size_t cap_open, cap_cur;
+
+/* by row, 1 where its parts (their columns and states) are the row above's, made once a picture (rows_mark). Such a
+   row makes what the row above made, so where a pass over the rows (strips, window_rects) carries its open
+   rectangles on through the row above it carries them through this one too: the pass skips it */
+static uint8_t *row_same;
+static size_t cap_row_same;
+
+static void rows_mark(void)
+{
+    int r;
+    row_same = (uint8_t *)grow(row_same, &cap_row_same, (size_t)P->h + 1, 1);
+    for (r = 0; r < P->h; r++) {
+        const eng_row *a = &P->rows[r], *b = &P->rows[r > 0 ? r - 1 : 0];
+        uint32_t i;
+        int same = r > 0 && a->count == b->count;
+        for (i = 0; same && i < a->count; i++)
+            same = P->parts[a->first + i].x0 == P->parts[b->first + i].x0 && P->parts[a->first + i].state == P->parts[b->first + i].state;
+        row_same[r] = (uint8_t)same;
+    }
+}
 
 /* the picture's rows in rectangles where eq holds for neighbouring parts and
    rows, emit called for each with its state */
@@ -414,6 +436,8 @@ static void strips(const Ctx *c, eq_fn eq, emit_fn emit)
     int r;
     for (r = 0; r <= P->h; r++) {
         int same;
+        if (r < P->h && row_same[r])
+            continue;
         ncur = 0;
         if (r < P->h) {
             const eng_row *row = &P->rows[r];
@@ -426,7 +450,7 @@ static void strips(const Ctx *c, eq_fn eq, emit_fn emit)
                 if (x1 > P->w) x1 = P->w;
                 if (x1 <= x0)
                     continue;
-                if (ncur && cur_s[ncur - 1].x1 == x0 && eq(c, cur_s[ncur - 1].s, s)) {
+                if (ncur && cur_s[ncur - 1].x1 == x0 && (cur_s[ncur - 1].s == s || eq(c, cur_s[ncur - 1].s, s))) {
                     cur_s[ncur - 1].x1 = x1;
                     continue;
                 }
@@ -439,7 +463,7 @@ static void strips(const Ctx *c, eq_fn eq, emit_fn emit)
         }
         same = r < P->h && ncur == nopen;
         for (k = 0; same && k < ncur; k++)
-            same = cur_s[k].x0 == open_s[k].x0 && cur_s[k].x1 == open_s[k].x1 && eq(c, open_s[k].s, cur_s[k].s);
+            same = cur_s[k].x0 == open_s[k].x0 && cur_s[k].x1 == open_s[k].x1 && (open_s[k].s == cur_s[k].s || eq(c, open_s[k].s, cur_s[k].s));
         if (same)
             continue;
         for (k = 0; k < nopen; k++)
@@ -491,7 +515,7 @@ static void groups(const Ctx *c, eq_fn eq, group_fn fn)
         box[3] = (float)gs[i].y1;
         nrects = 0;
         for (j = i; j < ngs; j++) {
-            if (gs[j].done || !eq(c, gs[i].s, gs[j].s))
+            if (gs[j].done || (gs[i].s != gs[j].s && !eq(c, gs[i].s, gs[j].s)))
                 continue;
             gs[j].done = 1;
             rect_add((float)gs[j].x0, (float)gs[j].y0, (float)gs[j].x1, (float)gs[j].y1);
@@ -567,6 +591,8 @@ static void window_rects(int L)
     int r;
     for (r = 0; r <= P->h; r++) {
         int same;
+        if (r < P->h && row_same[r])
+            continue;
         ncur = 0;
         if (r < P->h) {
             const eng_row *row = &P->rows[r];
@@ -719,20 +745,24 @@ static int eq_bg(const Ctx *c, const eng_state *a, const eng_state *b)
         return 0;
     if (!on)
         return 1;
+    /* the plain fields first, the derived ones after: a pure test either way */
+    if (a->m != b->m || a->b3 != b->b3)
+        return 0;
     k = kind_of(a, n);
-    if (k != kind_of(b, n) || a->m != b->m || a->b3 != b->b3 || hires_of(a) != hires_of(b) || flag_of(v, a, n) != flag_of(v, b, n) ||
-        masked(a, n, v) != masked(b, n, v) || !colour_same(v, a, b))
+    if ((k == K_LIST && p->draw_list.id != q->draw_list.id) || (k == K_IMAGE && p->image.id != q->image.id))
+        return 0;
+    if (k == K_TILES &&
+        (p->tiles.id != q->tiles.id || p->map.id != q->map.id || (p->tile_size == 16) != (q->tile_size == 16) || p->scroll_x != q->scroll_x ||
+         p->scroll_y != q->scroll_y || p->scroll_x_sub != q->scroll_x_sub || p->scroll_y_sub != q->scroll_y_sub || p->wrap != q->wrap ||
+         p->direct_colour != q->direct_colour ||
+         (p->mosaic > 1 ? p->mosaic : 1) != (q->mosaic > 1 ? q->mosaic : 1) || (p->mosaic > 1 && a->anchor[n] != b->anchor[n])))
+        return 0;
+    if (k != kind_of(b, n) || hires_of(a) != hires_of(b) || flag_of(v, a, n) != flag_of(v, b, n) || masked(a, n, v) != masked(b, n, v) ||
+        !colour_same(v, a, b))
         return 0;
     /* the palette's version splits nothing: it is read by row (row_palette) where a draw has more than one */
-    if (k == K_LIST)
-        return p->draw_list.id == q->draw_list.id;
-    if (k == K_IMAGE)
-        return p->image.id == q->image.id;
-    if (p->tiles.id != q->tiles.id || p->map.id != q->map.id || (p->tile_size == 16) != (q->tile_size == 16) || p->scroll_x != q->scroll_x ||
-        p->scroll_y != q->scroll_y || p->scroll_x_sub != q->scroll_x_sub || p->scroll_y_sub != q->scroll_y_sub || p->wrap != q->wrap ||
-        p->direct_colour != q->direct_colour ||
-        (p->mosaic > 1 ? p->mosaic : 1) != (q->mosaic > 1 ? q->mosaic : 1) || (p->mosaic > 1 && a->anchor[n] != b->anchor[n]))
-        return 0;
+    if (k != K_TILES)
+        return 1;
     if (opt_on(a, n) != opt_on(b, n))
         return 0;
     if (opt_on(a, n)) {
@@ -1802,17 +1832,33 @@ static void screen_draws(int v)
     strips(&c, eq_backdrop, emit_backdrop);
 }
 
-/* whether any row needs a test of `pred` */
+/* whether any row needs a test of `pred`: found once a picture (its states do not change while it is composed) */
+static struct { int (*pred)(const eng_state *); int any; } any_seen[16];
+static int nany_seen;
 static int any_state(int (*pred)(const eng_state *))
 {
-    int r;
-    for (r = 0; r < P->h; r++) {
+    int r, k, any = 0;
+    for (k = 0; k < nany_seen; k++)
+        if (any_seen[k].pred == pred)
+            return any_seen[k].any;
+    for (r = 0; r < P->h && !any; r++) {
         uint32_t i;
-        for (i = 0; i < P->rows[r].count; i++)
-            if (pred(&P->states[P->parts[P->rows[r].first + i].state]))
-                return 1;
+        const eng_state *last = NULL;
+        for (i = 0; i < P->rows[r].count; i++) {
+            const eng_state *s = &P->states[P->parts[P->rows[r].first + i].state];
+            if (s != last && pred(s)) {
+                any = 1;
+                break;
+            }
+            last = s;
+        }
     }
-    return 0;
+    if (nany_seen < 16) {
+        any_seen[nany_seen].pred = pred;
+        any_seen[nany_seen].any = any;
+        nany_seen++;
+    }
+    return any;
 }
 
 static int masks_layer(const eng_state *s, int L)
@@ -2743,6 +2789,8 @@ void eng_compose(rr_frame *f, const eng_picture *p)
     rr_cmd *d;
     F = f;
     P = p;
+    nany_seen = 0;
+    rows_mark();
     field = field == 1 ? 2 : 1;
     rows_at = 0;
     {
