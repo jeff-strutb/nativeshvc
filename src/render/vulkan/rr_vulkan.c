@@ -1295,7 +1295,7 @@ int rr_open(void)
     vkGetDeviceQueue(dev, family, 0, &queue);
 
     {
-        /* the samples the screens have: the counts the device fills for the colour and depth-stencil formats, 8 if it has them, else 4 */
+        /* the samples the screens have: the counts the device fills for the colour and depth-stencil formats, 4 if it has them (8 doubles the bandwidth of every window-sized target on a GPU that keeps its samples in memory), else fewer */
         VkPhysicalDeviceProperties pp;
         VkImageFormatProperties fp;
         VkSampleCountFlags have;
@@ -1308,7 +1308,7 @@ int rr_open(void)
                                                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &fp) == VK_SUCCESS)
             have &= fp.sampleCounts;
         samples_have = (int)have | 1;
-        pass_samples = samples_have & 8 ? 8 : samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
+        pass_samples = samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
     }
     rp_screen = render_pass(COLOUR, pass_samples, 1, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     for (k = 0; k < 2; k++) {

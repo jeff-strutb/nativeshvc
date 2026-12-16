@@ -207,7 +207,23 @@ static float depth_of(int z) { return (float)(16 - z) / 16.0f; }
 
 static int hires_of(const eng_state *s) { return s->hires || s->m == 5 || s->m == 6; }
 static int maths_of(const eng_state *s) { return (s->b.layers & 63) != 0; }
-static int need_sub(const eng_state *s) { return !s->blank && maths_of(s) && !s->b.use_fixed; }
+/* a sub screen that shows only its backdrop, which is the fixed colour: every pixel of it reads as transparent, so the
+   maths take the fixed colour there and do not halve (maths.glsl), which is the fixed colour's own maths with no halving.
+   Its draws are then made so, and it is not drawn: a window-sized multisampled target, its clear and resolve, saved
+   each picture. Not on a hires row, whose even half-columns read the aux target and the sub screen one dot back */
+static int sub_bare(const eng_state *s)
+{
+    int n;
+    if (hires_of(s) || s->sprites_sub)
+        return 0;
+    for (n = 0; n < 4; n++)
+        if (s->l[n].enabled_sub)
+            return 0;
+    return 1;
+}
+/* the fixed colour in place of the sub screen: as asked, or for a bare sub screen */
+static int fixed_of(const eng_state *s) { return s->b.use_fixed || sub_bare(s); }
+static int need_sub(const eng_state *s) { return !s->blank && maths_of(s) && !fixed_of(s); }
 /* the main screen alone is read on a hires row for the even half-columns' partners and flags, so also with the fixed colour */
 static int need_aux(const eng_state *s) { return !s->blank && maths_of(s) && hires_of(s); }
 
@@ -277,7 +293,9 @@ static int32_t colour_word(int v, const eng_state *s)
     int maths = maths_of(s);
     if (!in_frame(v) || s->blank)
         return 0;
-    return 1 | (maths && b->subtract) << 1 | (maths && b->half) << 2 | (maths && b->use_fixed) << 3 | maths << 4 | (b->clip & 3) << 5 |
+    /* a bare sub screen's maths: the fixed colour, not halved (sub_bare) */
+    int bare = !b->use_fixed && sub_bare(s);
+    return 1 | (maths && b->subtract) << 1 | (maths && b->half && !bare) << 2 | (maths && fixed_of(s)) << 3 | maths << 4 | (b->clip & 3) << 5 |
            (maths ? (b->prevent & 3) : 0) << 7 | (15 - (s->bright & 15)) << 9 | (v == V_SUBM) << 13 | uses_cwin(s) << 14 | (hires_of(s) != 0) << 15 |
            ((s->bright & 15) < 15 ? s->bright_sub & 255 : 0) << 16;
 }
@@ -303,7 +321,7 @@ static void colour_set(rr_uniform *u, rr_cmd *d, int v, const eng_state *s)
     if (in_frame(v) && !s->blank && maths_of(s)) {
         if (v == V_SUBM)
             d->tex[10] = RR_TEX_EXTRA1;     /* the previous dot's main pixel and flag */
-        if (!s->b.use_fixed)
+        if (!fixed_of(s))
             d->tex[9] = RR_TEX_EXTRA0;      /* the sub screen: the partner, or the previous dot's transparency */
     }
 }
