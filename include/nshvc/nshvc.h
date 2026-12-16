@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 19
+#define NSHVC_VERSION_MINOR 20
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -375,8 +375,9 @@ void nshvc_draw_rule(nshvc_draw_list d, nshvc_fill_rule r);
 /* how many samples a pixel of the list has: 1, 2, 4, 8 (the default) or 16.
    Each is composed as a pixel is and the colours averaged, so edges are
    smooth; 1 gives hard edges. A GPU that can't fill so many uses the most it
-   can; a list with fewer than the picture's own (8 where the GPU has them,
-   else 4) is drawn into a target of its own, a window-sized pass for it.
+   can, and no more than the picture's own (4 where the GPU has them, since
+   6.20; 8 before); a list with fewer is drawn into a target of its own, a
+   window-sized pass for it.
    Kept until changed (6.0) */
 void nshvc_draw_samples(nshvc_draw_list d, uint32_t samples);
 /* (6.16) this picture, the list is drawn into one of the game's full-colour images on the GPU, which it replaces, and

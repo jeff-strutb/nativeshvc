@@ -217,9 +217,11 @@ typedef struct rr_frame {
     float between;
 } rr_frame;
 
-/* the samples a pixel of the window, frame and extra targets have: 8 where the
-   device has them for the formats the screens use, else 4; fixed when the
-   renderer opens (after it, any thread) */
+/* the samples a pixel of the window, frame and extra targets have: 4 where the
+   device has them for the formats the screens use, else fewer (8 doubled the
+   bandwidth of every window-sized target on a GPU that keeps its samples in
+   memory, an integrated one most of all, for edges no smoother to see at the
+   window's resolution); fixed when the renderer opens (after it, any thread) */
 int  rr_samples(void);
 /* the largest count of samples a pixel the device supports (for those formats)
    that is not above n; 1 always is */

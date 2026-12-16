@@ -452,7 +452,7 @@ int rr_open(void)
         return open_failed();
 
     {
-        /* the samples the screens have: the counts the device fills for the colour and depth-stencil formats, 8 if it has them, else 4 */
+        /* the samples the screens have: the counts the device fills for the colour and depth-stencil formats, 4 if it has them (8 doubles the bandwidth of every window-sized target on a GPU that keeps its samples in memory), else fewer */
         int c;
         samples_have = 1;
         for (c = 2; c <= 16; c *= 2) {
@@ -469,7 +469,7 @@ int rr_open(void)
             if (ok)
                 samples_have |= c;
         }
-        pass_samples = samples_have & 8 ? 8 : samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
+        pass_samples = samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
     }
     memset(&hd, 0, sizeof hd);
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;

@@ -11,8 +11,9 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.19: 6.19 added a Direct3D 11 renderer on Windows, which the same program opens where Direct3D 12
-cannot (`docs/api.md` says what each version added). `docs/native-engine-plan.md` opens with what has and has not been run
+The engine is at API 6.20: 6.20 gave the screens 4 samples a pixel, not 8, and leaves out a sub screen that shows only
+the fixed colour, for GPUs that keep their samples in memory; 6.19 added a Direct3D 11 renderer on Windows, which the
+same program opens where Direct3D 12 cannot (`docs/api.md` says what each version added). `docs/native-engine-plan.md` opens with what has and has not been run
 on each platform.
 
 ![How a game and nativeshvc fit together: the game calls the API and the engine calls the game; the engine's parts; the picture's layers and how each picture reaches the window through the renderer and the host](docs/architecture.svg)
@@ -29,7 +30,7 @@ on each platform.
   instanced quads, Mode 7 a textured plane (read through its smaller levels, by arithmetic, where it shrinks), priorities depth,
   windows stencil, per-line changes strips of rows; the colour maths are done where each layer's colour is written,
   exactly as the SNES defines them, so a picture is one pass into the window. Texels stay sharp, with only the pixel an
-  edge falls in mixed, and edges are smoothed by 8 samples a pixel where the GPU has them, else 4 (`nshvc_draw_samples`
+  edge falls in mixed, and edges are smoothed by 4 samples a pixel where the GPU has them, else fewer (6.20; 8 before; `nshvc_draw_samples`
   sets a draw list's own). Nothing renders a console-sized picture. Backends: Vulkan, Metal, Direct3D 12 and Direct3D 11
   (6.19: in the same Windows program as Direct3D 12, which it stands in for where 12 cannot open).
 - **The picture's shape in the window.** 4:3 by default, centred with black margins. A game can name another shape, such as

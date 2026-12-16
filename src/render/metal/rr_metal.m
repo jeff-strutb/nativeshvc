@@ -106,12 +106,12 @@ int rr_open(void)
             const char *e = getenv("RR_DRAW");
             draw_all = e && *e && strcmp(e, "0");
         }
-        /* the samples the screens have: 8 where the device has them, else 4 */
+        /* the samples the screens have: 4 where the device has them (8 doubles the bandwidth of every window-sized target on a GPU that keeps its samples in memory), else fewer */
         samples_have = 1;
         for (k = 2; k <= 16; k *= 2)
             if ([dev supportsTextureSampleCount:(NSUInteger)k])
                 samples_have |= k;
-        pass_samples = samples_have & 8 ? 8 : samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
+        pass_samples = samples_have & 4 ? 4 : samples_have & 2 ? 2 : 1;
         for (k = 0; k < RR_PROGRAMS; k++) {
             vfn[k] = function_of((const char *)programs[k].vs, "a program's vertex stage");
             ffn[k] = function_of((const char *)programs[k].fs, "a program's fragment stage");
