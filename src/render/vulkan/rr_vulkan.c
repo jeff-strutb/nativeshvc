@@ -7,8 +7,11 @@
  * are made when first needed and kept, found by hashing. The programs are
  * SPIR-V (rr_spv.h). The window pass resolves its multisampled colour straight
  * into the swapchain's image (the multisampled colour, depth and stencil are
- * transient). One frame is in flight at a time, so writing a buffer never
- * races the GPU. A frame read back (rr_read) is run again: the backend keeps
+ * transient). Two frames are in flight (6.23): each has its own command
+ * buffer, fence, semaphore, buffers and descriptor sets (Frame), so writing
+ * one never races the GPU, and what a frame lets go of (an image, its views,
+ * a framebuffer) is destroyed once the GPU is past every frame that could use
+ * it. A frame read back (rr_read) is run again: the backend keeps
  * a reference to the last frame it ran, and its passes but the textures' are
  * recorded again, the window's into an image. Vulkan's loader is found at run
  * time.
@@ -76,6 +79,28 @@ typedef struct {
     int w, h, format, levels, layers, array, target, made, unready;
 } Image;
 
+/* frames in flight (6.23): each with its own commands, fence, acquire semaphore, buffers and descriptor sets, and a list
+   of what was let go while it was recorded, destroyed when its fence has been waited for again (the frame after it
+   having finished before that, waited for at its own start) */
+#define FRAMES 2
+typedef struct { VkImageView v[RR_TEX_SLOTS]; VkDescriptorSet s; int used; } SetSlot;
+typedef struct {
+    VkCommandBuffer cmd;
+    VkFence fence;
+    VkSemaphore acquire;
+    Buf ubuf, dbuf, staging;
+    /* descriptor sets: one for each set of views, kept across this slot's frames until a view or buffer is made again */
+    SetSlot *sets;
+    size_t nsets, cap_sets;
+    VkDescriptorPool *pools;
+    size_t npools, cap_pools, pool_at;
+    uint64_t sets_gen;
+    Image *gone;                        /* let go, to be destroyed */
+    size_t ngone, cap_gone;
+    VkFramebuffer *gone_fb;
+    size_t ngone_fb, cap_gone_fb;
+} Frame;
+
 /* what a pass draws into: the multisampled screens with depth and stencil, an
    8-bit or 32-bit integer texture, a colour texture or the picture, or the
    window (a screen in the swapchain's format) */
@@ -116,9 +141,9 @@ static VkDescriptorSetLayout set_layout;
 static VkPipelineLayout layout;
 static VkSampler sampler, filtered, bordered;   /* at texels; filtered repeating; filtered, transparent outside */
 static VkCommandPool cmd_pool;
-static VkCommandBuffer cmd;
-static VkFence fence;
-static VkSemaphore sem_acquire;
+static Frame frames[FRAMES];
+static Frame *F = &frames[0];           /* the frame being recorded, or read: the last one run */
+static VkCommandBuffer cmd;             /* its commands */
 static VkShaderModule vert_mod[RR_PROGRAMS], frag_mod[RR_PROGRAMS], game_mods[MAX_SHADERS];
 static Image tex[MAX_TEXTURES];
 static Image none_colour, none_index, none_array;
@@ -136,7 +161,7 @@ static VkFramebuffer screen_fb[SCREENS];
 static int screen_w[SCREENS], screen_h[SCREENS], screen_samp[SCREENS], screen_own[SCREENS];
 static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
 static uint64_t screen_used[SCREENS], picture_used, frame_no;
-static Buf ubuf, dbuf, staging, readback;
+static Buf readback;
 static int last_w, last_h, ever;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
 static float last_aspect;
@@ -226,11 +251,10 @@ static VkShaderModule shader(const void *code, size_t bytes)
     return vkCreateShaderModule(dev, &ci, NULL, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
 }
 
-static void image_free(Image *t)
+/* an image destroyed now, with its views and framebuffers */
+static void image_destroy(Image *t)
 {
     int k;
-    if (t->made)
-        views_gen++;
     for (k = 0; t->lv && k < t->layers; k++) {
         if (t->lf && t->lf[k])
             vkDestroyFramebuffer(dev, t->lf[k], NULL);
@@ -259,6 +283,48 @@ static void image_free(Image *t)
         vkFreeMemory(dev, t->m, NULL);
     }
     memset(t, 0, sizeof *t);
+}
+
+static void *grow_to(void *p, size_t *cap, size_t want, size_t size)
+{
+    if (want <= *cap)
+        return p;
+    *cap = *cap ? *cap * 2 : 16;
+    if (*cap < want)
+        *cap = want;
+    if (!(p = realloc(p, *cap * size)))
+        exit(70);
+    return p;
+}
+
+/* an image let go: destroyed once no frame in flight can use it (the frame being recorded's list) */
+static void image_free(Image *t)
+{
+    if (t->made) {
+        views_gen++;
+        F->gone = (Image *)grow_to(F->gone, &F->cap_gone, F->ngone + 1, sizeof *F->gone);
+        F->gone[F->ngone++] = *t;
+    }
+    memset(t, 0, sizeof *t);
+}
+
+static void framebuffer_free(VkFramebuffer fb)
+{
+    if (!fb)
+        return;
+    F->gone_fb = (VkFramebuffer *)grow_to(F->gone_fb, &F->cap_gone_fb, F->ngone_fb + 1, sizeof *F->gone_fb);
+    F->gone_fb[F->ngone_fb++] = fb;
+}
+
+/* what a frame's slot let go, destroyed: its fence (and so every frame before it) has been waited for */
+static void frame_gone(Frame *fr)
+{
+    size_t i;
+    for (i = 0; i < fr->ngone_fb; i++)
+        vkDestroyFramebuffer(dev, fr->gone_fb[i], NULL);
+    for (i = 0; i < fr->ngone; i++)
+        image_destroy(&fr->gone[i]);
+    fr->ngone = fr->ngone_fb = 0;
 }
 
 static int levels_of(int w, int h)
@@ -725,13 +791,7 @@ static void pipes_drop_window(void)
     }
 }
 
-/* ---- descriptor sets: one for each set of views, kept across frames until a view or buffer is made again ---- */
-typedef struct { VkImageView v[RR_TEX_SLOTS]; VkDescriptorSet s; int used; } SetSlot;
-static SetSlot *sets;
-static size_t nsets, cap_sets;
-static VkDescriptorPool *pools;
-static size_t npools, cap_pools, pool_at;
-static uint64_t sets_gen;
+/* ---- descriptor sets: one for each set of views, kept across a slot's frames until a view or buffer is made again (Frame) ---- */
 
 static uint64_t views_hash(const VkImageView *v)
 {
@@ -742,17 +802,17 @@ static uint64_t views_hash(const VkImageView *v)
     return h;
 }
 
-/* every set let go (at a frame's start, the frame before finished) */
+/* every set of this slot let go (at its frame's start, the frame that had it before finished) */
 static void sets_reset(void)
 {
     size_t k;
-    for (k = 0; k < npools; k++)
-        vkResetDescriptorPool(dev, pools[k], 0);
-    pool_at = 0;
-    if (sets)
-        memset(sets, 0, cap_sets * sizeof *sets);
-    nsets = 0;
-    sets_gen = views_gen;
+    for (k = 0; k < F->npools; k++)
+        vkResetDescriptorPool(dev, F->pools[k], 0);
+    F->pool_at = 0;
+    if (F->sets)
+        memset(F->sets, 0, F->cap_sets * sizeof *F->sets);
+    F->nsets = 0;
+    F->sets_gen = views_gen;
 }
 
 static VkDescriptorSet set_alloc(void)
@@ -760,31 +820,31 @@ static VkDescriptorSet set_alloc(void)
     VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
     VkDescriptorSet s;
     for (;;) {
-        if (pool_at == npools) {
+        if (F->pool_at == F->npools) {
             VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 256 }, { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256 },
                                            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256 * RR_TEX_SLOTS } };
             VkDescriptorPoolCreateInfo dp = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
             VkResult e;
-            if (npools == cap_pools) {
-                VkDescriptorPool *n = (VkDescriptorPool *)realloc(pools, (cap_pools ? cap_pools * 2 : 8) * sizeof *n);
+            if (F->npools == F->cap_pools) {
+                VkDescriptorPool *n = (VkDescriptorPool *)realloc(F->pools, (F->cap_pools ? F->cap_pools * 2 : 8) * sizeof *n);
                 if (!n)
                     exit(70);
-                pools = n;
-                cap_pools = cap_pools ? cap_pools * 2 : 8;
+                F->pools = n;
+                F->cap_pools = F->cap_pools ? F->cap_pools * 2 : 8;
             }
             dp.maxSets = 256;
             dp.poolSizeCount = 3;
             dp.pPoolSizes = ps;
-            if ((e = vkCreateDescriptorPool(dev, &dp, NULL, &pools[npools])) != VK_SUCCESS)
+            if ((e = vkCreateDescriptorPool(dev, &dp, NULL, &F->pools[F->npools])) != VK_SUCCESS)
                 fail("vkCreateDescriptorPool", e);
-            npools++;
+            F->npools++;
         }
-        ai.descriptorPool = pools[pool_at];
+        ai.descriptorPool = F->pools[F->pool_at];
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &set_layout;
         if (vkAllocateDescriptorSets(dev, &ai, &s) == VK_SUCCESS)
             return s;
-        pool_at++;
+        F->pool_at++;
     }
 }
 
@@ -819,35 +879,35 @@ static VkImageView slot_view(int32_t t, int slot)
 /* the set holding these views (and the frame's buffers) */
 static VkDescriptorSet set_of_views(const VkImageView *v)
 {
-    VkDescriptorBufferInfo ub = { ubuf.b, 0, 256 }, db = { dbuf.b, 0, VK_WHOLE_SIZE };
+    VkDescriptorBufferInfo ub = { F->ubuf.b, 0, 256 }, db = { F->dbuf.b, 0, VK_WHOLE_SIZE };
     VkDescriptorImageInfo ii[RR_TEX_SLOTS];
     VkWriteDescriptorSet w[2 + RR_TEX_SLOTS];
     SetSlot *e;
     size_t i;
     int k;
-    if ((nsets + 1) * 2 > cap_sets) {
-        size_t c = cap_sets ? cap_sets * 2 : 256, j;
+    if ((F->nsets + 1) * 2 > F->cap_sets) {
+        size_t c = F->cap_sets ? F->cap_sets * 2 : 256, j;
         SetSlot *n = (SetSlot *)calloc(c, sizeof *n);
         if (!n)
             exit(70);
-        for (j = 0; j < cap_sets; j++)
-            if (sets[j].used) {
-                for (i = views_hash(sets[j].v) & (c - 1); n[i].used; i = (i + 1) & (c - 1))
+        for (j = 0; j < F->cap_sets; j++)
+            if (F->sets[j].used) {
+                for (i = views_hash(F->sets[j].v) & (c - 1); n[i].used; i = (i + 1) & (c - 1))
                     ;
-                n[i] = sets[j];
+                n[i] = F->sets[j];
             }
-        free(sets);
-        sets = n;
-        cap_sets = c;
+        free(F->sets);
+        F->sets = n;
+        F->cap_sets = c;
     }
-    for (i = views_hash(v) & (cap_sets - 1); sets[i].used; i = (i + 1) & (cap_sets - 1))
-        if (!memcmp(sets[i].v, v, sizeof sets[i].v))
-            return sets[i].s;
-    e = &sets[i];
+    for (i = views_hash(v) & (F->cap_sets - 1); F->sets[i].used; i = (i + 1) & (F->cap_sets - 1))
+        if (!memcmp(F->sets[i].v, v, sizeof F->sets[i].v))
+            return F->sets[i].s;
+    e = &F->sets[i];
     e->used = 1;
     memcpy(e->v, v, sizeof e->v);
     e->s = set_alloc();
-    nsets++;
+    F->nsets++;
     memset(w, 0, sizeof w);
     for (k = 0; k < 2 + RR_TEX_SLOTS; k++) {
         w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1387,11 +1447,14 @@ int rr_open(void)
         ai.commandPool = cmd_pool;
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ai.commandBufferCount = 1;
-        if (vkAllocateCommandBuffers(dev, &ai, &cmd) != VK_SUCCESS)
-            return open_failed();
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        vkCreateFence(dev, &fi, NULL, &fence);
-        vkCreateSemaphore(dev, &se, NULL, &sem_acquire);
+        for (k = 0; k < FRAMES; k++) {
+            if (vkAllocateCommandBuffers(dev, &ai, &frames[k].cmd) != VK_SUCCESS || vkCreateFence(dev, &fi, NULL, &frames[k].fence) != VK_SUCCESS ||
+                vkCreateSemaphore(dev, &se, NULL, &frames[k].acquire) != VK_SUCCESS)
+                return open_failed();
+        }
+        F = &frames[0];
+        cmd = F->cmd;
     }
     image_make(&none_colour, COLOUR, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     image_make(&none_index, VK_FORMAT_R8_UINT, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1401,8 +1464,7 @@ int rr_open(void)
 
 static void screen_free(int k)
 {
-    if (screen_fb[k])
-        vkDestroyFramebuffer(dev, screen_fb[k], NULL);
+    framebuffer_free(screen_fb[k]);
     screen_fb[k] = VK_NULL_HANDLE;
     image_free(&screen_ms[k]);
     image_free(&screen_ds[k]);
@@ -1424,13 +1486,6 @@ void rr_close(void)
     free(pipes);
     pipes = NULL;
     cap_pipes = npipes = 0;
-    for (i = 0; i < npools; i++)
-        vkDestroyDescriptorPool(dev, pools[i], NULL);
-    free(pools);
-    free(sets);
-    pools = NULL;
-    sets = NULL;
-    npools = cap_pools = cap_sets = nsets = 0;
     for (k = 0; k < MAX_TEXTURES; k++)
         if (tex[k].made)
             image_free(&tex[k]);
@@ -1441,9 +1496,23 @@ void rr_close(void)
     image_free(&none_colour);
     image_free(&none_index);
     image_free(&none_array);
-    buf_free(&ubuf);
-    buf_free(&dbuf);
-    buf_free(&staging);
+    for (k = 0; k < FRAMES; k++) {
+        Frame *fr = &frames[k];
+        frame_gone(fr);
+        free(fr->gone);
+        free(fr->gone_fb);
+        for (i = 0; i < fr->npools; i++)
+            vkDestroyDescriptorPool(dev, fr->pools[i], NULL);
+        free(fr->pools);
+        free(fr->sets);
+        buf_free(&fr->ubuf);
+        buf_free(&fr->dbuf);
+        buf_free(&fr->staging);
+        if (fr->acquire)
+            vkDestroySemaphore(dev, fr->acquire, NULL);
+        if (fr->fence)
+            vkDestroyFence(dev, fr->fence, NULL);
+    }
     buf_free(&readback);
     for (k = 0; k < RR_PROGRAMS; k++) {
         if (vert_mod[k])
@@ -1466,10 +1535,6 @@ void rr_close(void)
     sc_fb = NULL;
     sc_n = sc_cap = 0;
     swapchain = VK_NULL_HANDLE;
-    if (sem_acquire)
-        vkDestroySemaphore(dev, sem_acquire, NULL);
-    if (fence)
-        vkDestroyFence(dev, fence, NULL);
     if (cmd_pool)
         vkDestroyCommandPool(dev, cmd_pool, NULL);
     vkDestroyRenderPass(dev, rp_screen, NULL);
@@ -1524,17 +1589,15 @@ instance:
     layout = VK_NULL_HANDLE;
     sampler = filtered = bordered = VK_NULL_HANDLE;
     cmd_pool = VK_NULL_HANDLE;
+    memset(frames, 0, sizeof frames);
+    F = &frames[0];
     cmd = VK_NULL_HANDLE;
-    fence = VK_NULL_HANDLE;
-    sem_acquire = VK_NULL_HANDLE;
     memset(vert_mod, 0, sizeof vert_mod);
     memset(frag_mod, 0, sizeof frag_mod);
     memset(game_mods, 0, sizeof game_mods);
     memset(screen_fb, 0, sizeof screen_fb);
     memset(screen_used, 0, sizeof screen_used);
     memset(screen_samp, 0, sizeof screen_samp);
-    pool_at = 0;
-    sets_gen = 0;
     views_gen = 1;
     last_w = last_h = 0;
     picture_used = 0;
@@ -1768,7 +1831,7 @@ static void record_texops(const rr_frame *f)
             c.imageExtent.width = o->w;
             c.imageExtent.height = o->h;
             c.imageExtent.depth = 1;
-            vkCmdCopyBufferToImage(cmd, staging.b, t->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            vkCmdCopyBufferToImage(cmd, F->staging.b, t->i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
             t->fresh[0] = 0;            /* written: a pass that keeps what it held keeps this */
         }
         if (writes)
@@ -1780,18 +1843,18 @@ static void record_texops(const rr_frame *f)
 /* the work sent: a GPU that has been lost is said so, and the end */
 static void submit(const VkSubmitInfo *si)
 {
-    VkResult r = vkQueueSubmit(queue, 1, si, fence);
+    VkResult r = vkQueueSubmit(queue, 1, si, F->fence);
     if (r != VK_SUCCESS)
         fail(r == VK_ERROR_DEVICE_LOST ? "vkQueueSubmit (the GPU was lost)" : "vkQueueSubmit", r);
 }
 
-/* the frame before finished: waited for a second at a time, the GPU found lost
+/* a frame's work finished: waited for a second at a time, the GPU found lost
    (or still not done after 10 seconds) said so, and the end, never a hang */
-static void wait_frame(void)
+static void wait_frame(Frame *fr)
 {
     int k;
     for (k = 0; k < 10; k++) {
-        VkResult r = vkWaitForFences(dev, 1, &fence, VK_TRUE, 1000000000ull);
+        VkResult r = vkWaitForFences(dev, 1, &fr->fence, VK_TRUE, 1000000000ull);
         if (r == VK_SUCCESS)
             return;
         if (r != VK_TIMEOUT)
@@ -1889,7 +1952,7 @@ static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mir
                 u.i[0][0] = was_mirror ? was_turns : (4 - was_turns) & 3;
                 u.i[0][1] = was_mirror;
             }
-            memcpy((char *)ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
+            memcpy((char *)F->ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
         }
     }
 }
@@ -2073,8 +2136,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
 /* the image RR_DRAW's window pass resolves into, w x h, and what it is drawn with */
 static void sink_free(void)
 {
-    if (draw_fb)
-        vkDestroyFramebuffer(dev, draw_fb, NULL);
+    framebuffer_free(draw_fb);
     draw_fb = VK_NULL_HANDLE;
     image_free(&draw_ms);
     image_free(&draw_ds);
@@ -2108,7 +2170,11 @@ int rr_draw(rr_frame *f)
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     VkPipelineStageFlags wait = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 
-    wait_frame();
+    /* the next slot, free once the frame that had it (two before) has finished: what it let go destroyed then */
+    F = &frames[(F - frames + 1) % FRAMES];
+    cmd = F->cmd;
+    wait_frame(F);
+    frame_gone(F);
     frame_no++;
     for (i = 0; i < f->nshaders; i++) {
         /* kept: its pipelines are made as they are needed; its code is ours to let go */
@@ -2199,12 +2265,12 @@ int rr_draw(rr_frame *f)
     else if (draw_img.i)
         sink_free();
     make_textures(f);
-    buf_fit(&staging, f->upload_bytes + 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    memcpy(staging.at, f->upload, f->upload_bytes);
-    buf_fit(&dbuf, (f->data_words + 1) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    memcpy(dbuf.at, f->data, f->data_words * 4);
-    buf_fit(&ubuf, (f->nuniforms + 1) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);   /* past the frame's: the levels' */
-    if (sets_gen != views_gen)
+    buf_fit(&F->staging, f->upload_bytes + 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    memcpy(F->staging.at, f->upload, f->upload_bytes);
+    buf_fit(&F->dbuf, (f->data_words + 1) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    memcpy(F->dbuf.at, f->data, f->data_words * 4);
+    buf_fit(&F->ubuf, (f->nuniforms + 1) * 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);   /* past the frame's: the levels' */
+    if (F->sets_gen != views_gen)
         sets_reset();
 
     /* the uniforms, each block given its target's size, samples and orientation */
@@ -2215,11 +2281,11 @@ int rr_draw(rr_frame *f)
         memset(&u, 0, sizeof u);
         u.f[0][2] = 1.0f;
         u.f[0][3] = 1.0f;
-        memcpy((char *)ubuf.at + f->nuniforms * 256, &u, sizeof u);
+        memcpy((char *)F->ubuf.at + f->nuniforms * 256, &u, sizeof u);
     }
 
     if (show) {
-        VkResult r = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, sem_acquire, VK_NULL_HANDLE, &image);
+        VkResult r = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, F->acquire, VK_NULL_HANDLE, &image);
         /* an index is always one of the images made (as many as there are) */
         if (r == VK_ERROR_DEVICE_LOST)
             fail("vkAcquireNextImageKHR (the GPU was lost)", r);
@@ -2234,7 +2300,7 @@ int rr_draw(rr_frame *f)
         }
     }
 
-    vkResetFences(dev, 1, &fence);
+    vkResetFences(dev, 1, &F->fence);
     vkResetCommandBuffer(cmd, 0);
     vkBeginCommandBuffer(cmd, &begin);
     {
@@ -2262,7 +2328,7 @@ int rr_draw(rr_frame *f)
     si.pCommandBuffers = &cmd;
     if (show) {
         si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = &sem_acquire;
+        si.pWaitSemaphores = &F->acquire;
         si.pWaitDstStageMask = &wait;
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &sc_done[image];
@@ -2310,8 +2376,12 @@ int rr_read(uint32_t *argb, int *w, int *h)
         Image ms, ds, img;
         VkFramebuffer fb;
         VkImageView v[3];
-        int pic = has_picture(last_frame);
-        wait_frame();
+        int pic = has_picture(last_frame), k;
+        /* every frame in flight finished (and what they let go destroyed): the last frame's slot (F) is this read's */
+        for (k = 0; k < FRAMES; k++) {
+            wait_frame(&frames[k]);
+            frame_gone(&frames[k]);
+        }
         if (readback.size < bytes) {
             buf_free(&readback);
             buf_make(&readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
@@ -2336,7 +2406,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         v[1] = ds.v;
         v[2] = img.v;
         fb = framebuffer(rp_screen, v, 3, last_w, last_h);
-        if (sets_gen != views_gen)
+        if (F->sets_gen != views_gen)
             sets_reset();
         memset(&c, 0, sizeof c);
         c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -2344,13 +2414,12 @@ int rr_read(uint32_t *argb, int *w, int *h)
         c.imageExtent.width = (uint32_t)last_w;
         c.imageExtent.height = (uint32_t)last_h;
         c.imageExtent.depth = 1;
-        vkResetFences(dev, 1, &fence);
+        vkResetFences(dev, 1, &F->fence);
         vkResetCommandBuffer(cmd, 0);
         vkBeginCommandBuffer(cmd, &begin);
         {
             /* the targets made for this read: readable from the start, as in a frame */
             Image *own[1 + SCREENS] = { &picture };
-            int k;
             for (k = 0; k < SCREENS; k++)
                 own[1 + k] = &screen_res[k];
             for (k = 0; k < 1 + SCREENS; k++)
@@ -2378,13 +2447,13 @@ int rr_read(uint32_t *argb, int *w, int *h)
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
         submit(&si);
-        wait_frame();
+        wait_frame(F);
         /* BGRA bytes are 0xAARRGGBB words */
         memcpy(argb, readback.at, (size_t)bytes);
         vkDestroyFramebuffer(dev, fb, NULL);
-        image_free(&ms);
-        image_free(&ds);
-        image_free(&img);
+        image_destroy(&ms);             /* the GPU is idle: nothing to wait for */
+        image_destroy(&ds);
+        image_destroy(&img);
     }
     return 1;
 }

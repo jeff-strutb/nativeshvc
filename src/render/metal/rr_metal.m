@@ -7,10 +7,13 @@
  * (rr_msl.h), compiled at start-up; a game's shaders are MSL too, compiled
  * when loaded. The multisampled targets are never kept past their pass, so
  * they take no memory where the GPU can do without (memoryless). The window
- * pass resolves straight into the drawable. One frame is in flight. A frame
- * read back (rr_read) is run again: the backend keeps a reference to the last
- * frame it ran, and its passes but the textures' are encoded again, the
- * window's into a texture.
+ * pass resolves straight into the drawable. Two frames are in flight (6.23):
+ * each has its own buffers (FRAMES), and a texture write is a blit from the
+ * frame's own upload buffer, in order on the GPU, never a write from the CPU
+ * into a texture the frame before may still be reading. A frame read back
+ * (rr_read) is run again: the backend keeps a reference to the last frame it
+ * ran, and its passes but the textures' are encoded again, the window's into
+ * a texture.
  */
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
@@ -37,6 +40,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define MAX_SHADERS 256
 #define DEPTH_FORMAT MTLPixelFormatDepth32Float_Stencil8
 #define UNUSED_FRAMES 120               /* an extra target unused this many frames is let go */
+#define FRAMES 2                        /* frames in flight, each with its own buffers (6.23) */
 
 /* what a pass draws into: the multisampled screens (the window's too) with depth
    and stencil, an 8-bit or 32-bit integer texture, or a colour texture or the picture */
@@ -64,7 +68,8 @@ static int windowed;                    /* drawn for a window's layer, not headl
 static uint64_t screen_used[SCREENS], picture_used, frame_no;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
 static float last_aspect;
-static id<MTLBuffer> ubuf, dbuf, rbuf;
+static id<MTLBuffer> ubufs[FRAMES], dbufs[FRAMES], sbufs[FRAMES], rbuf;
+static id<MTLBuffer> ubuf, dbuf;        /* the last frame's: its uniforms and words, which a read of it uses too */
 static id<MTLSamplerState> sampler, filtered, bordered;   /* at texels; filtered repeating; filtered, transparent outside */
 static int last_w, last_h, ever;
 
@@ -89,7 +94,7 @@ int rr_open(void)
         CAMetalLayer *ml;
         int k;
         /* first, so that rr_close can let go of whatever is made if a later step fails */
-        inflight = dispatch_semaphore_create(1);
+        inflight = dispatch_semaphore_create(FRAMES);
         dev = MTLCreateSystemDefaultDevice();
         if (!dev) {
             rr_close();
@@ -163,7 +168,8 @@ void rr_close(void)
     int k;
     if (!inflight)
         return;
-    dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+    for (k = 0; k < FRAMES; k++)
+        dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
     for (k = 0; k < MAX_TEXTURES; k++) {
         tex[k] = nil;
         free(tex_fresh[k]);
@@ -178,6 +184,8 @@ void rr_close(void)
     picture = read_tex = draw_tex = nil;
     none_colour = none_index = none_array = nil;
     ubuf = dbuf = rbuf = nil;
+    for (k = 0; k < FRAMES; k++)
+        ubufs[k] = dbufs[k] = sbufs[k] = nil;
     pipes = dss = nil;
     sampler = filtered = bordered = nil;
     queue = nil;
@@ -194,7 +202,8 @@ void rr_close(void)
     last_aspect = 0;
     frame_no = 0;
     last_w = last_h = 0;
-    dispatch_semaphore_signal(inflight);
+    for (k = 0; k < FRAMES; k++)
+        dispatch_semaphore_signal(inflight);     /* as made: libdispatch lets none go below its first count */
     inflight = nil;
 }
 
@@ -241,9 +250,24 @@ static void zero_new(id<MTLTexture> t, int format)
         }
 }
 
-static void apply_texops(const rr_frame *f)
+static id<MTLBuffer> buffer_fit(id<MTLBuffer> b, size_t bytes);
+
+/* a write's rows in the upload buffer: at a place of 256 bytes, each row a whole number of words (Metal's least on macOS) */
+static size_t write_pitch(const rr_tex_op *o, int format) { return ((size_t)o->w * (size_t)bytes_of(format) + 3) / 4 * 4; }
+
+/* the frame's textures made (zeroed from here: a texture just made is no frame's yet) and written: each write copied into
+   this frame's upload buffer `*sb` and blitted from it in cb, before the passes, after what the frame before did with it */
+static void apply_texops(const rr_frame *f, id<MTLCommandBuffer> cb, id<MTLBuffer> __strong *sb)
 {
-    size_t i;
+    size_t i, need = 0, at = 0;
+    id<MTLBlitCommandEncoder> b = nil;
+    for (i = 0; i < f->ntexops; i++) {
+        const rr_tex_op *o = &f->texops[i];
+        if (o->op == RR_TEX_WRITE)
+            need += 256 + write_pitch(o, RR_R32U) * o->h;
+    }
+    if (need)
+        *sb = buffer_fit(*sb, need);
     for (i = 0; i < f->ntexops; i++) {
         const rr_tex_op *o = &f->texops[i];
         if (o->id >= MAX_TEXTURES) {
@@ -272,11 +296,24 @@ static void apply_texops(const rr_frame *f)
         } else if (tex[o->id] && ((uint64_t)o->x + o->w > tex[o->id].width || (uint64_t)o->y + o->h > tex[o->id].height || !o->w || !o->h)) {
             fprintf(stderr, "rr: metal: a write past texture %u's edge left out\n", o->id);
         } else if (tex[o->id]) {
+            size_t row = (size_t)o->w * (size_t)bytes_of(tex_format[o->id]), pitch = write_pitch(o, tex_format[o->id]);
+            uint32_t y;
             tex_fresh[o->id][0] = 0;    /* written: a pass that keeps what it held keeps this */
-            [tex[o->id] replaceRegion:MTLRegionMake2D(o->x, o->y, o->w, o->h) mipmapLevel:0 withBytes:f->upload + o->at
-                          bytesPerRow:(NSUInteger)o->w * (NSUInteger)bytes_of(tex_format[o->id])];
+            at = (at + 255) / 256 * 256;
+            if (pitch == row)
+                memcpy((char *)[*sb contents] + at, f->upload + o->at, row * o->h);
+            else
+                for (y = 0; y < o->h; y++)
+                    memcpy((char *)[*sb contents] + at + y * pitch, f->upload + o->at + y * row, row);
+            if (!b)
+                b = [cb blitCommandEncoder];
+            [b copyFromBuffer:*sb sourceOffset:at sourceBytesPerRow:pitch sourceBytesPerImage:pitch * o->h sourceSize:MTLSizeMake(o->w, o->h, 1)
+                    toTexture:tex[o->id] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(o->x, o->y, 0)];
+            at += pitch * o->h;
         }
     }
+    if (b)
+        [b endEncoding];
 }
 
 /* a target of w x h; one never kept past its pass takes no memory where the GPU allows */
@@ -787,10 +824,18 @@ int rr_draw(rr_frame *f)
         int ow = 0, oh = 0, show, window, others;
         float aspect = f->aspect;
         size_t i, p;
+        int slot;
+        /* this frame's buffers free: the frame that last had them (two before) finished */
         dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
         frame_no++;
+        slot = (int)(frame_no % FRAMES);
         read_tex = nil;                 /* made again if this frame is read */
-        apply_texops(f);
+        cb = [queue commandBuffer];
+        {
+            dispatch_semaphore_t s = inflight;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; dispatch_semaphore_signal(s); }];
+        }
+        apply_texops(f, cb, &sbufs[slot]);
         for (i = 0; i < f->nshaders; i++) {
             /* a game's fragment stage, with a program's vertex stage; its code is ours to let go */
             const rr_shader_load *s = &f->shaders[i];
@@ -856,8 +901,8 @@ int rr_draw(rr_frame *f)
         ever = 1;
 
         /* the uniforms, each block given its target's size and samples */
-        ubuf = buffer_fit(ubuf, (f->nuniforms + 1) * 256);
-        dbuf = buffer_fit(dbuf, (f->data_words + 1) * 4);
+        ubuf = ubufs[slot] = buffer_fit(ubufs[slot], (f->nuniforms + 1) * 256);
+        dbuf = dbufs[slot] = buffer_fit(dbufs[slot], (f->data_words + 1) * 4);
         memcpy([dbuf contents], f->data, f->data_words * 4);
         for (p = 0; p < f->npasses; p++) {
             const rr_pass *ps = &f->passes[p];
@@ -877,11 +922,6 @@ int rr_draw(rr_frame *f)
             }
         }
 
-        cb = [queue commandBuffer];
-        {
-            dispatch_semaphore_t s = inflight;
-            [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; dispatch_semaphore_signal(s); }];
-        }
         encode(cb, f, ow, oh, aspect, window, others, 0, show ? ml : nil, draw_tex, &dr);
         if (dr) {
             present_watch(dr, f);
@@ -914,7 +954,8 @@ int rr_read(uint32_t *argb, int *w, int *h)
             id<MTLBlitCommandEncoder> b;
             size_t bytes = (size_t)last_w * (size_t)last_h * 4;
             int pic;
-            dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+            /* no frame's buffers written: the last frame's are read as it left them, after it on the GPU; its own
+               command buffer waited for, and so everything before it */
             if (!rbuf || [rbuf length] < bytes)
                 rbuf = [dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
             /* the last frame's passes again (its buffers are as it left them), the window's into a texture of the window's size */
@@ -934,7 +975,6 @@ int rr_read(uint32_t *argb, int *w, int *h)
             /* BGRA bytes are 0xAARRGGBB words */
             memcpy(argb, [rbuf contents], bytes);
             read_tex = nil;
-            dispatch_semaphore_signal(inflight);
         }
     }
     return 1;

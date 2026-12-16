@@ -98,13 +98,38 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
   Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
   2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
+- **6.22's cheaper fragment stages, what has been run.** A game's shader (`tools/nshvc-shaders`) works out the pixel's
+  palette version once in `main`, where its image is indexed, not in each `nshvc_image` call: Stunt Race FX's ocean
+  reads its header texel by texel, about 20 calls a pixel, each with a copy of the row's lookup. `list_fs.glsl` does it
+  once a pixel, not once a texel, and `maths.glsl` takes a short path, the same values, where no hires row, no dimming and
+  no other screen's pixel is involved (a race picture's every 3D draw: the fixed colour, prevented inside the colour
+  window). Measured before the change, on an M4 Pro at 5120 x 2880 with other programs on the GPU (`RR_DRAW=1`, the
+  GPU's time a picture, noisy by about 0.3 ms): course 8, 3.4 ms a picture before, about 2.7 ms with the palette's
+  version worked out once; the colour maths is about 0.5 ms of what is left, which the short path was not seen to cut
+  on this GPU. Run after the change: one macOS build of Stunt Race FX against it (the engine and the game's shaders
+  compile). Not run, by the maintainer's order: the 121 scenes against 6.21, the courses' pictures, the GPU's time
+  after the change, the Windows cross-build, the Iris Xe.
+- **6.23's two pictures in flight, what has been run.** The game updates and draws picture N+1 while N is recorded and
+  on the GPU; Metal, Vulkan and Direct3D 12 keep two frames' buffers (Direct3D 12 its command allocators and
+  shader-visible heaps too, Vulkan its command buffers, fences, acquire semaphores and descriptor sets) and let go of a
+  target or texture only once the GPU is past every frame that could use it, Metal's texture writes are blits in the
+  frame's command buffer, and Direct3D 11 with no window waits for the frame two before. Headless on Metal and on Vulkan
+  through MoltenVK, against 6.21 built from the same tree: the 121 scenes (`scene_player`, as many pictures as each has
+  references) and Stunt Race FX courses 0 and 12, 500 pictures each at 960 x 540, identical, all 1146 pictures on each;
+  the two courses again on Metal, identical. Stunt Race FX in a window on an M4 Pro (`SRFX_PROFILE=1`, full screen at
+  5760 x 3240): 60 pictures a second before and after, the render thread's time a picture 14.8 ms before and 16.7 after
+  (it no longer waits for the game's 1.9 ms of draw and build); headless at 2560 x 1440 with `RR_DRAW=1`, about 600
+  pictures a second before and 750 after (1.67 ms to 1.32 ms a picture). The engine's tests (but `m7check.c`, as before)
+  and Stunt Race FX for Windows (Direct3D 12 and 11 in one program), and the engine for Windows on Vulkan, compile and
+  link with mingw. Not run: Windows, Direct3D 12 and 11 at all, Vulkan under the validation layers or on a GPU of its
+  own, and the GPU it is for (an i7-1280P's Iris Xe on battery).
 - **6.24's plain PCM (`nshvc_music.mix`), what has been run.** Stunt Race FX with its sound made by the game (its own
   voices in PCM, `src/audio/synth.c`) through `mix` alone, no voice call and no tick: headless on Metal, `--sound`
   captures of the attract demo (4,000 updates), a race and a Battle Trax race with the throttle held (3,600 and 2,400)
   and the title's menus (2,400), against the same game on 6.21's voices: the same sounds at the same times, the
   spectrum within 0.3 dB on average a 2 s window. Not run: a device's output (the same mixing, then the resampler that
   carries the voices), Windows, Linux, iOS and Android, and a game using voices and `mix` together. A game without
-  `mix` is untouched: the same game's earlier build (all voices) on 6.24, its attract capture byte for byte 6.21's.
+  `mix` is untouched: the same game's earlier build (all voices) on 6.24, its attract capture byte for byte 6.21's. Merged over 6.22 and 6.23, which do not touch the sound; the merge compiled, not run.
 - **6.21's own depth in the picture's pass, what has been run.** A reversed list with a depth of its own, at the picture's
   samples and on the main screen alone, is drawn first in the picture's pass, not in a window-sized target of its own:
   a one-player race picture of Stunt Race FX, its 3D such a list, goes from two 4x window-sized targets to one. Headless

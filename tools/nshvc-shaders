@@ -59,12 +59,15 @@ int nshvc_row_palette() {
             pal = int(nshvc_data.w[first + i * 2 + 1]);
     return pal;
 }
+/* (6.22) the pixel's palette version, worked out once in main where the image is indexed: nshvc_image is called many
+   times a pixel (a header of words read texel by texel), and each call had a copy of the row's lookup of its own */
+int nshvc_prow;
 vec4 nshvc_image(ivec2 p) {
     if (nshvc_u.i[0].w == 0) return nshvc_colour;
     p = clamp(p, ivec2(0), nshvc_u.i[0].yz - 1);
     if (nshvc_u.i[1].x != 0) {
         uint x = texelFetch(nshvc_index, p, 0).r;
-        return x != 0u ? vec4(texelFetch(nshvc_palette, ivec2(int(x), nshvc_row_palette()), 0).rgb, 1.0) : vec4(0.0);
+        return x != 0u ? vec4(texelFetch(nshvc_palette, ivec2(int(x), nshvc_prow), 0).rgb, 1.0) : vec4(0.0);
     }
     return texelFetch(nshvc_tex, p, 0);
 }
@@ -78,6 +81,7 @@ vec2 nshvc_pixel() { return nshvc_p / nshvc_u.f[6].xy; }
 POST = '''
 void main() {
     vec2 hh = nshvc_half(nshvc_p);     /* before anything discards */
+    nshvc_prow = nshvc_u.i[0].w != 0 && nshvc_u.i[1].x != 0 ? nshvc_row_palette() : 0;
     vec4 c = shade(nshvc_uv);
     int n = int(clamp(c.a, 0.0, 1.0) * nshvc_u.f[0].z + 0.5);
     if (n <= 0) discard;

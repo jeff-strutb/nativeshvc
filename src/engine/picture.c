@@ -29,8 +29,10 @@ uint32_t eng_ntiles = 1, eng_nmaps = 1, eng_nimages = 1, eng_nmeshes = 1;   /* 0
 eng_list eng_lists_of[ENG_LISTS];
 uint32_t eng_nlists = 1;
 
-/* two frames: one being filled, one the render thread may be running */
-static rr_frame frames[2];
+/* three frames (6.23): one being filled, one the render thread may be running, and the last it ran, which it keeps for a
+   read (rr.h) until it runs another */
+#define FRAMES 3
+static rr_frame frames[FRAMES];
 static int cur;
 static uint32_t ntextures = 1;
 
@@ -1367,8 +1369,8 @@ rr_frame *eng_picture_end(void)
     if ((f = eng_inspect_take()))
         inspect(f);
     build(done);
-    cur ^= 1;
-    /* the frame to fill next was drawn before the one just finished */
+    cur = (cur + 1) % FRAMES;
+    /* the frame to fill next was drawn two before the one just finished: the render thread has taken the one between */
     frames[cur].ntexops = 0;
     frames[cur].upload_bytes = 0;
     frames[cur].nshaders = 0;

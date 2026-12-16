@@ -5,7 +5,9 @@
  * its textures, the words its draws read, their uniforms, and passes of
  * draws. A backend runs the frame on the render thread, in order, and shows
  * it. Everything runs on the render thread but rr_open, which runs on the
- * system thread after the window opens.
+ * system thread after the window opens. Two frames may be on the GPU at once
+ * (6.23): a backend keeps two frames' worth of what it writes for one, and
+ * lets go of what a frame may still use only once the GPU is past it.
  *
  * Targets. The window target is the window itself: the window's size,
  * multisampled (rr_samples) with depth and stencil, cleared when its pass

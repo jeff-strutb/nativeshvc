@@ -87,6 +87,25 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
     int st = int(MATHS_U.f[1].z);
     if ((st & 1) == 0)
         return vec4(col, flag);
+    if ((st & ((1 << 15) | (1 << 13) | (15 << 9))) == 0 && (st & 24) != 16) {
+        /* (6.22) the common case on its own short path: no hires row, full brightness, and no other screen read
+           (no maths, or the fixed colour's), so each channel is worked out alone, with the values of the whole path below */
+        bool inside = (st & (1 << 14)) != 0 && nshvc_inside(p);
+        bool clip = nshvc_region((st >> 5) & 3, inside);
+        uvec3 c = clip ? uvec3(0u) : nshvc_channels(col);
+        if ((st & 16) == 0 || flag < 0.5 || nshvc_region((st >> 7) & 3, inside))
+            return vec4(vec3(c) / 255.0, 1.0);
+        int fixed_ = int(MATHS_U.f[1].w);
+        uvec3 z = c - (c >> 5u), y = uvec3(fixed_ & 31, (fixed_ >> 5) & 31, (fixed_ >> 10) & 31) << 3u;
+        if ((st & 2) != 0)
+            z = uvec3(greaterThan(z, y)) * (z - y);
+        else
+            z = z + y;
+        if ((st & 4) != 0 && !clip)
+            z = mix((z >> 4u) << 3u, z >> 1u, notEqual((c - (c >> 5u)) & 7u, uvec3(0u)));
+        z = min(z, uvec3(248u));
+        return vec4(vec3(z + (z >> 5u)) / 255.0, 1.0);
+    }
     bool subtract = (st & 2) != 0, half_ = (st & 4) != 0, use_fixed = (st & 8) != 0;
     bool hires = (st & (1 << 15)) != 0, even = (st & (1 << 13)) != 0;
     int bright = 15 - ((st >> 9) & 15), fixed_ = int(MATHS_U.f[1].w);
