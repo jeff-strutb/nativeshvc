@@ -154,7 +154,10 @@ static const rr_frame *last_frame;      /* the last frame run, for rr_read: its 
 static float last_aspect;
 static size_t mip_at;                   /* the next of this frame's blocks for the levels its mips make */
 static int last_w, last_h, ever;
-static ID3D11Query *done;               /* set when the last frame's work is finished: with no window, one frame is in flight */
+#define INFLIGHT 2                      /* frames in flight with no window to pace them (6.23; one before) */
+static ID3D11Query *done[INFLIGHT];     /* each set when the work of the frame that last ended it is finished */
+static int done_ended[INFLIGHT];        /* ended since the renderer opened, so a wait for it ends */
+static unsigned done_at;                /* the next frame's */
 
 /* the words (binding 1): a raw buffer, written each frame (dynamic where the device allows it, else updated) */
 static ID3D11Buffer *dbuf;
@@ -192,13 +195,13 @@ static uint64_t mix64(uint64_t x)
     return x;
 }
 
-/* with no window to pace it, the last frame's work finished first, as Direct3D 12's renderer waits: a device removed,
-   or nothing finished in 10 seconds, said so, and the end */
-static void wait_gpu(void)
+/* with no window to pace it, the work of the frame two before finished first, two frames in flight as Direct3D 12's
+   renderer has (6.23): a device removed, or nothing finished in 10 seconds, said so, and the end */
+static void wait_gpu(ID3D11Query *q)
 {
     uint64_t until = host_ticks_ns() + 10000000000ull;
     HRESULT hr;
-    while ((hr = ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)done, NULL, 0, 0)) == S_FALSE) {
+    while ((hr = ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)q, NULL, 0, 0)) == S_FALSE) {
         if (host_ticks_ns() > until)
             lost("the GPU's work (none finished in 10 seconds)", ID3D11Device_GetDeviceRemovedReason(dev));
         SwitchToThread();
@@ -720,8 +723,9 @@ int rr_open(void)
         D3D11_QUERY_DESC q;
         memset(&q, 0, sizeof q);
         q.Query = D3D11_QUERY_EVENT;
-        if (FAILED(ID3D11Device_CreateQuery(dev, &q, &done)))
-            return open_failed("no event query");
+        for (k = 0; k < INFLIGHT; k++)
+            if (FAILED(ID3D11Device_CreateQuery(dev, &q, &done[k])))
+                return open_failed("no event query");
     }
     if (!programs_make())
         return open_failed("no program could be compiled");
@@ -1548,8 +1552,8 @@ int rr_draw(rr_frame *f)
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, sink, window;
     float aspect = f->aspect;
 
-    if (ever && !swapchain)
-        wait_gpu();
+    if (!swapchain && done_ended[done_at % INFLIGHT])
+        wait_gpu(done[done_at % INFLIGHT]);
     frame_no++;
     for (i = 0; i < f->nshaders; i++) {
         /* compiled (or found kept) as it arrives; its source let go */
@@ -1676,7 +1680,8 @@ int rr_draw(rr_frame *f)
             present_watch(f);
         }
     }
-    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)done);
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)done[done_at % INFLIGHT]);
+    done_ended[done_at++ % INFLIGHT] = 1;
     if (!show)
         ID3D11DeviceContext_Flush(ctx);     /* nothing shown: the work sent now, as a present would have sent it */
     {
@@ -1788,9 +1793,13 @@ void rr_close(void)
         ID3D11Buffer_Release(ubuf);
     if (ucb)
         ID3D11Buffer_Release(ucb);
-    if (done)
-        ID3D11Query_Release(done);
-    done = NULL;
+    for (k = 0; k < INFLIGHT; k++) {
+        if (done[k])
+            ID3D11Query_Release(done[k]);
+        done[k] = NULL;
+        done_ended[k] = 0;
+    }
+    done_at = 0;
     dbuf_srv = NULL;
     dbuf = ubuf = ucb = NULL;
     dbuf_size = ubuf_size = 0;

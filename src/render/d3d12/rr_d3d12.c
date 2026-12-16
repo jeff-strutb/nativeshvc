@@ -6,8 +6,11 @@
  * descriptor table. The multisampled targets are resolved with
  * ResolveSubresource; the window's straight into the swapchain's back buffer.
  * Pipelines are made when first used and kept (a failure too), found by
- * hashing. The programs are DXIL (rr_dxil.h). One frame is in flight. A frame
- * read back (rr_read) is run again: the backend keeps a reference to the last
+ * hashing. The programs are DXIL (rr_dxil.h). Two frames are in flight
+ * (6.23): each has its own command allocator, upload buffers and
+ * shader-visible heap (Slot), and the fence's value its end signals; a
+ * texture let go is released once the GPU is past every frame that could use
+ * it. A frame read back (rr_read) is run again: the backend keeps a reference to the last
  * frame it ran, and its passes but the textures' are recorded again, the
  * window's into a texture. d3d12.dll is loaded when the renderer opens, not
  * linked: a program with Direct3D 11 built in too (rr_pick.c) starts on a
@@ -44,6 +47,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define MAX_TABLES (1000000 / RR_TEX_SLOTS)    /* a shader-visible heap's most descriptors, every binding tier, in tables */
 #define MIN_TABLES 1024
 #define UNUSED_FRAMES 120               /* an extra target unused this many frames is let go */
+#define INFLIGHT 2                      /* frames in flight (6.23), each with a Slot of its own */
 #define COLOUR DXGI_FORMAT_B8G8R8A8_UNORM
 #define DEPTH DXGI_FORMAT_D32_FLOAT_S8X24_UINT   /* the screens' depth: float, with its stencil (rr_depth_float; 6.21, 24 bits before) */
 #define DEPTH_OWN DXGI_FORMAT_D32_FLOAT   /* a side target with a depth of its own (rr_pass.depth_own): float, reversed, no stencil */
@@ -68,13 +72,26 @@ typedef struct {
     size_t made_at;
 } Tex;
 typedef struct { void *code; size_t size; } Code;
+/* what a frame in flight has of its own: its commands' memory, its uniforms, words and texture writes, its tables'
+   heap, the fence's value its end signals, and what was let go while it was recorded, released once that value is
+   reached again (the frame after it having finished before that) */
+typedef struct {
+    ID3D12CommandAllocator *alloc;
+    Buf ubuf, dbuf, staging;
+    ID3D12DescriptorHeap *heap;
+    UINT tables;                        /* the heap's room, in tables */
+    UINT64 done_at;
+    IUnknown **gone;
+    size_t ngone, cap_gone;
+} Slot;
 
 static ID3D12Device *dev;
 static HMODULE d3d12_dll;               /* d3d12.dll, and the two calls of it the renderer makes */
 static PFN_D3D12_CREATE_DEVICE create_device;
 static PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root;
 static ID3D12CommandQueue *queue;
-static ID3D12CommandAllocator *alloc;
+static Slot slots[INFLIGHT];
+static Slot *S = &slots[0];             /* the frame being recorded's, or read's: the last one run */
 static ID3D12GraphicsCommandList *list;
 static ID3D12Fence *fence;
 static HANDLE fence_event;
@@ -140,8 +157,8 @@ static ID3D12Resource *sc_img[FRAMES];
 static D3D12_RESOURCE_STATES sc_state[FRAMES];
 static int sc_w, sc_h;
 static ID3D12RootSignature *root;
-static ID3D12DescriptorHeap *rtv_heap, *dsv_heap, *srv_heap;
-static UINT rtv_step, dsv_step, srv_step, srv_tables;
+static ID3D12DescriptorHeap *rtv_heap, *dsv_heap;
+static UINT rtv_step, dsv_step, srv_step;
 static Tex tex[MAX_TEXTURES];
 static Tex none_colour, none_index, none_array;
 /* the screens: each resolved into screen_res (the window's into the back buffer, which has none); a side target at one
@@ -156,7 +173,7 @@ static uint64_t screen_used[SCREENS], picture_used, frame_no;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
 static float last_aspect;
 static size_t mip_blocks, mip_at;       /* this frame's blocks for the levels its mips make, and the next */
-static Buf ubuf, dbuf, staging, readback;
+static Buf readback;
 static Code game_ps[MAX_SHADERS];
 static int last_w, last_h, ever;
 
@@ -206,15 +223,15 @@ static void check(const char *what, HRESULT hr)
 
 static int removed(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET; }
 
-/* the work sent so far finished: waited for a second at a time; a device
+/* the work sent up to the fence's value `at` finished: waited for a second at a time; a device
    removed (its fence then reads as done) or nothing finished in 10 seconds
    said so, and the end */
-static void wait_gpu(void)
+static void wait_until(UINT64 at)
 {
     int k;
     for (k = 0; k <= 10; k++) {
         /* checked once more after the tenth second's wait, so work done in it is not called lost */
-        if (ID3D12Fence_GetCompletedValue(fence) >= fence_at) {
+        if (ID3D12Fence_GetCompletedValue(fence) >= at) {
             HRESULT why = ID3D12Device_GetDeviceRemovedReason(dev);
             if (FAILED(why))
                 lost("the GPU's work", why);
@@ -222,10 +239,43 @@ static void wait_gpu(void)
         }
         if (k == 10)
             break;
-        check("ID3D12Fence_SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(fence, fence_at, fence_event));
+        check("ID3D12Fence_SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(fence, at, fence_event));
         WaitForSingleObject(fence_event, 1000);
     }
     lost("the GPU's work (none finished in 10 seconds)", ID3D12Device_GetDeviceRemovedReason(dev));
+}
+
+/* what a slot let go, released: its frame (and so every frame before it) finished */
+static void slot_gone(Slot *sl)
+{
+    size_t i;
+    for (i = 0; i < sl->ngone; i++)
+        IUnknown_Release(sl->gone[i]);
+    sl->ngone = 0;
+}
+
+/* all the work sent so far finished, and everything let go released */
+static void wait_gpu(void)
+{
+    int k;
+    wait_until(fence_at);
+    for (k = 0; k < INFLIGHT; k++)
+        slot_gone(&slots[k]);
+}
+
+/* a resource or heap let go: released once no frame in flight can use it */
+static void gone(IUnknown *u)
+{
+    if (!u)
+        return;
+    if (S->ngone == S->cap_gone) {
+        IUnknown **n = (IUnknown **)realloc(S->gone, (S->cap_gone ? S->cap_gone * 2 : 64) * sizeof *n);
+        if (!n)
+            exit(70);
+        S->gone = n;
+        S->cap_gone = S->cap_gone ? S->cap_gone * 2 : 64;
+    }
+    S->gone[S->ngone++] = u;
 }
 
 static uint64_t mix64(uint64_t x)
@@ -302,14 +352,12 @@ static void transition(ID3D12Resource *r, D3D12_RESOURCE_STATES *state, D3D12_RE
     *state = to;
 }
 
-/* a texture let go, and its own render-target views */
+/* a texture let go, and its own render-target views: released once no frame in flight can use them */
 static void tex_free(Tex *t)
 {
-    if (t->r)
-        ID3D12Resource_Release(t->r);
+    gone((IUnknown *)t->r);
     t->r = NULL;
-    if (t->rh)
-        ID3D12DescriptorHeap_Release(t->rh);
+    gone((IUnknown *)t->rh);
     t->rh = NULL;
     t->rtvs = 0;
     free(t->fresh);
@@ -386,13 +434,13 @@ static void swapchain_buffers(void)
     }
 }
 
-/* the shader-visible heap: room for exactly `tables` tables of RR_TEX_SLOTS
-   views (at most MAX_TABLES), made again when that differs (the GPU idle) */
+/* this slot's shader-visible heap: room for exactly `tables` tables of RR_TEX_SLOTS
+   views (at most MAX_TABLES), made again when that differs (the slot's last frame finished) */
 static int srv_heap_make(UINT tables)
 {
     D3D12_DESCRIPTOR_HEAP_DESC hd;
     ID3D12DescriptorHeap *h = NULL;
-    if (srv_heap && srv_tables == tables)
+    if (S->heap && S->tables == tables)
         return 1;
     memset(&hd, 0, sizeof hd);
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -402,10 +450,10 @@ static int srv_heap_make(UINT tables)
         fprintf(stderr, "rr: d3d12: a descriptor heap of %u tables could not be made\n", tables);
         return 0;
     }
-    if (srv_heap)
-        ID3D12DescriptorHeap_Release(srv_heap);
-    srv_heap = h;
-    srv_tables = tables;
+    if (S->heap)
+        ID3D12DescriptorHeap_Release(S->heap);
+    S->heap = h;
+    S->tables = tables;
     return 1;
 }
 
@@ -421,6 +469,7 @@ int rr_open(void)
     D3D12_COMMAND_QUEUE_DESC qd;
     D3D12_DESCRIPTOR_HEAP_DESC hd;
     HWND hwnd;
+    int i;
     {
         const char *e = getenv("RR_DRAW");
         draw_all = e && *e && strcmp(e, "0");
@@ -440,9 +489,10 @@ int rr_open(void)
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(ID3D12Device_CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&queue)))
         return open_failed();
-    if (FAILED(ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&alloc)))
-        return open_failed();
-    if (FAILED(ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, NULL, &IID_ID3D12GraphicsCommandList, (void **)&list)))
+    for (i = 0; i < INFLIGHT; i++)
+        if (FAILED(ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&slots[i].alloc)))
+            return open_failed();
+    if (FAILED(ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, slots[0].alloc, NULL, &IID_ID3D12GraphicsCommandList, (void **)&list)))
         return open_failed();
     if (FAILED(ID3D12GraphicsCommandList_Close(list)))
         return open_failed();
@@ -483,8 +533,12 @@ int rr_open(void)
         return open_failed();
     dsv_step = ID3D12Device_GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     srv_step = ID3D12Device_GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    if (!srv_heap_make(MIN_TABLES))
-        return open_failed();
+    for (i = 0; i < INFLIGHT; i++) {
+        S = &slots[i];
+        if (!srv_heap_make(MIN_TABLES))
+            return open_failed();
+    }
+    S = &slots[0];
 
     {
         /* b0 the draw's uniforms, t1 the frame's words, t2-t12 its textures, s2-s12 their samplers:
@@ -788,7 +842,7 @@ static void srv_put_layer(UINT at, const Tex *t, int only, int layer)
         sv.Texture2D.MostDetailedMip = only >= 0 ? (UINT)only : 0;
         sv.Texture2D.MipLevels = only >= 0 ? 1 : (UINT)(t->levels > 0 ? t->levels : 1);
     }
-    srv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(srv_heap, &h);
+    S->heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(S->heap, &h);
     h.ptr += (SIZE_T)at * srv_step;
     ID3D12Device_CreateShaderResourceView(dev, t->r, &sv, h);
 }
@@ -855,7 +909,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
 /* the frame's tables: each different set of textures its draws bind, once,
    and room for the levels its mips make; the heap made just large enough
    (within the device's most), and smaller again when it has long been far
-   larger than frames need. The GPU is idle. */
+   larger than frames need. This slot's last frame has finished. */
 static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
 {
     size_t p, i, k;
@@ -895,7 +949,7 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
     {
         UINT most = peak_tables > prev_tables ? peak_tables : prev_tables;
         size_t most_distinct = peak_distinct > prev_distinct ? peak_distinct : prev_distinct;
-        size = srv_tables;
+        size = S->tables;
         if (size < need) {
             while (size < need)
                 size = size * 2 < MAX_TABLES ? size * 2 : MAX_TABLES;
@@ -904,11 +958,11 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
         }
         /* a heap that could not be made larger leaves the sets past its room out, said once: tried again
            only when the need changes */
-        if (size > srv_tables && need == failed_need)
-            size = srv_tables;
-        if (!srv_heap_make(size) && size > srv_tables)
+        if (size > S->tables && need == failed_need)
+            size = S->tables;
+        if (!srv_heap_make(size) && size > S->tables)
             failed_need = need;
-        else if (srv_tables >= need)
+        else if (S->tables >= need)
             failed_need = 0;
         /* the hash, smaller again when it has long been far larger than frames need */
         if (cap_table_slots > 1024 && cap_table_slots / 8 > most_distinct + 1) {
@@ -922,7 +976,7 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
     for (k = 0; k < cap_table_slots; k++)
         if (tables[k].gen == tables_gen) {
             int j;
-            if (ntables >= srv_tables) {
+            if (ntables >= S->tables) {
                 tables[k].at = NO_TABLE;
                 continue;
             }
@@ -935,7 +989,7 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
 static D3D12_GPU_DESCRIPTOR_HANDLE table_at(UINT at)
 {
     D3D12_GPU_DESCRIPTOR_HANDLE g;
-    srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(srv_heap, &g);
+    S->heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(S->heap, &g);
     g.ptr += (UINT64)at * srv_step;
     return g;
 }
@@ -958,7 +1012,7 @@ static int table_level(const Tex *t, int level, int layer, D3D12_GPU_DESCRIPTOR_
 {
     UINT at;
     int k;
-    if (ntables >= srv_tables)
+    if (ntables >= S->tables)
         return 0;
     at = ntables++ * RR_TEX_SLOTS;
     srv_put_layer(at, t, level, layer);
@@ -1147,7 +1201,7 @@ static void record_texops(const rr_frame *f)
             need += 512 + ((UINT64)o->w * 4 + 255) / 256 * 256 * o->h;
     }
     if (need)
-        buf_fit(&staging, need);
+        buf_fit(&S->staging, need);
     /* a texture made reads 0 until written (rr.h): a committed one is made
        zeroed, but one drawn into must be cleared before its first use */
     for (i = 0; i < f->ntexops; i++) {
@@ -1184,10 +1238,10 @@ static void record_texops(const rr_frame *f)
         pitch = (row + 255) / 256 * 256;
         at = (at + 511) / 512 * 512;
         for (y = 0; y < o->h; y++)
-            memcpy((char *)staging.at + at + (UINT64)y * pitch, f->upload + o->at + (size_t)y * row, row);
+            memcpy((char *)S->staging.at + at + (UINT64)y * pitch, f->upload + o->at + (size_t)y * row, row);
         memset(&to, 0, sizeof to);
         memset(&from, 0, sizeof from);
-        from.pResource = staging.r;
+        from.pResource = S->staging.r;
         from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         from.PlacedFootprint.Offset = at;
         from.PlacedFootprint.Footprint.Format = format_of(t->format);
@@ -1344,7 +1398,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 sr.bottom = y1;
             }
             ID3D12GraphicsCommandList_SetPipelineState(list, pl);
-            ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(ubuf.r) + (UINT64)c->uniform * 256);
+            ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(S->ubuf.r) + (UINT64)c->uniform * 256);
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2, table);
             ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
             ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sr);
@@ -1393,7 +1447,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 u.f[0][1] = (float)h;
                 u.f[0][2] = 1.0f;
                 u.f[0][3] = 0.0f;       /* the orientation code (rr.h): clip y up, not turned */
-                memcpy((char *)ubuf.at + (f->nuniforms + mip_at) * 256, &u, sizeof u);
+                memcpy((char *)S->ubuf.at + (f->nuniforms + mip_at) * 256, &u, sizeof u);
                 vp.TopLeftX = vp.TopLeftY = 0;
                 vp.Width = (FLOAT)w;
                 vp.Height = (FLOAT)h;
@@ -1405,7 +1459,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 transition_level(to->r, sub, SHADER_READ, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &lr, FALSE, NULL);
                 ID3D12GraphicsCommandList_SetPipelineState(list, pl);
-                ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(ubuf.r) +
+                ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(S->ubuf.r) +
                                                                                 (UINT64)(f->nuniforms + mip_at) * 256);
                 ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2, table);
                 ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
@@ -1426,7 +1480,10 @@ int rr_draw(rr_frame *f)
     float aspect = f->aspect;
     ID3D12CommandList *lists[1];
 
-    wait_gpu();
+    /* the next slot, free once the frame that had it (two before) has finished: what it let go released then */
+    S = &slots[(S - slots + 1) % INFLIGHT];
+    wait_until(S->done_at);
+    slot_gone(S);
     frame_no++;
     for (i = 0; i < f->nshaders; i++) {
         /* kept, for its pipelines to be made as they are needed; let go at the end */
@@ -1450,6 +1507,7 @@ int rr_draw(rr_frame *f)
             if (ww != sc_w || wh != sc_h) {
                 UINT j;
                 HRESULT hr;
+                wait_gpu();             /* the buffers no frame's any more */
                 for (j = 0; j < FRAMES; j++)
                     if (sc_img[j])
                         ID3D12Resource_Release(sc_img[j]);
@@ -1502,8 +1560,8 @@ int rr_draw(rr_frame *f)
     make_textures(f);
 
     /* the words and the uniforms, each block given its target's size and samples */
-    buf_fit(&dbuf, (f->data_words + 1) * 4);
-    memcpy(dbuf.at, f->data, f->data_words * 4);
+    buf_fit(&S->dbuf, (f->data_words + 1) * 4);
+    memcpy(S->dbuf.at, f->data, f->data_words * 4);
     /* past the frame's blocks, one for each level the mips make */
     mip_blocks = mip_at = 0;
     for (p = 0; p < f->npasses; p++) {
@@ -1513,7 +1571,7 @@ int rr_draw(rr_frame *f)
         if (ps->target == RR_TARGET_TEXTURE && ps->mips && pass_target(ps, ow, oh, 0, &kind, &tw, &th, &to) && to->levels > 1)
             mip_blocks += (size_t)(to->levels - 1);
     }
-    buf_fit(&ubuf, (f->nuniforms + mip_blocks + 1) * 256);
+    buf_fit(&S->ubuf, (f->nuniforms + mip_blocks + 1) * 256);
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         Tex *to;
@@ -1525,17 +1583,17 @@ int rr_draw(rr_frame *f)
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
             u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
-            memcpy((char *)ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
+            memcpy((char *)S->ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
         }
     }
     /* a table for each different set of textures, and for each level made */
     tables_prepare(f, ow, oh, window);
 
-    ID3D12CommandAllocator_Reset(alloc);
-    ID3D12GraphicsCommandList_Reset(list, alloc, NULL);
-    ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &srv_heap);
+    ID3D12CommandAllocator_Reset(S->alloc);
+    ID3D12GraphicsCommandList_Reset(list, S->alloc, NULL);
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &S->heap);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, root);
-    ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(list, 1, ID3D12Resource_GetGPUVirtualAddress(dbuf.r));
+    ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(list, 1, ID3D12Resource_GetGPUVirtualAddress(S->dbuf.r));
     record_texops(f);
     record_passes(f, ow, oh, aspect, window, others, 0, show ? sc_img[back] : sink ? draw_tex.r : NULL, show ? &sc_state[back] : sink ? &draw_tex.state : NULL,
                   show ? D3D12_RESOURCE_STATE_PRESENT : SHADER_READ);
@@ -1554,6 +1612,7 @@ int rr_draw(rr_frame *f)
         }
     }
     check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, fence, ++fence_at));
+    S->done_at = fence_at;
     ever = 1;
     last_w = ow;
     last_h = oh;
@@ -1575,7 +1634,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         UINT64 need = (UINT64)pitch * (UINT64)last_h;
         Tex img;
         int y, pic = has_picture(last_frame);
-        wait_gpu();
+        wait_gpu();                     /* every frame finished: the last frame's slot (S) is this read's */
         if (readback.size < need) {
             buf_free(&readback);
             buf_make(&readback, need, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1587,11 +1646,11 @@ int rr_read(uint32_t *argb, int *w, int *h)
         tex_make(&img, COLOUR, last_w, last_h, 1, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_SOURCE);
         mip_blocks = mip_at = 0;
         tables_prepare(last_frame, last_w, last_h, 1);
-        ID3D12CommandAllocator_Reset(alloc);
-        ID3D12GraphicsCommandList_Reset(list, alloc, NULL);
-        ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &srv_heap);
+        ID3D12CommandAllocator_Reset(S->alloc);
+        ID3D12GraphicsCommandList_Reset(list, S->alloc, NULL);
+        ID3D12GraphicsCommandList_SetDescriptorHeaps(list, 1, &S->heap);
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, root);
-        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(list, 1, ID3D12Resource_GetGPUVirtualAddress(dbuf.r));
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(list, 1, ID3D12Resource_GetGPUVirtualAddress(S->dbuf.r));
         record_passes(last_frame, last_w, last_h, last_aspect, 1, !pic, 1, img.r, &img.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
         memset(&to, 0, sizeof to);
         memset(&from, 0, sizeof from);
@@ -1609,8 +1668,9 @@ int rr_read(uint32_t *argb, int *w, int *h)
         lists[0] = (ID3D12CommandList *)list;
         ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
         check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, fence, ++fence_at));
-        wait_gpu();
+        S->done_at = fence_at;
         tex_free(&img);
+        wait_gpu();
         /* BGRA bytes are 0xAARRGGBB words */
         for (y = 0; y < last_h; y++)
             memcpy(argb + (size_t)y * last_w, (const char *)readback.at + (size_t)y * pitch, (size_t)last_w * 4);
@@ -1649,9 +1709,20 @@ void rr_close(void)
         free(game_ps[k].code);
         game_ps[k].code = NULL;
     }
-    buf_free(&ubuf);
-    buf_free(&dbuf);
-    buf_free(&staging);
+    for (k = 0; k < INFLIGHT; k++) {
+        Slot *sl = &slots[k];
+        slot_gone(sl);
+        free(sl->gone);
+        buf_free(&sl->ubuf);
+        buf_free(&sl->dbuf);
+        buf_free(&sl->staging);
+        if (sl->heap)
+            ID3D12DescriptorHeap_Release(sl->heap);
+        if (sl->alloc)
+            ID3D12CommandAllocator_Release(sl->alloc);
+    }
+    memset(slots, 0, sizeof slots);
+    S = &slots[0];
     buf_free(&readback);
     for (k = 0; k < FRAMES; k++)
         if (sc_img[k]) {
@@ -1664,8 +1735,6 @@ void rr_close(void)
     if (swapchain)
         IDXGISwapChain3_Release(swapchain);
     swapchain = NULL;
-    if (srv_heap)
-        ID3D12DescriptorHeap_Release(srv_heap);
     if (rtv_heap)
         ID3D12DescriptorHeap_Release(rtv_heap);
     if (dsv_heap)
@@ -1674,8 +1743,6 @@ void rr_close(void)
         ID3D12RootSignature_Release(root);
     if (list)
         ID3D12GraphicsCommandList_Release(list);
-    if (alloc)
-        ID3D12CommandAllocator_Release(alloc);
     if (fence)
         ID3D12Fence_Release(fence);
     if (fence_event)
@@ -1686,11 +1753,9 @@ void rr_close(void)
         ID3D12Device_Release(dev);
     if (factory)
         IDXGIFactory4_Release(factory);
-    srv_heap = rtv_heap = dsv_heap = NULL;
-    srv_tables = 0;
+    rtv_heap = dsv_heap = NULL;
     root = NULL;
     list = NULL;
-    alloc = NULL;
     fence = NULL;
     fence_event = NULL;
     queue = NULL;
