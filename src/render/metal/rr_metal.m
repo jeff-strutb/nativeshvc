@@ -200,6 +200,7 @@ void rr_close(void)
 
 const char *rr_name(void) { return "metal"; }
 int rr_depth_own(void) { return 1; }      /* Depth32Float is the frame's depth already */
+int rr_depth_float(void) { return 1; }    /* Depth32Float_Stencil8 */
 int rr_samples(void) { return pass_samples ? pass_samples : 4; }
 int rr_samples_at_most(int n)
 {
@@ -379,6 +380,8 @@ static id<MTLDepthStencilState> ds_of(const rr_cmd *c, int kind, int greater)
             } else if (c->stencil == RR_STENCIL_SET) {
                 st.stencilCompareFunction = MTLCompareFunctionAlways;
                 st.depthFailureOperation = MTLStencilOperationReplace;
+                st.depthStencilPassOperation = MTLStencilOperationReplace;
+            } else if (c->stencil == RR_STENCIL_MARK) {
                 st.depthStencilPassOperation = MTLStencilOperationReplace;
             }
             d.frontFaceStencil = st;
@@ -598,7 +601,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             }
             rp.depthAttachment.texture = screen_ds[sc];
             rp.depthAttachment.loadAction = MTLLoadActionClear;
-            rp.depthAttachment.clearDepth = ps->depth_own ? (double)ps->depth_clear : 1.0;
+            rp.depthAttachment.clearDepth = ps->depth_own ? (double)ps->depth_clear : ps->depth_greater ? 0.0 : 1.0;
             rp.depthAttachment.storeAction = MTLStoreActionDontCare;
             rp.stencilAttachment.texture = screen_ds[sc];
             rp.stencilAttachment.loadAction = MTLLoadActionClear;
@@ -632,7 +635,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             if (!pl || !c->vertices || !c->instances)
                 continue;
             [e setRenderPipelineState:pl];
-            [e setDepthStencilState:ds_of(c, kind, kind == KIND_SCREEN && ps->depth_own && ps->depth_greater)];
+            [e setDepthStencilState:ds_of(c, kind, kind == KIND_SCREEN && ps->depth_greater)];
             [e setStencilReferenceValue:c->ref];
             /* the front's winding as the draw's view has it: Metal judges it in clip space, y up, which the engine's programs draw
                upright (rr.h: clip y up, no turn or mirror here), so counter-clockwise there is counter-clockwise in the view */
@@ -640,10 +643,13 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             [e setFrontFacingWinding:c->front_ccw ? MTLWindingCounterClockwise : MTLWindingClockwise];
             /* positive bias is nearer: added to the depth where nearer is greater, taken from it where less */
             {
-                int up = ps->depth_own && ps->depth_greater;
+                int up = ps->depth_greater;
                 [e setDepthBias:(c->bias != 0.0f ? (up ? c->bias : -c->bias) : 0.0f) slopeScale:(c->slope != 0.0f ? (up ? c->slope : -c->slope) : 0.0f) clamp:0.0f];
             }
-            vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, 1 } : (MTLViewport){ 0, 0, tw, th, 0, 1 };
+            {
+                double far = c->depth_max > 0.0f ? (double)c->depth_max : 1.0;
+                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ 0, 0, tw, th, 0, far };
+            }
             [e setViewport:vp];
             if (c->scissor) {
                 /* the rectangle in the draw's own units: the frame's in view space, target pixels else */

@@ -13,6 +13,7 @@
 #define rr_samples RR_PICK_NAME(samples)
 #define rr_samples_at_most RR_PICK_NAME(samples_at_most)
 #define rr_depth_own RR_PICK_NAME(depth_own)
+#define rr_depth_float RR_PICK_NAME(depth_float)
 #define rr_shader_ext RR_PICK_NAME(shader_ext)
 #define rr_shader_ext_source RR_PICK_NAME(shader_ext_source)
 #define rr_open RR_PICK_NAME(open)

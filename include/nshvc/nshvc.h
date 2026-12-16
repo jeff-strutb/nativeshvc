@@ -405,14 +405,17 @@ typedef struct nshvc_draw_state {
 /* the state of the triangles (nshvc_draw_tris) and meshes (nshvc_draw_mesh) drawn after it in this list, until set again.
    All zero is how a list draws without it. Lines and images are not affected. nshvc_draw_list_clear sets it back to all
    zero (as it does nshvc_draw_rule), so a list sets what it needs each picture, as it draws. The bias is dependable only
-   in a list with a depth of its own (below): the picture's depth differs in format between backends */
+   in a list with a depth of its own (below), and in the picture's depth where it is float (Metal and Direct3D 12 and 11,
+   a Vulkan device that has it; since 6.21: 24 bits before on Vulkan and Direct3D) */
 void nshvc_draw_state_set(nshvc_draw_list d, const nshvc_draw_state *s);
 /* the list keeps a depth of its own: the z it is given (nshvc_vertex.z, nshvc_view's depth), unchanged, in 32-bit float
    over the whole range 0 to 1, cleared each picture, and drawn into a target of its own, a window-sized pass at the list's
    samples, then placed in its layer's place among the layers, with the layer's windows and colour maths, like a list with
    fewer samples than the picture's. Kept until changed (6.3). A picture has room for 8 such targets (and lists with fewer
    samples): the rest draw in the picture's passes with the picture's depth, as does a list where the device has no 32-bit
-   float depth (the engine says so once) */
+   float depth (the engine says so once). (6.21) A NEAR_1 list at the picture's samples shown on the main screen alone (no
+   sub screen drawn that shows it, no hires row), on one layer with one setting, is drawn in the picture's own pass instead,
+   first, its z as exact as in a target of its own: no window-sized target for it. One such list a picture */
 void nshvc_draw_depth_own(nshvc_draw_list d, uint32_t on);
 /* which end of the list's z is nearer, kept until changed (6.3): NEAR_0 (the default) z = 0 nearest, cleared to 1 and drawn
    where less or equal; NEAR_1 z = 1 nearest, cleared to 0 and drawn where greater or equal. Of equal depths the later in
