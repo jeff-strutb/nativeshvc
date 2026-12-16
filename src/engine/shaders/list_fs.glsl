@@ -15,6 +15,7 @@ void main()
         /* the image's texels, sharp, mixed by their alpha: full colour (tc0),
            or indexed (ti0) through the palette (tc1), 0 see-through */
         vec4 acc = vec4(0.0);
+        int prow = u.i[1].x != 0 ? row_palette(v_p) : 0;    /* once a pixel, not once a texel (6.22) */
         for (int j = 0; j < 2; j++)
             for (int i = 0; i < 2; i++) {
                 float wt = share(w, i, j);
@@ -24,7 +25,7 @@ void main()
                     continue;
                 if (u.i[1].x != 0) {
                     uint x = texelFetch(ti0, q, 0).r;
-                    t = x != 0u ? vec4(texelFetch(tc1, ivec2(int(x), row_palette(v_p)), 0).rgb, 1.0) : vec4(0.0);
+                    t = x != 0u ? vec4(texelFetch(tc1, ivec2(int(x), prow), 0).rgb, 1.0) : vec4(0.0);
                 } else {
                     t = texelFetch(tc0, q, 0);
                 }

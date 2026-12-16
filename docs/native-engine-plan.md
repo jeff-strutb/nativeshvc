@@ -98,6 +98,17 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   FX for Windows (Direct3D 12 and 11 in one program) compiles and links. Not run: Windows, any
   Intel or other GPU that had 8x, where the change is meant to be seen (Stunt Race FX at about 20 pictures a second at
   2560 x 1440 on an i7-1280P's Iris Xe on battery, from three 8x window-sized targets a race picture to two 4x ones).
+- **6.22's cheaper fragment stages, what has been run.** A game's shader (`tools/nshvc-shaders`) works out the pixel's
+  palette version once in `main`, where its image is indexed, not in each `nshvc_image` call: Stunt Race FX's ocean
+  reads its header texel by texel, about 20 calls a pixel, each with a copy of the row's lookup. `list_fs.glsl` does it
+  once a pixel, not once a texel, and `maths.glsl` takes a short path, the same values, where no hires row, no dimming and
+  no other screen's pixel is involved (a race picture's every 3D draw: the fixed colour, prevented inside the colour
+  window). Measured before the change, on an M4 Pro at 5120 x 2880 with other programs on the GPU (`RR_DRAW=1`, the
+  GPU's time a picture, noisy by about 0.3 ms): course 8, 3.4 ms a picture before, about 2.7 ms with the palette's
+  version worked out once; the colour maths is about 0.5 ms of what is left, which the short path was not seen to cut
+  on this GPU. Run after the change: one macOS build of Stunt Race FX against it (the engine and the game's shaders
+  compile). Not run, by the maintainer's order: the 121 scenes against 6.21, the courses' pictures, the GPU's time
+  after the change, the Windows cross-build, the Iris Xe.
 - **6.23's two pictures in flight, what has been run.** The game updates and draws picture N+1 while N is recorded and
   on the GPU; Metal, Vulkan and Direct3D 12 keep two frames' buffers (Direct3D 12 its command allocators and
   shader-visible heaps too, Vulkan its command buffers, fences, acquire semaphores and descriptor sets) and let go of a
