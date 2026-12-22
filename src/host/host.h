@@ -177,7 +177,8 @@ void host_audio_close(void);
  *   style    the controller's family (HOST_PAD_*), name its product's
  *   label    each button's name as the controller shows it ("A", "Cross",
  *            "LB", "L1"...), by the buttons' bits
- * 0 when none is connected there (the state then reads centred) */
+ * 0 when none is connected there (the state then reads centred). Called from
+ * the game thread and the system thread, never from both at once */
 enum { HOST_PAD_GENERIC, HOST_PAD_XBOX, HOST_PAD_PLAYSTATION, HOST_PAD_NINTENDO };
 typedef struct host_pad {
     float    x, y, rx, ry, lt, rt;

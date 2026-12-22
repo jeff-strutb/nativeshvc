@@ -27,6 +27,13 @@ static uint32_t ntyped;
    thread's own): the same size maps it to the picture */
 static int sample_w, sample_h, sampled;
 
+/* the controllers' buttons as last looked at, on the game thread at each sample and on the system thread in between, under
+   pad_lock: a press shorter than an update is seen, and kept until the next sample */
+#define PAD_LOOK_NS 3000000ull
+static host_mutex *pad_lock;
+static struct { int on, gone; uint64_t id; uint16_t down, pressed, released; } pad_seen[CONTROLLERS];
+static uint64_t pads_looked;              /* the system thread's own: when it last looked */
+
 /* the game thread's */
 static host_pad pads[CONTROLLERS];
 static int pad_on[CONTROLLERS];
@@ -37,10 +44,12 @@ static FILE *replay;
 static uint64_t replay_next = UINT64_MAX;
 static nshvc_input replay_line, replay_held;
 static uint32_t replay_keys[8];
+static uint16_t replay_buttons[CONTROLLERS];
 
 void eng_input_start(const char *replay_path)
 {
     lock = host_mutex_new();
+    pad_lock = host_mutex_new();
     if (replay_path && !(replay = fopen(replay_path, "r")))
         fprintf(stderr, "nativeshvc: cannot read %s\n", replay_path);
 }
@@ -105,6 +114,43 @@ void eng_input_event(const host_event *e)
     }
     }
     host_mutex_unlock(lock);
+}
+
+/* controller p now, and what its buttons did since the last look; pad_lock held. What a controller holds as it connects is
+   held, not pressed */
+static int pad_look(int p, host_pad *now)
+{
+    int on = host_pad_read(p, now);
+    uint16_t down = on ? (uint16_t)now->buttons : 0;
+    if (on && pad_seen[p].on && pad_seen[p].id == now->id) {
+        pad_seen[p].pressed |= (uint16_t)(down & ~pad_seen[p].down);
+        pad_seen[p].released |= (uint16_t)(pad_seen[p].down & ~down);
+    } else {
+        if (pad_seen[p].on)
+            pad_seen[p].gone = 1;
+        pad_seen[p].pressed = pad_seen[p].released = 0;
+    }
+    pad_seen[p].on = on;
+    pad_seen[p].id = on ? now->id : 0;
+    pad_seen[p].down = down;
+    return on;
+}
+
+/* on the system thread, between its events: the controllers connected at the last sample. A new one is found by the sample
+   alone, as looking for one can be slow */
+void eng_input_look(void)
+{
+    uint64_t t = host_ticks_ns();
+    host_pad now;
+    int p;
+    if (replay || t - pads_looked < PAD_LOOK_NS)
+        return;
+    pads_looked = t;
+    host_mutex_lock(pad_lock);
+    for (p = 0; p < CONTROLLERS; p++)
+        if (pad_seen[p].on)
+            pad_look(p, &now);
+    host_mutex_unlock(pad_lock);
 }
 
 /* one --input line: "UPDATE item...", the devices held from that update on.
@@ -190,6 +236,12 @@ static void replay_sample(nshvc_input *in, uint64_t n)
         in->keys_released[k] = replay_keys[k] & ~in->keys[k];
         replay_keys[k] = in->keys[k];
     }
+    for (k = 0; k < CONTROLLERS; k++) {
+        uint16_t b = in->controller[k].buttons;
+        in->controller[k].pressed = (uint16_t)(b & ~replay_buttons[k]);
+        in->controller[k].released = (uint16_t)(replay_buttons[k] & ~b);
+        replay_buttons[k] = b;
+    }
 }
 
 /* on the game thread: the input for update `n` */
@@ -203,10 +255,13 @@ void eng_input_sample(nshvc_input *in, uint64_t n, int headless)
     }
     if (headless)
         return;
+    host_mutex_lock(pad_lock);
     for (p = 0; p < CONTROLLERS; p++) {
         host_pad now;
         int was = pad_on[p];
-        pad_on[p] = host_pad_read((int)p, &now);
+        pad_on[p] = pad_look((int)p, &now);
+        if (pad_seen[p].gone)
+            was = 0;
         if (pad_on[p]) {
             if (!was || now.id != pads[p].id)
                 pad_seq[p]++;
@@ -224,8 +279,13 @@ void eng_input_sample(nshvc_input *in, uint64_t n, int headless)
             in->controller[p].ry = now.ry;
             in->controller[p].lt = now.lt;
             in->controller[p].rt = now.rt;
+            in->controller[p].pressed = pad_seen[p].pressed;
+            in->controller[p].released = pad_seen[p].released;
         }
+        pad_seen[p].gone = 0;
+        pad_seen[p].pressed = pad_seen[p].released = 0;
     }
+    host_mutex_unlock(pad_lock);
     host_mutex_lock(lock);
     {
         int k;

@@ -632,6 +632,7 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
                     eng_input_event(&e);
                 }
             }
+            eng_input_look();
         }
     }
 

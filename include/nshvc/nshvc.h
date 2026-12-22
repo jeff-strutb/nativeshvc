@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 26
+#define NSHVC_VERSION_MINOR 27
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -55,8 +55,12 @@ typedef struct nshvc_input {
        connected (0 when the host cannot tell devices apart); seq: counts up
        each time a different device or a connection takes this index, so a
        game that keeps a player's controller by id (or by seq between two
-       updates) knows when the index is no longer theirs */
-    struct { uint8_t on, style; uint16_t buttons; float lx, ly, rx, ry, lt, rt; uint32_t seq; uint64_t id; } controller[8];
+       updates) knows when the index is no longer theirs; (6.27) pressed,
+       released: the buttons gone down and gone up since the last update, as
+       keys_pressed and keys_released: a tap that began and ended between two
+       updates is in both and not in buttons. What a controller holds as it
+       connects is not pressed */
+    struct { uint8_t on, style; uint16_t buttons; float lx, ly, rx, ry, lt, rt; uint32_t seq; uint64_t id; uint16_t pressed, released; } controller[8];
 } nshvc_input;
 
 #define NSHVC_KEY_HELD(in, k)     (((in)->keys[(k) >> 5] >> ((k) & 31)) & 1u)

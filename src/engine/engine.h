@@ -23,6 +23,7 @@ void eng_jobs_stop(void);
 struct host_event;
 void eng_input_start(const char *replay_path);
 void eng_input_event(const struct host_event *e);
+void eng_input_look(void);
 void eng_input_sample(nshvc_input *in, uint64_t n, int headless);
 
 /* the screen last drawn (picture.c) */
