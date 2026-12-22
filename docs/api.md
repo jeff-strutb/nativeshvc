@@ -1,4 +1,4 @@
-# The native engine's API, version 6.27
+# The native engine's API, version 6.28
 
 **Status: released and in use. `docs/contract.md` holds the stability rules.** `native-engine-plan.md` records how the engine was planned and what has been run.
 
@@ -28,6 +28,8 @@ typedef struct nshvc_game {
     nshvc_music music;          /* the game's music code (section 6); zeroed if none */
     float window_aspect;        /* the window's shape when it opens, width over height; 0: 4:3 */
     int   save_in_game_folder;  /* (6.12) 1: saves in the game's own folder where the host can (section 8); 0: the system's */
+    uint32_t run_ahead;         /* (6.28) the most updates the game may be run ahead for the picture, and what it starts with (section 1.1); 0: never */
+    void (*ahead)(const nshvc_input *input);    /* (6.28) a step ahead; NULL: update */
 } nshvc_game;
 
 int nshvc_run(const nshvc_game *game, int argc, char **argv);   /* returns at exit */
@@ -47,6 +49,71 @@ int nshvc_run(const nshvc_game *game, int argc, char **argv);   /* returns at ex
 - `nshvc_updates()` returns the number of updates since `init`, and `nshvc_seconds()` returns real time, for a game that
   wants them. Using real time in game logic makes it non-deterministic, which is the game's own choice (principle 8).
 - `nshvc_quit()` ends the run once the current call to the game returns.
+
+### 1.1 Run-ahead (6.28)
+
+```c
+void nshvc_ahead_keep(void *p, size_t bytes, const char *name);
+void nshvc_ahead_keep_calls(void (*save)(void), void (*restore)(void));
+void nshvc_ahead_log(void *p, size_t bytes);
+void nshvc_ahead_set(uint32_t steps);
+uint32_t nshvc_ahead(void);
+int nshvc_ahead_stop(void);
+```
+
+A game that answers a press some updates after it reads it, or that draws between its last two updates, can show the answer
+sooner: once the updates due have run, the engine saves the game's state, steps the game `run_ahead` updates on with the
+same devices held, and `draw` draws that world. Before the next real update all of it is put back. The real game is the same
+with and without it; only the picture is ahead. A game that sets nothing runs as before 6.28.
+
+**How many.** The updates between a press and the picture that shows it, less one, is the most that helps: count them with
+`--input` and `--shots`. A game that answers in the update that reads the press, and draws its newest state, gains nothing.
+When the devices change, the steps ahead guessed wrong and the next picture is corrected, by at most `run_ahead` updates:
+more steps correct further. `run_ahead` is at most `NSHVC_AHEAD_MOST` (8). `nshvc_ahead_set` changes the number while the game
+runs, up to `run_ahead`, from the next update on: a player's setting, say.
+
+**What the game gives.** Only the game knows what its state is, so it says, and what it leaves out goes wrong:
+
+- `nshvc_ahead_keep` names memory its updates change: once for each piece, in `init` or before `nshvc_run`; again with its new
+  size when it has grown where it is; with 0 bytes when it is no longer to be kept (before it is freed or moved). It is
+  copied out and in around every run of steps, so 1 MB of it is 1 MB copied twice an update.
+- `nshvc_ahead_log` is for memory too large to copy whole: called before each write to it, it notes those bytes in a step ahead
+  and does nothing in a real update.
+- `nshvc_ahead_keep_calls` is for state the game saves and puts back itself. They run after the kept memory is saved, and after
+  it and the engine's objects are put back.
+- `ahead`, where a step is not the whole of `update`: a game leaves its menus and settings out of it.
+- `nshvc_ahead_stop`, called where a step must not go on (a level's load, reading files, freeing memory): in a step ahead it
+  returns 1, the game returns at once, and that picture is the real update's. In a real update it returns 0.
+
+**What the engine does.** In a step ahead:
+
+| | |
+|---|---|
+| The devices | As the real update had them held; nothing newly pressed or let go, no movement or wheel, no typed text |
+| Tiles, maps, images, meshes, the palette, overlays, draw lists | Written as usual, and put back with the real world |
+| Tiles, maps, images, meshes, lists and samples made | Their ids go back, and the real update's get the same ones (not where `draw` made one of that kind meanwhile: its own stays, and so do theirs) |
+| `nshvc_music_send`, `nshvc_save_write`, `nshvc_save_delete`, `nshvc_quit`, `nshvc_pause`, `nshvc_full_screen`, `nshvc_text_input`, `nshvc_sound_limits_set` | Do nothing: the real update does them |
+| `nshvc_updates()` | The world's own count, in the steps and in `draw`: what the real update at that place will see |
+
+The GPU's objects cannot be read back, so for a game with `run_ahead` the engine keeps a copy in memory of each one's contents.
+No steps run while the game is paused, and `shutdown` has the real world.
+
+**What the game keeps to:**
+
+- `draw` is no part of it: what `draw` writes to an object is not put back, and what it changes in kept memory is lost.
+  So an object is written by the updates or by `draw`, not both, and art that changes now and then is written in the update that
+  changes it. A game that marks art changed in an update and writes it in `draw` marks it again in its `restore`.
+- An update waits for the jobs it begins (section 2): a job still running would write into memory being saved.
+- An image a list is drawn into (`nshvc_draw_list_to_image`) is drawn each picture; its drawn contents are not put back.
+- A step ahead frees no memory that is kept or that kept memory points to.
+
+**Checking it.** `--ahead-check` holds each real update against the step ahead that guessed it, wherever the devices did not
+change: the kept memory must come out the same. It prints the first byte of each piece that differs, by the name given, and
+the run exits 1. A variable left out shows there once it changes anything kept. So does anything an update reads that is
+not the game's state (real time, word from the music code), which is a wrong guess and no fault. `--state FILE` writes a hash of the
+kept memory after each real update, and `--ahead N` starts with N steps (no more than `run_ahead`), so a run with `--ahead 0` and one
+without it can be compared; memory that holds pointers differs from run to run and cannot be compared so. `nshvc_profile`'s
+`ahead_ms` is what the save and the steps cost. `tests/scenes/ahead.py` checks the engine's own part.
 
 ## 2. Threads and jobs
 
@@ -810,7 +877,7 @@ compare.
 
 ## 11. Stability rules
 
-- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.27: 6.27 adds `pressed` and `released` to `nshvc_input.controller[]` (section 7): the buttons gone down and gone up since the last update, however short the tap. 6.26 adds `whole_map` to `nshvc_mode7` (section 3.4): Mode 7's plane is the whole map, of any size, where it was the first 128 x 128 tiles; 0 the plane as before. 6.25 adds `nshvc_picture_lists` and `NSHVC_PICTURE_LISTS` (section 3.8): a picture of a game's own draw lists alone, each drawn over the one before, with nothing of the console's picture model; a picture that does not call it is drawn as before. 6.24 adds `mix` to `nshvc_music` and `NSHVC_SOUND_HZ` (section 6.2): a game's own sound as plain PCM, mixed with the voices' output, the voices not run until one is keyed on or the echo is heard. 6.23 keeps two pictures in flight: the render thread asks for the next picture as it takes one, so the game's update and draw of picture N+1 run while N is recorded and on the GPU, and each renderer keeps two frames' buffers (and on Metal writes a texture with a blit from the frame's own upload buffer, in order on the GPU) where it kept one, Direct3D 12 waiting for the frame two before rather than the last; `nshvc_picture_read` waits for every picture sent to be drawn, and headless runs give the same pictures as before; nothing of the API changes. 6.22 makes the fragment stages cheaper with the same pictures: a game's shader (section 4) works out the pixel's palette version once, where its image is indexed, not in each `nshvc_image` call (a shader that reads a header of words texel by texel made a copy of that lookup for each read), the engine's draw-list program does the same once a pixel rather than once a texel, and the colour maths takes a short path where no hires row, no dimming and no other screen's pixel is involved; nothing of the API changes. 6.21 draws a reversed (`NSHVC_DEPTH_NEAR_1`) list with a depth of its own in the picture's own pass where it is shown on the main screen alone at the picture's samples, not in a window-sized target of its own (section 4), and makes the picture's depth 32-bit float on Vulkan (where the device has it) and Direct3D 12 and 11 as it is on Metal; nothing of the API changes. 6.20 gives the picture 4 samples a pixel where the GPU has them, not 8 (an integrated GPU on battery spent most of a picture moving 8x samples), and does not draw a sub screen that shows only its backdrop, the fixed colour (no layer or sprites on it, not hires), taking the fixed colour unhalved as the SNES does there; nothing of the API changes. 6.19 adds a Direct3D 11 renderer on Windows, built into the same program as Direct3D 12, which opens where Direct3D 12 cannot (no Direct3D 12 on the system, or no GPU of feature level 11_0 for it; `NSHVC_D3D=11` opens it alone, `NSHVC_D3D=12` Direct3D 12 alone), and `NAME.hlsl50` among a game's compiled shaders (section 4); nothing of the API changes. 6.17 compiles a game's Metal shaders as the game is built (a Metal library, `NAME.metallib`, beside the source; section 4), which the Metal renderer loads with nothing compiled at run time; a package with the source only is compiled as before. 6.16 added `nshvc_draw_list_to_image` (a draw list drawn into a full-colour image on the GPU, section 4), and made every full-colour image one the GPU can draw into. 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
+- `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.28: 6.28 adds run-ahead (section 1.1): `run_ahead` and `ahead` in `nshvc_game`, the `nshvc_ahead_*` calls, `ahead_ms` in `nshvc_profile`, and `--ahead`, `--state` and `--ahead-check`; a game that does not set `run_ahead` runs as before. 6.27 adds `pressed` and `released` to `nshvc_input.controller[]` (section 7): the buttons gone down and gone up since the last update, however short the tap. 6.26 adds `whole_map` to `nshvc_mode7` (section 3.4): Mode 7's plane is the whole map, of any size, where it was the first 128 x 128 tiles; 0 the plane as before. 6.25 adds `nshvc_picture_lists` and `NSHVC_PICTURE_LISTS` (section 3.8): a picture of a game's own draw lists alone, each drawn over the one before, with nothing of the console's picture model; a picture that does not call it is drawn as before. 6.24 adds `mix` to `nshvc_music` and `NSHVC_SOUND_HZ` (section 6.2): a game's own sound as plain PCM, mixed with the voices' output, the voices not run until one is keyed on or the echo is heard. 6.23 keeps two pictures in flight: the render thread asks for the next picture as it takes one, so the game's update and draw of picture N+1 run while N is recorded and on the GPU, and each renderer keeps two frames' buffers (and on Metal writes a texture with a blit from the frame's own upload buffer, in order on the GPU) where it kept one, Direct3D 12 waiting for the frame two before rather than the last; `nshvc_picture_read` waits for every picture sent to be drawn, and headless runs give the same pictures as before; nothing of the API changes. 6.22 makes the fragment stages cheaper with the same pictures: a game's shader (section 4) works out the pixel's palette version once, where its image is indexed, not in each `nshvc_image` call (a shader that reads a header of words texel by texel made a copy of that lookup for each read), the engine's draw-list program does the same once a pixel rather than once a texel, and the colour maths takes a short path where no hires row, no dimming and no other screen's pixel is involved; nothing of the API changes. 6.21 draws a reversed (`NSHVC_DEPTH_NEAR_1`) list with a depth of its own in the picture's own pass where it is shown on the main screen alone at the picture's samples, not in a window-sized target of its own (section 4), and makes the picture's depth 32-bit float on Vulkan (where the device has it) and Direct3D 12 and 11 as it is on Metal; nothing of the API changes. 6.20 gives the picture 4 samples a pixel where the GPU has them, not 8 (an integrated GPU on battery spent most of a picture moving 8x samples), and does not draw a sub screen that shows only its backdrop, the fixed colour (no layer or sprites on it, not hires), taking the fixed colour unhalved as the SNES does there; nothing of the API changes. 6.19 adds a Direct3D 11 renderer on Windows, built into the same program as Direct3D 12, which opens where Direct3D 12 cannot (no Direct3D 12 on the system, or no GPU of feature level 11_0 for it; `NSHVC_D3D=11` opens it alone, `NSHVC_D3D=12` Direct3D 12 alone), and `NAME.hlsl50` among a game's compiled shaders (section 4); nothing of the API changes. 6.17 compiles a game's Metal shaders as the game is built (a Metal library, `NAME.metallib`, beside the source; section 4), which the Metal renderer loads with nothing compiled at run time; a package with the source only is compiled as before. 6.16 added `nshvc_draw_list_to_image` (a draw list drawn into a full-colour image on the GPU, section 4), and made every full-colour image one the GPU can draw into. 6.15 added `offset_per_tile_own` 2 (offset-per-tile from a table of the layer's own, the screen's first offset column taking an entry too, from the table's column c for offset column c), 1 and 0 as before. 6.14.1 fixed a sprite's `y_sub` and `x_sub` where a per-line value cuts the picture into strips (a line of dark pixels along the first row of each strip, the fraction's share of it, across a sprite of several pieces: the piece was moved by its fraction after it was kept to the strip's rectangle, and is now moved first). 6.14 added `offset_per_tile_own` in `nshvc_layer` (offset-per-tile from a table of the layer's own, not read through BG3), 0 the scheme as before. 6.13 added a brightness between levels (`brightness_sub` in `nshvc_screen`, `NSHVC_LINE_BRIGHTNESS_SUB`), 0 the brightness as before. 6.12 added `save_in_game_folder` in `nshvc_game` and `nshvc_save_in_game_folder` (saves in the game's own folder; section 8), 0 the system's folder as before. 6.11 added `seq` and `id` to each controller in `nshvc_input`, with indices that stay with a controller while it is connected and, on Windows and Linux, the controllers beyond XInput and the xpad driver. 6.10 added places between pixels (`x_sub`, `y_sub` in `nshvc_sprite`, `scroll_x_sub`, `scroll_y_sub` in `nshvc_layer` and `nshvc_mode7`, `NSHVC_LINE_SCROLL_X_SUB`, `NSHVC_LINE_SCROLL_Y_SUB`), each 0 the place as before. 6.9 added `scale` to `nshvc_display`. 6.8 widened `nshvc_sprite.palette` to 32 bits and let the palette grow past entry 255 (`nshvc_palette_write`, `nshvc_palette_write_rgb`, `NSHVC_LINE_PALETTE` + entry), for sprite palettes 8 and up. 6.7 added `blank_hides_sprites` in `nshvc_limits`, and fixed offset-per-tile, which was applied on lines a line change had put in a mode without it (0, 1, 3, 5, 7). 6.6 added `nshvc_voice_sample`. 6.5 added `nshvc_full_screen` and `full_screen`, `full_screen_switch` in `nshvc_display`. 6.4 added `nshvc_pixel()` to a game's shader. 6.1 added `nshvc_sprites_interlace`, 6.2 instanced meshes (`nshvc_mesh_create`, `nshvc_mesh_write`, `nshvc_draw_mesh`), 6.3 a draw list's depth state (`nshvc_draw_state_set`, `nshvc_draw_depth_own`). 6.0 draws the picture
 natively (section 3): the renderer is new, and these calls change. `nshvc_vertex` has `z` and `w`, and its `colour` is
 0xAARRGGBB, no longer a palette index; `nshvc_draw_samples` is kept, as 4.7 had it, with the cost above for a list with fewer samples than the picture's; `NSHVC_FILL_EXACT` puts vertices on the list's whole pixels; a game's shader returns alpha as
 coverage; `nshvc_picture_read` and `--shots` give the picture at the window's size. 5.0 reported each input device as itself and nothing more: `nshvc_input` lost the SNES pad, mouse and gun fields, and `nshvc_players`, the `nshvc_control_*` calls, `nshvc_source` and the engine's on-screen touch controls are gone; `pointer.dx` and `dy`, `nshvc_key_name`, `nshvc_controller_name`, `nshvc_controller_label` and `nshvc_window_to_picture` are new, and `--input` replays devices. Within 4: 4.1 added `nshvc_sprites_show` and its two line fields; 4.2 `aspect` in `nshvc_screen`; 4.3 the `show_*` fields and `window_aspect` in `nshvc_game`; 4.4 `nshvc_echo_writes`; 4.5 the devices themselves in `nshvc_input`; 4.6 controller bindings; 4.7 `nshvc_draw_samples`, and draw lists smooth at their edges by default.
@@ -873,6 +940,7 @@ coverage; `nshvc_picture_read` and `--shots` give the picture at the window's si
 | `x_sub`, `y_sub`, `scroll_x_sub`, `scroll_y_sub`, `NSHVC_LINE_SCROLL_X_SUB`, `_Y_SUB` | Places between pixels, in 256ths, for pictures drawn between updates; the console's rules by the whole place | 6.10 |
 | `nshvc_input.controller[].seq`, `.id` | Which controller is at an index: its identity and a count of changes there; indices stay with a controller while it is connected | 6.11 |
 | `nshvc_input.controller[].pressed`, `.released` | A controller's buttons gone down and gone up since the last update, however short the tap | 6.27 |
+| `nshvc_game`'s `run_ahead` and `ahead`, `nshvc_ahead_keep`, `_keep_calls`, `_log`, `_set`, `_stop`, `nshvc_ahead` | The game stepped past the real update for the picture and put back, so a press is seen sooner; off unless asked for | 6.28 |
 | `save_in_game_folder`, `nshvc_save_in_game_folder` | Saves in the game's own folder, so a copied game carries its records; the system's folder is the default and the fallback | 6.12 |
 | `brightness_sub`, `NSHVC_LINE_BRIGHTNESS_SUB` | A brightness between the 16 levels, in 256ths, for fades drawn between updates; the console's dimming at each level, mixed | 6.13 |
 | `nshvc_draw_list_to_image` | A draw list drawn into one of the game's full-colour images on the GPU, which later drawing reads, for effects of several passes | 6.16 |

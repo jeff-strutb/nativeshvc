@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 27
+#define NSHVC_VERSION_MINOR 28
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -117,7 +117,12 @@ typedef struct nshvc_game {
     nshvc_music music;          /* the game's music code; zeroed if none */
     float window_aspect;        /* the window's shape when it opens, width over height; 0: 4:3 */
     int   save_in_game_folder;  /* (6.12) 1: keep saves in the game's own folder where the host can (docs/api.md section 8); 0: the system's */
+    /* (6.28) run-ahead: the most updates the game may be stepped past the real one for the picture (NSHVC_AHEAD_MOST
+       at most), and what it starts with; 0: never. Every state its updates change is then kept (nshvc_ahead_keep) */
+    uint32_t run_ahead;
+    void (*ahead)(const nshvc_input *input);    /* (6.28) a step ahead; NULL: update */
 } nshvc_game;
+#define NSHVC_AHEAD_MOST 8
 
 /* Runs the game; returns at exit with the process's status.
  *   --headless       no window and no real time: one update, then one draw
@@ -125,6 +130,9 @@ typedef struct nshvc_game {
  *   --input FILE     the devices by update number (docs/api.md section 4)
  *   --shots DIR      each picture, as DIR/NNNNNN.ppm
  *   --sound FILE     the sound: 16-bit stereo at 32,040 Hz (headless)
+ *   --ahead N        (6.28) N steps ahead to start with, no more than the game's run_ahead
+ *   --state FILE     (6.28) a hash of the kept memory after each real update
+ *   --ahead-check    (6.28) each real update held against the step ahead that guessed it; exits 1 if any differ
  *   --inspect FILE   what the game feeds the engine, each time F12 is pressed */
 int nshvc_run(const nshvc_game *game, int argc, char **argv);
 
@@ -132,6 +140,24 @@ uint64_t nshvc_updates(void);   /* updates since init */
 double   nshvc_seconds(void);   /* real time since init */
 void     nshvc_quit(void);      /* end the run after the current call returns */
 void     nshvc_pause(int on);   /* the engine stops calling update; draw goes on */
+
+/* ---- run-ahead (6.28): docs/api.md section 1.1 --------------------------------------- */
+
+/* memory the game's updates change: saved before the steps ahead and put back before the next real update. Once for each,
+   from init or before nshvc_run; again with another size when it has grown; 0 bytes: no longer kept. `name` (kept, not
+   copied; or NULL) is for --ahead-check */
+void nshvc_ahead_keep(void *p, size_t bytes, const char *name);
+/* state the game saves and puts back itself, after the kept memory in both */
+void nshvc_ahead_keep_calls(void (*save)(void), void (*restore)(void));
+/* before a step ahead writes memory too large to keep whole: these bytes are put back; nothing in a real update */
+void nshvc_ahead_log(void *p, size_t bytes);
+/* the steps ahead from the next update on, up to nshvc_game.run_ahead; 0: none */
+void nshvc_ahead_set(uint32_t steps);
+/* the step ahead that is running, from 1; 0 in a real update, and in draw */
+uint32_t nshvc_ahead(void);
+/* for what must not be run ahead (a level's load): in a step ahead, 1, and the picture is of the real update instead; the
+   game returns at once. 0 in a real update */
+int nshvc_ahead_stop(void);
 
 /* ---- sound: docs/api.md section 6 --------------------------------------------------- */
 
@@ -178,6 +204,7 @@ typedef struct nshvc_profile {
     double audio_ms;                /* the audio thread over the last second, per second of sound */
     struct { const char *name; double ms; } zones[NSHVC_PROFILE_ZONES];
     uint32_t zone_count;
+    double ahead_ms;                /* (6.28) the game thread, running ahead: the save and the steps */
 } nshvc_profile;
 void nshvc_profile_begin(const char *zone);
 void nshvc_profile_end(void);

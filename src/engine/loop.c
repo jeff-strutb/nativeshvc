@@ -16,6 +16,9 @@
  * slow for the update rate catches up on at most MAX_BACKLOG_NS of real time;
  * older time is dropped, so it runs slower instead of falling further behind.
  *
+ * A game may be run ahead (6.28, ahead.c): once the updates due have run, it is
+ * stepped on for the picture, and put back before its next update.
+ *
  * Headless, real time is not used at all: one update, then one draw, the
  * next update while that picture is drawn; every picture drawn and shot in
  * order, so the shots are the same however the two threads run.
@@ -37,7 +40,8 @@
 static nshvc_game game;
 static int headless;
 static uint64_t max_updates = UINT64_MAX;
-static const char *sound_path, *input_path, *inspect_path, *shots_dir;
+static const char *sound_path, *input_path, *inspect_path, *shots_dir, *state_path;
+static int ahead_asked = -1, ahead_check;
 
 /* the game thread's own */
 static uint64_t updates;
@@ -73,7 +77,8 @@ static void ask_quit(void)
 
 /* ---- calls for the game ---- */
 
-uint64_t nshvc_updates(void) { return eng_on("nshvc_updates", ENG_GAME) ? updates : 0; }
+/* the world's own count: past the real one by the steps it is ahead */
+uint64_t nshvc_updates(void) { return eng_on("nshvc_updates", ENG_GAME) ? updates + eng_ahead_done() : 0; }
 
 double nshvc_seconds(void)
 {
@@ -84,13 +89,13 @@ double nshvc_seconds(void)
 
 void nshvc_quit(void)
 {
-    if (eng_on("nshvc_quit", ENG_GAME))
+    if (eng_on("nshvc_quit", ENG_GAME) && !eng_ahead)
         atomic_store(&quit_asked, 1);
 }
 
 void nshvc_pause(int on)
 {
-    if (!eng_on("nshvc_pause", ENG_GAME))
+    if (!eng_on("nshvc_pause", ENG_GAME) || eng_ahead)
         return;
     on = on != 0;
     if (on == paused)
@@ -133,13 +138,13 @@ nshvc_display nshvc_display_info(void)
    (full_screen_asked: -1 nothing asked, else on, kept until switched) */
 void nshvc_full_screen(int on)
 {
-    if (eng_on("nshvc_full_screen", ENG_GAME) && host_full_screen_switch())
+    if (eng_on("nshvc_full_screen", ENG_GAME) && !eng_ahead && host_full_screen_switch())
         atomic_store(&full_screen_asked, on != 0);
 }
 
 void nshvc_text_input(int on)
 {
-    if (eng_on("nshvc_text_input", ENG_GAME))
+    if (eng_on("nshvc_text_input", ENG_GAME) && !eng_ahead)
         host_text_input(on);
 }
 
@@ -328,6 +333,7 @@ nshvc_profile nshvc_profile_frame(void)
     r.update_ms = last_update_ms;
     r.draw_ms = last_draw_ms;
     r.engine_ms = last_engine_ms;
+    r.ahead_ms = eng_ahead_ms();
     host_mutex_lock(hs_lock);
     r.render_ms = render_ms;
     host_mutex_unlock(hs_lock);
@@ -385,15 +391,25 @@ const uint32_t *nshvc_picture_read(int *width, int *height)
 }
 
 
+static nshvc_input in;          /* the last real update's */
+
 static void one_update(void)
 {
-    nshvc_input in;
     uint64_t t;
+    eng_ahead_back();
     eng_input_sample(&in, updates, headless);
     t = host_ticks_ns();
     game.update(&in);
     last_update_ms = (double)(host_ticks_ns() - t) / 1e6;
+    eng_ahead_updated(&in, updates);
     updates++;
+}
+
+/* the world run ahead for the picture, once the updates due have run: not while paused, and not past the end */
+static void run_ahead(void)
+{
+    if (!paused && !atomic_load(&quit_asked))
+        eng_ahead_run(&in);
 }
 
 static void one_draw(float between)
@@ -436,6 +452,7 @@ static void run_headless(void)
 {
     while (!ended() && wait_for_render()) {
         one_update();
+        run_ahead();
         eng_sound_advance(updates, game.update_hz);
         one_draw(0);
     }
@@ -465,8 +482,11 @@ static void run_live(void)
                 base_n = updates;
                 base_ns = now - MAX_BACKLOG_NS;
             }
+            uint64_t before = updates;
             while (DUE(updates) <= now && !ended())
                 one_update();
+            if (updates != before)
+                run_ahead();
         }
         host_mutex_lock(hs_lock);
         if (hs_updates != updates) {
@@ -527,6 +547,7 @@ static void game_thread(void *arg)
     else
         run_live();
     eng_sound_stop();
+    eng_ahead_back();
     if (game.shutdown)
         game.shutdown();
     ask_quit();
@@ -556,6 +577,10 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
                 call);
         return 2;
     }
+    if (g->run_ahead > NSHVC_AHEAD_MOST) {
+        fprintf(stderr, "nativeshvc: %s: run_ahead %u: %d at most\n", call, g->run_ahead, NSHVC_AHEAD_MOST);
+        return 2;
+    }
     game = *g;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless"))
@@ -570,6 +595,12 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
             inspect_path = argv[++i];
         else if (!strcmp(argv[i], "--shots") && i + 1 < argc)
             shots_dir = argv[++i];
+        else if (!strcmp(argv[i], "--state") && i + 1 < argc)
+            state_path = argv[++i];
+        else if (!strcmp(argv[i], "--ahead") && i + 1 < argc)
+            ahead_asked = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ahead-check"))
+            ahead_check = 1;
     }
 
     host_set_app_name(game.id, game.title ? game.title : game.id);
@@ -579,6 +610,7 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
     game_wake = host_cond_new();
     render_wake = host_cond_new();
     host_window_watch(window_changed);
+    eng_ahead_start(&game, ahead_asked, state_path, ahead_check);
     eng_jobs_start();
     eng_inspect_start(inspect_path);
     eng_input_start(input_path);
@@ -645,5 +677,5 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
     if (!headless)
         host_window_close();
     host_shutdown();
-    return 0;
+    return eng_ahead_end();
 }

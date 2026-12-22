@@ -415,7 +415,7 @@ int nshvc_window_to_picture(float x, float y, int32_t *picture_x, int32_t *pictu
 uint32_t nshvc_text_read(char *buffer, uint32_t max)
 {
     uint32_t n;
-    if (!eng_on("nshvc_text_read", ENG_GAME))
+    if (!eng_on("nshvc_text_read", ENG_GAME) || eng_ahead)    /* what was typed is the real update's */
         return 0;
     host_mutex_lock(lock);
     n = ntyped < max ? ntyped : max;

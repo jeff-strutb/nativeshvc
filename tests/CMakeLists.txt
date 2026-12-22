@@ -45,3 +45,6 @@ set_target_properties(sprite_y_sub PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_B
 add_executable(to_image scenes/to_image.c)
 target_link_libraries(to_image PRIVATE nshvc)
 set_target_properties(to_image PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+add_executable(ahead scenes/ahead.c)
+target_link_libraries(ahead PRIVATE nshvc)
+set_target_properties(ahead PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)

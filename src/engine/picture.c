@@ -127,13 +127,138 @@ uint8_t *eng_texture_write(rr_frame *f, uint32_t id, uint32_t x, uint32_t y, uin
     return f->upload + at;
 }
 
+/* ---- run-ahead (6.28, ahead.c) ----
+   The GPU's objects have no read back, so for a game that may run ahead each object's contents are kept here as written
+   (its texels, entries or vertices); what a step ahead replaces is noted, and written again when the real world is put
+   back. The objects steps ahead make are the last of their kind: their ids go back too, and the next made there, the real
+   update's, is the one left if it is made the same. */
+enum { ART_TILES, ART_MAP, ART_IMAGE, ART_MESH, ART_KINDS, ART_LIST = ART_KINDS, ART_PALETTE, ART_OVERLAY };
+static uint8_t *art_of[ART_KINDS][ENG_OBJECTS];
+static uint32_t ahead_from[ART_KINDS + 1];      /* the first of a kind the steps ahead made, or 0 */
+static uint32_t left_to[ART_KINDS];             /* one past the last id left empty by them */
+
+typedef struct { int kind; uint32_t id, x, y, w, h; size_t at; } Undo;
+static Undo *undos;
+static size_t nundos, cap_undos;
+static uint8_t *undo_data;
+static size_t undo_used, cap_undo_data;
+
+/* the id for a new object. One draw makes past those of the steps ahead is the game's to keep: none of that kind go back */
+static uint32_t art_id(int kind, uint32_t *next)
+{
+    if (eng_ahead && !ahead_from[kind])
+        ahead_from[kind] = *next;
+    else if (!eng_ahead)
+        ahead_from[kind] = 0;
+    return (*next)++;
+}
+
+/* an object newly made: its copy, empty as it is */
+static void art_new(int kind, uint32_t id, size_t bytes)
+{
+    if (!eng_ahead_may())
+        return;
+    free(art_of[kind][id]);
+    if (!(art_of[kind][id] = (uint8_t *)calloc(bytes, 1))) {
+        eng_report("nativeshvc", "no memory for a copy of %zu bytes to run ahead", bytes);
+        exit(70);
+    }
+}
+
+/* whether a write to an object is put back: a step ahead's, and draw's to an object the steps made, which is left empty */
+static int art_undone(int kind, uint32_t id) { return eng_ahead || (ahead_from[kind] && id >= ahead_from[kind]); }
+
+/* notes what a step ahead is about to replace; the bytes to fill with it */
+static uint8_t *undo_note(int kind, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, size_t bytes)
+{
+    Undo *u;
+    undo_used = (undo_used + 7) & ~(size_t)7;
+    undos = (Undo *)grow(undos, &cap_undos, nundos + 1, sizeof *undos);
+    undo_data = (uint8_t *)grow(undo_data, &cap_undo_data, undo_used + bytes, 1);
+    u = &undos[nundos++];
+    u->kind = kind;
+    u->id = id;
+    u->x = x;
+    u->y = y;
+    u->w = w;
+    u->h = h;
+    u->at = undo_used;
+    undo_used += bytes;
+    return undo_data + u->at;
+}
+
+/* a write of rows of `row` bytes, `from` in the copy and `pitch` apart, from `in`: the copy brought up to it */
+static void art_write(int kind, uint32_t id, uint32_t x, uint32_t y, uint32_t w, uint32_t h, size_t from, size_t row, size_t rows, size_t pitch,
+                      const void *in)
+{
+    uint8_t *art = art_of[kind][id], *old;
+    size_t k;
+    if (!art)
+        return;
+    art += from;
+    if (art_undone(kind, id)) {
+        old = undo_note(kind, id, x, y, w, h, row * rows);
+        for (k = 0; k < rows; k++)
+            memcpy(old + k * row, art + k * pitch, row);
+    }
+    for (k = 0; k < rows; k++)
+        memcpy(art + k * pitch, (const uint8_t *)in + k * row, row);
+}
+
+/* a draw list as it was before a step ahead first changed it; its buffers go round between the two */
+static struct { int held; eng_list was; } list_was[ENG_LISTS];
+
+/* a step ahead is about to change a list (`whole`: to empty it). A list is one thread's at a time, as its filling is */
+static void list_hold(uint32_t id, int whole)
+{
+    eng_list *l = &eng_lists_of[id], t;
+    if (!eng_ahead || list_was[id].held || (ahead_from[ART_LIST] && id >= ahead_from[ART_LIST]))
+        return;
+    t = list_was[id].was;
+    list_was[id].was = *l;
+    list_was[id].held = 1;
+    l->v = t.v;
+    l->cap_v = t.cap_v;
+    l->cmd = t.cmd;
+    l->cap_c = t.cap_c;
+    l->mw = t.mw;
+    l->cap_mw = t.cap_mw;
+    if (whole)
+        return;
+    t = list_was[id].was;
+    l->v = (nshvc_vertex *)grow(l->v, &l->cap_v, t.nv, sizeof *l->v);
+    l->cmd = (eng_list_cmd *)grow(l->cmd, &l->cap_c, t.nc, sizeof *l->cmd);
+    l->mw = (float *)grow(l->mw, &l->cap_mw, t.nmw, sizeof *l->mw);
+    if (t.nv)
+        memcpy(l->v, t.v, t.nv * sizeof *l->v);
+    if (t.nc)
+        memcpy(l->cmd, t.cmd, t.nc * sizeof *l->cmd);
+    if (t.nmw)
+        memcpy(l->mw, t.mw, t.nmw * sizeof *l->mw);
+}
+
+/* a list as one just made, its buffers kept */
+static void list_empty(eng_list *l)
+{
+    eng_list e;
+    memset(&e, 0, sizeof e);
+    e.v = l->v;
+    e.cap_v = l->cap_v;
+    e.cmd = l->cmd;
+    e.cap_c = l->cap_c;
+    e.mw = l->mw;
+    e.cap_mw = l->cap_mw;
+    e.samples = 8;
+    *l = e;
+}
+
 /* ---- objects ---- */
 nshvc_tiles nshvc_tiles_create(uint8_t bpp, uint32_t count, uint8_t tpp)
 {
     static const char call[] = "nshvc_tiles_create";
     nshvc_tiles r = { 0 };
     eng_tiles *o;
-    uint32_t s, most_rows, rows;
+    uint32_t s, most_rows, rows, cols;
     if (!eng_on(call, ENG_GAME))
         return r;
     if ((bpp != 2 && bpp != 4 && bpp != 8) || !count || !tpp || tpp > 16 || eng_ntiles == ENG_OBJECTS) {
@@ -149,16 +274,19 @@ nshvc_tiles nshvc_tiles_create(uint8_t bpp, uint32_t count, uint8_t tpp)
         return r;
     }
     o = &eng_tiles_of[eng_ntiles];
-    o->cols = count < 16 ? count : 16;
-    if ((count + o->cols - 1) / o->cols > most_rows)
-        o->cols = (count + most_rows - 1) / most_rows;
-    rows = (count + o->cols - 1) / o->cols;
-    if (o->cols * s > MAX_SIDE) {
+    cols = count < 16 ? count : 16;
+    if ((count + cols - 1) / cols > most_rows)
+        cols = (count + most_rows - 1) / most_rows;
+    rows = (count + cols - 1) / cols;
+    if (cols * s > MAX_SIDE) {
         eng_report(call, "%u tiles of %u texels a side", count, s);
         return r;
     }
-    r.id = eng_ntiles++;
+    r.id = art_id(ART_TILES, &eng_ntiles);
+    if (r.id < left_to[ART_TILES] && o->bpp == bpp && o->count == count && o->tpp == tpp)
+        return r;
     o->tex = eng_texture_id();
+    o->cols = cols;
     o->count = count;
     o->bpp = bpp;
     o->tpp = tpp;
@@ -171,51 +299,14 @@ nshvc_tiles nshvc_tiles_create(uint8_t bpp, uint32_t count, uint8_t tpp)
         exit(70);
     }
     eng_texture_create(&frames[cur], o->tex, o->cols * s, rows * s, RR_R8U, 0);
+    art_new(ART_TILES, r.id, (size_t)count * s * s);
     return r;
 }
 
-void nshvc_tiles_write(nshvc_tiles t, uint32_t first, const void *data, uint32_t count, nshvc_tile_format f)
+/* tiles written, a byte a texel, a tile after the other */
+static void tiles_put(eng_tiles *o, uint32_t first, uint32_t count, const uint8_t *tmp)
 {
-    static const char call[] = "nshvc_tiles_write";
-    static uint8_t *tmp;
-    static size_t cap;
-    eng_tiles *o;
-    const uint8_t *in = (const uint8_t *)data;
-    uint32_t s, tb, n, a;
-    if (!eng_on(call, ENG_GAME))
-        return;
-    if (!t.id || t.id >= eng_ntiles || !data || (uint64_t)first + count > eng_tiles_of[t.id].count) {
-        eng_report(call, "tile set %u, first %u, count %u", t.id, first, count);
-        return;
-    }
-    if (!count)
-        return;                         /* no tiles: nothing written */
-    o = &eng_tiles_of[t.id];
-    if ((f == NSHVC_TILES_PLANAR || f == NSHVC_TILES_MODE7) && o->tpp != 1) {
-        eng_report(call, "the SNES's planar and Mode 7 formats have one texel a pixel");
-        return;
-    }
-    s = 8u * o->tpp;
-    tb = s * s;
-    tmp = (uint8_t *)grow(tmp, &cap, (size_t)count * tb, 1);
-    if (f != NSHVC_TILES_PLANAR) {
-        memcpy(tmp, in, (size_t)count * tb);
-    } else {
-        for (n = 0; n < count; n++) {
-            uint32_t y, x, p;
-            for (y = 0; y < 8; y++)
-                for (x = 0; x < 8; x++) {
-                    uint32_t v = 0;
-                    for (p = 0; p < o->bpp; p++) {
-                        /* planes in pairs: 16 bytes a pair, two bytes a row */
-                        uint8_t byte = in[(p / 2) * 16 + y * 2 + (p & 1)];
-                        v |= (uint32_t)((byte >> (7 - x)) & 1) << p;
-                    }
-                    tmp[n * 64 + y * 8 + x] = (uint8_t)v;
-                }
-            in += o->bpp * 8u;
-        }
-    }
+    uint32_t s = 8u * o->tpp, tb = s * s, n, a;
     /* each tile's class over all its texels, for the layers that draw only the tiles that need it */
     for (n = 0; n < count; n++) {
         const uint8_t *tx = tmp + (size_t)n * tb;
@@ -251,6 +342,52 @@ void nshvc_tiles_write(nshvc_tiles t, uint32_t first, const void *data, uint32_t
     o->gen++;
 }
 
+void nshvc_tiles_write(nshvc_tiles t, uint32_t first, const void *data, uint32_t count, nshvc_tile_format f)
+{
+    static const char call[] = "nshvc_tiles_write";
+    static uint8_t *tmp;
+    static size_t cap;
+    eng_tiles *o;
+    const uint8_t *in = (const uint8_t *)data;
+    uint32_t s, tb, n;
+    if (!eng_on(call, ENG_GAME))
+        return;
+    if (!t.id || t.id >= eng_ntiles || !data || (uint64_t)first + count > eng_tiles_of[t.id].count) {
+        eng_report(call, "tile set %u, first %u, count %u", t.id, first, count);
+        return;
+    }
+    if (!count)
+        return;                         /* no tiles: nothing written */
+    o = &eng_tiles_of[t.id];
+    if ((f == NSHVC_TILES_PLANAR || f == NSHVC_TILES_MODE7) && o->tpp != 1) {
+        eng_report(call, "the SNES's planar and Mode 7 formats have one texel a pixel");
+        return;
+    }
+    s = 8u * o->tpp;
+    tb = s * s;
+    tmp = (uint8_t *)grow(tmp, &cap, (size_t)count * tb, 1);
+    if (f != NSHVC_TILES_PLANAR) {
+        memcpy(tmp, in, (size_t)count * tb);
+    } else {
+        for (n = 0; n < count; n++) {
+            uint32_t y, x, p;
+            for (y = 0; y < 8; y++)
+                for (x = 0; x < 8; x++) {
+                    uint32_t v = 0;
+                    for (p = 0; p < o->bpp; p++) {
+                        /* planes in pairs: 16 bytes a pair, two bytes a row */
+                        uint8_t byte = in[(p / 2) * 16 + y * 2 + (p & 1)];
+                        v |= (uint32_t)((byte >> (7 - x)) & 1) << p;
+                    }
+                    tmp[n * 64 + y * 8 + x] = (uint8_t)v;
+                }
+            in += o->bpp * 8u;
+        }
+    }
+    art_write(ART_TILES, t.id, first, 0, count, 0, (size_t)first * tb, (size_t)count * tb, 1, 0, tmp);
+    tiles_put(o, first, count, tmp);
+}
+
 nshvc_map nshvc_map_create(uint32_t w, uint32_t h)
 {
     static const char call[] = "nshvc_map_create";
@@ -262,13 +399,16 @@ nshvc_map nshvc_map_create(uint32_t w, uint32_t h)
         eng_report(call, "%u x %u", w, h);
         return r;
     }
-    r.id = eng_nmaps++;
+    r.id = art_id(ART_MAP, &eng_nmaps);
     o = &eng_maps_of[r.id];
+    if (r.id < left_to[ART_MAP] && o->w == w && o->h == h)
+        return r;
     o->tex = eng_texture_id();
     o->w = w;
     o->h = h;
     o->gen = 0;
     eng_texture_create(&frames[cur], o->tex, w, h, RR_R32U, 0);
+    art_new(ART_MAP, r.id, (size_t)w * h * 4);
     return r;
 }
 
@@ -286,6 +426,13 @@ static uint32_t *map_args(const char *call, nshvc_map m, uint32_t x, uint32_t y,
     return (uint32_t *)(void *)eng_texture_write(&frames[cur], o->tex, x, y, w, h, 4);
 }
 
+/* a map's entries written, as the texture holds them */
+static void map_wrote(nshvc_map m, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint32_t *out)
+{
+    size_t across = eng_maps_of[m.id].w;
+    art_write(ART_MAP, m.id, x, y, w, h, (y * across + x) * 4, (size_t)w * 4, h, across * 4, out);
+}
+
 void nshvc_map_write(nshvc_map m, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const nshvc_map_entry *e)
 {
     uint32_t *out = map_args("nshvc_map_write", m, x, y, w, h, e), k;
@@ -294,6 +441,7 @@ void nshvc_map_write(nshvc_map m, uint32_t x, uint32_t y, uint32_t w, uint32_t h
     for (k = 0; k < w * h; k++, e++)
         out[k] = (uint32_t)e->tile | (uint32_t)(e->palette & 7) << 16 | (uint32_t)(e->priority != 0) << 19 |
                  (uint32_t)(e->hflip != 0) << 20 | (uint32_t)(e->vflip != 0) << 21;
+    map_wrote(m, x, y, w, h, out);
 }
 
 void nshvc_map_write_snes(nshvc_map m, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *words)
@@ -305,6 +453,7 @@ void nshvc_map_write_snes(nshvc_map m, uint32_t x, uint32_t y, uint32_t w, uint3
         uint32_t v = words[k];
         out[k] = (v & 0x3FF) | ((v >> 10) & 7) << 16 | ((v >> 13) & 1) << 19 | ((v >> 14) & 1) << 20 | ((v >> 15) & 1) << 21;
     }
+    map_wrote(m, x, y, w, h, out);
 }
 
 /* makes room for entries up to first + count (a write past 255 grows the palette by whole pages) and marks the pages
@@ -335,6 +484,19 @@ static int palette_reach(const char *call, uint32_t first, uint32_t count)
     return 1;
 }
 
+/* a step ahead is about to write entries that palette_reach has made room for */
+static void palette_hold(uint32_t first, uint32_t count)
+{
+    uint32_t i, *old;
+    if (!eng_ahead || !count)
+        return;
+    old = (uint32_t *)(void *)undo_note(ART_PALETTE, 0, first, 0, count, 0, (size_t)count * 4);
+    for (i = 0; i < count; i++) {
+        uint32_t e = first + i, v = e < 256 ? palette[e] : ext[e - 256];
+        memcpy(&old[i], &v, 4);
+    }
+}
+
 void nshvc_palette_write(uint32_t first, uint32_t count, const uint16_t *c)
 {
     uint32_t i;
@@ -345,6 +507,7 @@ void nshvc_palette_write(uint32_t first, uint32_t count, const uint16_t *c)
             eng_report("nshvc_palette_write", "first %u, count %u", first, count);
         return;
     }
+    palette_hold(first, count);
     for (i = 0; i < count; i++) {
         uint64_t e = (uint64_t)first + i;
         if (e < 256)
@@ -364,6 +527,7 @@ void nshvc_palette_write_rgb(uint32_t first, uint32_t count, const uint32_t *c)
             eng_report("nshvc_palette_write_rgb", "first %u, count %u", first, count);
         return;
     }
+    palette_hold(first, count);
     for (i = 0; i < count; i++) {
         uint64_t e = (uint64_t)first + i;
         if (e < 256)
@@ -384,22 +548,32 @@ nshvc_image nshvc_image_create(uint32_t w, uint32_t h, nshvc_image_format f)
         eng_report(call, "%u x %u", w, h);
         return r;
     }
-    r.id = eng_nimages++;
+    r.id = art_id(ART_IMAGE, &eng_nimages);
     o = &eng_images_of[r.id];
+    if (r.id < left_to[ART_IMAGE] && o->w == w && o->h == h && o->format == (uint32_t)f)
+        return r;
     o->tex = eng_texture_id();
     o->w = w;
     o->h = h;
     o->format = (uint32_t)f;
     /* a full-colour image can be drawn into (nshvc_draw_list_to_image), and is made so from the first */
     eng_texture_create(&frames[cur], o->tex, w, h, f == NSHVC_IMAGE_RGBA ? RR_BGRA8 : RR_R8U, f == NSHVC_IMAGE_RGBA ? RR_TEX_TARGET : 0);
+    art_new(ART_IMAGE, r.id, (size_t)w * h * (f == NSHVC_IMAGE_RGBA ? 4 : 1));
     return r;
+}
+
+static void image_put(const eng_image *o, const void *texels)
+{
+    int bytes = o->format == NSHVC_IMAGE_RGBA ? 4 : 1;
+    /* 0xAARRGGBB words are BGRA bytes */
+    memcpy(eng_texture_write(&frames[cur], o->tex, 0, 0, o->w, o->h, bytes), texels, (size_t)o->w * o->h * (size_t)bytes);
 }
 
 void nshvc_image_write(nshvc_image i, const void *texels)
 {
     static const char call[] = "nshvc_image_write";
     eng_image *o;
-    int rgba;
+    size_t bytes;
     if (!eng_on(call, ENG_GAME))
         return;
     if (!i.id || i.id >= eng_nimages || !texels) {
@@ -407,9 +581,9 @@ void nshvc_image_write(nshvc_image i, const void *texels)
         return;
     }
     o = &eng_images_of[i.id];
-    rgba = o->format == NSHVC_IMAGE_RGBA;
-    /* 0xAARRGGBB words are BGRA bytes */
-    memcpy(eng_texture_write(&frames[cur], o->tex, 0, 0, o->w, o->h, rgba ? 4 : 1), texels, (size_t)o->w * o->h * (rgba ? 4 : 1));
+    bytes = (size_t)o->w * o->h * (o->format == NSHVC_IMAGE_RGBA ? 4 : 1);
+    art_write(ART_IMAGE, i.id, 0, 0, 0, 0, 0, bytes, 1, 0, texels);
+    image_put(o, texels);
 }
 
 /* ---- settings for this picture ---- */
@@ -534,6 +708,8 @@ void nshvc_overlay_set(uint32_t id, nshvc_image i, const float corners[6], float
         eng_report(call, "overlay %u, image %u", id, i.id);
         return;
     }
+    if (eng_ahead)
+        memcpy(undo_note(ART_OVERLAY, id, 0, 0, 0, 0, sizeof overlays[id]), &overlays[id], sizeof overlays[id]);
     overlays[id].image = i.id;
     if (i.id)
         memcpy(overlays[id].corners, corners, sizeof overlays[id].corners);
@@ -553,12 +729,12 @@ nshvc_draw_list nshvc_draw_list_create(void)
         eng_report(call, "more than %d lists", ENG_LISTS - 1);
         return r;
     }
-    r.id = eng_nlists++;
+    r.id = art_id(ART_LIST, &eng_nlists);
     eng_lists_of[r.id].samples = 8;
     return r;
 }
 
-static eng_list *list_of(const char *call, nshvc_draw_list d)
+static eng_list *list_named(const char *call, nshvc_draw_list d)
 {
     if (!eng_on(call, LIST_ROLES))
         return NULL;
@@ -569,15 +745,25 @@ static eng_list *list_of(const char *call, nshvc_draw_list d)
     return &eng_lists_of[d.id];
 }
 
+/* a list about to be changed */
+static eng_list *list_of(const char *call, nshvc_draw_list d)
+{
+    eng_list *l = list_named(call, d);
+    if (l)
+        list_hold(d.id, 0);
+    return l;
+}
+
 void nshvc_draw_list_clear(nshvc_draw_list d, uint32_t width, uint32_t height)
 {
-    eng_list *l = list_of("nshvc_draw_list_clear", d);
+    eng_list *l = list_named("nshvc_draw_list_clear", d);
     if (!l)
         return;
     if (!width || !height || width > 16384 || height > 16384) {
         eng_report("nshvc_draw_list_clear", "%u x %u", width, height);
         return;
     }
+    list_hold(d.id, 1);
     l->w = width;
     l->h = height;
     l->nv = l->nc = l->nmw = 0;
@@ -678,6 +864,7 @@ void nshvc_draw_rule(nshvc_draw_list d, nshvc_fill_rule r)
 
 #define MAX_SHADERS 256
 static uint32_t nshaders = 1;
+static char *shader_ahead[MAX_SHADERS];     /* the name of one a step ahead loaded: the same one for the next that asks */
 
 nshvc_shader nshvc_shader_load(const char *name)
 {
@@ -694,6 +881,10 @@ nshvc_shader nshvc_shader_load(const char *name)
         eng_report(call, "shader %s", name ? name : "(none)");
         return r;
     }
+    for (r.id = 1; r.id < nshaders; r.id++)
+        if (shader_ahead[r.id] && !strcmp(shader_ahead[r.id], name))
+            return r;
+    r.id = 0;
     snprintf(path, sizeof path, "shaders/%s.%s", name, rr_shader_ext());
     a = nshvc_asset_open(path);
     if (!a.id && rr_shader_ext_source()) {
@@ -727,6 +918,8 @@ nshvc_shader nshvc_shader_load(const char *name)
     }
     nshvc_asset_close(a);
     r.id = nshaders++;
+    if (eng_ahead && (shader_ahead[r.id] = (char *)malloc(strlen(name) + 1)))
+        strcpy(shader_ahead[r.id], name);
     f->shaders = (rr_shader_load *)grow(f->shaders, &f->cap_shaders, (size_t)f->nshaders + 1, sizeof *f->shaders);
     f->shaders[f->nshaders].id = r.id;
     f->shaders[f->nshaders].code = code;   /* kept: the backend owns it from here */
@@ -807,30 +1000,24 @@ nshvc_mesh nshvc_mesh_create(uint32_t max_vertices)
         eng_report(call, "%u vertices", max_vertices);
         return r;
     }
-    r.id = eng_nmeshes++;
+    r.id = art_id(ART_MESH, &eng_nmeshes);
     o = &eng_meshes_of[r.id];
+    if (r.id < left_to[ART_MESH] && o->max == max_vertices)
+        return r;
     o->tex = eng_texture_id();
     o->max = max_vertices;
     o->count = 0;
     words = max_vertices * 6;
     rows = (words + ENG_MESH_WIDTH - 1) / ENG_MESH_WIDTH;
     eng_texture_create(&frames[cur], o->tex, ENG_MESH_WIDTH, rows, RR_R32U, 0);
+    art_new(ART_MESH, r.id, (size_t)max_vertices * sizeof(nshvc_mesh_vertex));
     return r;
 }
 
-void nshvc_mesh_write(nshvc_mesh m, const nshvc_mesh_vertex *v, uint32_t count)
+static void mesh_put(eng_mesh *o, const void *v, uint32_t count)
 {
-    static const char call[] = "nshvc_mesh_write";
-    eng_mesh *o;
     uint32_t words, whole, k;
     uint32_t *out;
-    if (!eng_on(call, ENG_GAME))
-        return;
-    if (!m.id || m.id >= eng_nmeshes || (count && !v) || count % 3 || count > eng_meshes_of[m.id].max) {
-        eng_report(call, "mesh %u, %u vertices", m.id, count);
-        return;
-    }
-    o = &eng_meshes_of[m.id];
     o->count = count;
     if (!count)
         return;
@@ -846,6 +1033,29 @@ void nshvc_mesh_write(nshvc_mesh m, const nshvc_mesh_vertex *v, uint32_t count)
         out = (uint32_t *)(void *)eng_texture_write(&frames[cur], o->tex, 0, whole, k, 1, 4);
         memcpy(out, (const uint32_t *)(const void *)v + (size_t)whole * ENG_MESH_WIDTH, (size_t)k * 4);
     }
+}
+
+void nshvc_mesh_write(nshvc_mesh m, const nshvc_mesh_vertex *v, uint32_t count)
+{
+    static const char call[] = "nshvc_mesh_write";
+    eng_mesh *o;
+    if (!eng_on(call, ENG_GAME))
+        return;
+    if (!m.id || m.id >= eng_nmeshes || (count && !v) || count % 3 || count > eng_meshes_of[m.id].max) {
+        eng_report(call, "mesh %u, %u vertices", m.id, count);
+        return;
+    }
+    o = &eng_meshes_of[m.id];
+    if (art_undone(ART_MESH, m.id) && art_of[ART_MESH][m.id]) {
+        /* what is replaced: all it held, as its count goes back too */
+        size_t held = (size_t)o->count * sizeof *v;
+        uint8_t *old = undo_note(ART_MESH, m.id, 0, 0, o->count, 0, held);
+        if (held)
+            memcpy(old, art_of[ART_MESH][m.id], held);
+    }
+    if (count && art_of[ART_MESH][m.id])
+        memcpy(art_of[ART_MESH][m.id], v, count * sizeof *v);
+    mesh_put(o, v, count);
 }
 
 void nshvc_draw_mesh(nshvc_draw_list d, nshvc_mesh m, const nshvc_view *view, const nshvc_instance *inst, uint32_t count,
@@ -934,6 +1144,74 @@ void nshvc_draw_image(nshvc_draw_list d, nshvc_image i, const nshvc_rect *to, co
     list_add(l, q, 6, 0, &mm, NULL);
     if (l->nc)
         l->cmd[l->nc - 1].front = 1;      /* its z is the list's nearest end, set when the list is composed (compose.c) */
+}
+
+/* ---- run-ahead: the objects as the real update left them ---- */
+void eng_picture_undo(void)
+{
+    uint32_t i, k;
+    size_t n;
+    for (n = nundos; n-- > 0;) {
+        const Undo *u = &undos[n];
+        const uint8_t *old = undo_data + u->at;
+        switch (u->kind) {
+        case ART_TILES:
+            memcpy(art_of[ART_TILES][u->id] + (size_t)u->x * 64 * eng_tiles_of[u->id].tpp * eng_tiles_of[u->id].tpp, old,
+                   (size_t)u->w * 64 * eng_tiles_of[u->id].tpp * eng_tiles_of[u->id].tpp);
+            tiles_put(&eng_tiles_of[u->id], u->x, u->w, old);
+            break;
+        case ART_MAP: {
+            eng_map *o = &eng_maps_of[u->id];
+            for (k = 0; k < u->h; k++)
+                memcpy(art_of[ART_MAP][u->id] + (((size_t)u->y + k) * o->w + u->x) * 4, old + (size_t)k * u->w * 4, (size_t)u->w * 4);
+            memcpy(eng_texture_write(&frames[cur], o->tex, u->x, u->y, u->w, u->h, 4), old, (size_t)u->w * u->h * 4);
+            o->gen++;
+            break;
+        }
+        case ART_IMAGE: {
+            const eng_image *o = &eng_images_of[u->id];
+            memcpy(art_of[ART_IMAGE][u->id], old, (size_t)o->w * o->h * (o->format == NSHVC_IMAGE_RGBA ? 4 : 1));
+            image_put(o, old);
+            break;
+        }
+        case ART_MESH:
+            if (u->w)
+                memcpy(art_of[ART_MESH][u->id], old, u->w * sizeof(nshvc_mesh_vertex));
+            mesh_put(&eng_meshes_of[u->id], old, u->w);
+            break;
+        case ART_PALETTE:
+            palette_reach("nativeshvc", u->x, u->w);    /* its pages sent again */
+            for (k = 0; k < u->w; k++)
+                memcpy(u->x + k < 256 ? &palette[u->x + k] : &ext[u->x + k - 256], old + (size_t)k * 4, 4);
+            break;
+        case ART_OVERLAY:
+            memcpy(&overlays[u->id], old, sizeof overlays[0]);
+            break;
+        }
+    }
+    nundos = undo_used = 0;
+    for (i = 1; i < eng_nlists; i++)
+        if (list_was[i].held) {
+            eng_list t = eng_lists_of[i];
+            eng_lists_of[i] = list_was[i].was;
+            list_was[i].was = t;
+            list_was[i].held = 0;
+        }
+    if (ahead_from[ART_IMAGE])
+        for (i = ahead_from[ART_IMAGE]; i < eng_nimages; i++)
+            image_put(&eng_images_of[i], art_of[ART_IMAGE][i]);     /* empty again if a list was drawn into it */
+    if (ahead_from[ART_LIST])
+        for (i = ahead_from[ART_LIST]; i < eng_nlists; i++)
+            list_empty(&eng_lists_of[i]);
+    for (k = 0; k <= ART_KINDS; k++)
+        if (ahead_from[k]) {
+            uint32_t *next = k == ART_TILES ? &eng_ntiles : k == ART_MAP ? &eng_nmaps : k == ART_IMAGE ? &eng_nimages
+                             : k == ART_MESH ? &eng_nmeshes : &eng_nlists;
+            if (k < ART_KINDS && left_to[k] < *next)
+                left_to[k] = *next;
+            *next = ahead_from[k];
+            ahead_from[k] = 0;
+        }
 }
 
 /* ---- the picture's states ---- */

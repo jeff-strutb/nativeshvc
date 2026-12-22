@@ -50,6 +50,7 @@ typedef struct {
 
 static const Sample *_Atomic samples[MAX_SAMPLES];
 static uint32_t nsamples = 1, used_bytes;
+static uint32_t ahead_from;     /* the first sample the steps ahead loaded, or 0 (6.28) */
 static uint32_t limit_voices, limit_bytes;
 
 static Voice voice[MAX_VOICES];
@@ -582,6 +583,19 @@ nshvc_sample nshvc_sample_load(const void *data, uint32_t size, nshvc_sample_for
         eng_report(call, "%u bytes (%u of the limit %u used)", size, used_bytes, limit_bytes);
         return r;
     }
+    if (eng_ahead && !ahead_from)
+        ahead_from = nsamples;
+    else if (!eng_ahead)
+        ahead_from = 0;         /* draw's own, past them: none go back */
+    {
+        /* what a step ahead loaded here and was put back: the same again is that one */
+        const Sample *o = atomic_load(&samples[nsamples]);
+        if (o && o->size == size && o->loop == loop_start && o->pcm == (f == NSHVC_SAMPLE_PCM16) && !memcmp(o->data, data, size)) {
+            used_bytes += size;
+            r.id = nsamples++;
+            return r;
+        }
+    }
     s = (Sample *)malloc(sizeof *s);
     copy = (uint8_t *)malloc(size);
     if (!s || !copy)
@@ -597,9 +611,17 @@ nshvc_sample nshvc_sample_load(const void *data, uint32_t size, nshvc_sample_for
     return r;
 }
 
+/* the samples the steps ahead loaded are the last: their ids go back. Never freed, as the audio thread takes no lock */
+void eng_sound_undo(void)
+{
+    while (ahead_from && nsamples > ahead_from)
+        used_bytes -= atomic_load(&samples[--nsamples])->size;
+    ahead_from = 0;
+}
+
 void nshvc_sound_limits_set(const nshvc_sound_limits *l)
 {
-    if (eng_on("nshvc_sound_limits_set", ENG_GAME) && l) {
+    if (eng_on("nshvc_sound_limits_set", ENG_GAME) && l && !eng_ahead) {
         limit_voices = l->voices;
         limit_bytes = l->sample_bytes;
     }
@@ -609,7 +631,7 @@ void nshvc_music_send(const void *message, uint32_t size)
 {
     static const char call[] = "nshvc_music_send";
     uint32_t h, t, room, i;
-    if (!eng_on(call, ENG_GAME))
+    if (!eng_on(call, ENG_GAME) || eng_ahead)      /* the real update sends it */
         return;
     if (!queue) {
         eng_report(call, "no queue: music.queue_bytes is 0");

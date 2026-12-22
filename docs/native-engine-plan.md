@@ -123,6 +123,14 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   and Stunt Race FX for Windows (Direct3D 12 and 11 in one program), and the engine for Windows on Vulkan, compile and
   link with mingw. Not run: Windows, Direct3D 12 and 11 at all, Vulkan under the validation layers or on a GPU of its
   own, and the GPU it is for (an i7-1280P's Iris Xe on battery).
+- **6.28's run-ahead (docs/api.md section 1.1), what has been run.** `tests/scenes/ahead.py`, headless on Metal, 400 updates of
+  a made-up world that changes every kind of object, with 1, 2 and 3 steps ahead: the real world after every update, the
+  messages to the music code and the save as without it; the pictures those of so many updates on wherever the devices did
+  not change; every step stopped, the pictures those without it; the same under the address and undefined-behaviour
+  sanitizers. Each undo taken out in turn (tiles, maps, images, meshes, palette, overlays, lists, ids, messages) fails it. The
+  real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
+  scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
+  Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
 - **6.27's short taps on a controller (`nshvc_input.controller[].pressed`, `.released`), what has been run.** The engine's
   input on its own with a made-up controller: a tap between two updates, a press that lasts, one let go and pressed again,
   a controller that holds a button as it connects, one that goes and comes back, and another device at its index. Secret

@@ -129,13 +129,15 @@ int nshvc_save_write(const char *name, const void *data, uint32_t size)
     static const char call[] = "nshvc_save_write";
     if (!eng_on(call, ENG_GAME) || !name_ok(call, name) || (size && !data))
         return -1;
+    if (eng_ahead)
+        return 0;               /* the real update writes it */
     return enqueue(name, data, size, 0);
 }
 
 void nshvc_save_delete(const char *name)
 {
     static const char call[] = "nshvc_save_delete";
-    if (eng_on(call, ENG_GAME) && name_ok(call, name))
+    if (eng_on(call, ENG_GAME) && name_ok(call, name) && !eng_ahead)
         enqueue(name, NULL, 0, 1);
 }
 
