@@ -66,17 +66,18 @@ bool keep_to(inout vec2 p0, inout vec2 p1, vec4 r)
 int imod(int a, int m) { int r = a % m; return r < 0 ? r + m : r; }
 int fdiv(int a, int m) { return (a - imod(a, m)) / m; }
 
-/* Mode 7's plane at texel p, ti0 the plane, ti1 its tiles (`cols` a row,
+/* Mode 7's plane at texel p, ti0 the plane (a square, its side a power of two), ti1 its tiles (`cols` a row,
    `tpp` texels a pixel): 0x100 where it is see-through. outside: 0 repeat,
    1 see-through, 2 tile 0 */
 uint m7_texel(ivec2 p, int outside, int cols, int tpp)
 {
-    if (((p.x | p.y) & ~1023) != 0) {
+    int side = textureSize(ti0, 0).x;
+    if (((p.x | p.y) & ~(side - 1)) != 0) {
         if (outside == 1)
             return 0x100u;
         if (outside == 2)
             return texelFetch(ti1, ivec2((p.x & 7) * tpp + tpp / 2, (p.y & 7) * tpp + tpp / 2), 0).r;
-        p &= 1023;
+        p &= side - 1;
     }
     return texelFetch(ti0, p, 0).r;
 }

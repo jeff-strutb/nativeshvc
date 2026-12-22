@@ -1330,6 +1330,7 @@ static void emit_bg(const Ctx *c, const eng_state *s, int x0, int y0, int x1, in
 /* ---- Mode 7 ---- */
 static uint32_t plane_tex;
 static uint32_t plane_key[4];   /* tiles, their writes, map, its writes */
+static int plane_side;          /* its texels a side, a power of two: ENG_PLANE, more with whole_map */
 
 static int m7_valid(const eng_state *s)
 {
@@ -1350,7 +1351,7 @@ static int eq_m7(const Ctx *c, const eng_state *a, const eng_state *b)
         return 1;
     return p->a == q->a && p->b == q->b && p->c == q->c && p->d == q->d && p->centre_x == q->centre_x && p->centre_y == q->centre_y &&
            p->scroll_x == q->scroll_x && p->scroll_y == q->scroll_y && p->scroll_x_sub == q->scroll_x_sub &&
-           p->scroll_y_sub == q->scroll_y_sub && p->outside == q->outside && p->flip_x == q->flip_x &&
+           p->scroll_y_sub == q->scroll_y_sub && p->outside == q->outside && (p->whole_map != 0) == (q->whole_map != 0) && p->flip_x == q->flip_x &&
            p->flip_y == q->flip_y && p->extbg == q->extbg && p->tiles.id == q->tiles.id && p->map.id == q->map.id &&
            m7_bg1(v, a) == m7_bg1(v, b) && m7_bg2(v, a) == m7_bg2(v, b) &&
            (a->l[0].mosaic > 1 ? a->l[0].mosaic : 1) == (b->l[0].mosaic > 1 ? b->l[0].mosaic : 1) &&
@@ -1367,8 +1368,11 @@ static void m7_coeffs(const eng_state *s, int y0, double *t)
     int a = m->a, b = m->b, c = m->c, d = m->d, cx = m->centre_x, cy = m->centre_y;
     int x0 = m->scroll_x - cx, yy0 = m->scroll_y - cy, lineno = y0 - P->oy + 1;
     double fx = m->flip_x ? -1 : 1, fy = m->flip_y ? -1 : 1, ux0, ey0, ox, oy;
-    x0 = (x0 & 0x2000) ? (x0 | ~0x3FF) : (x0 & 0x3FF);
-    yy0 = (yy0 & 0x2000) ? (yy0 | ~0x3FF) : (yy0 & 0x3FF);
+    if (!m->whole_map) {
+        /* the console's 10 bits; a plane of the whole map can be longer than they reach */
+        x0 = (x0 & 0x2000) ? (x0 | ~0x3FF) : (x0 & 0x3FF);
+        yy0 = (yy0 & 0x2000) ? (yy0 | ~0x3FF) : (yy0 & 0x3FF);
+    }
     if (m->flip_y)
         lineno = 255 - lineno;
     /* the first row's origin is the console's sum, each product kept to 1/4 texel */
@@ -2042,12 +2046,23 @@ static void overlay_draws(void)
 static int uses_m7(const eng_state *s) { return s->m == 7 && m7_valid(s) && !s->blank; }
 static uint32_t plane_version;
 
+/* the plane's side for s: the console's, or with whole_map the next power of two that holds the map */
+static int side_of(const eng_state *s)
+{
+    const eng_map *m = &eng_maps_of[s->m7.map.id];
+    uint32_t tiles = m->w > m->h ? m->w : m->h;
+    int side = ENG_PLANE;
+    while (s->m7.whole_map && side < ENG_PLANE_MOST && (uint32_t)side / 8 < tiles)
+        side *= 2;
+    return side;
+}
+
 static void plane_pass(void)
 {
     const eng_state *s = NULL;
     const eng_tiles *t;
     const eng_map *m;
-    int r;
+    int r, side;
     rr_uniform *u;
     rr_cmd *d;
     for (r = 0; r < P->h && !s; r++) {
@@ -2060,9 +2075,13 @@ static void plane_pass(void)
         return;
     t = &eng_tiles_of[s->m7.tiles.id];
     m = &eng_maps_of[s->m7.map.id];
-    if (!plane_tex) {
+    side = side_of(s);
+    if (!plane_tex)
         plane_tex = eng_texture_id();
-        eng_texture_create(F, plane_tex, 1024, 1024, RR_R8U, RR_TEX_TARGET);
+    if (side != plane_side) {
+        /* the planes in colour made from it are of its size: each is made again where next wanted */
+        plane_side = side;
+        eng_texture_create(F, plane_tex, (uint32_t)side, (uint32_t)side, RR_R8U, RR_TEX_TARGET);
         plane_key[0] = 0;
     }
     if (plane_key[0] == s->m7.tiles.id && plane_key[1] == t->gen && plane_key[2] == s->m7.map.id && plane_key[3] == m->gen)
@@ -2074,8 +2093,7 @@ static void plane_pass(void)
     plane_version++;
     pass_begin(RR_TARGET_TEXTURE, plane_tex);
     d = draw(P_PLANE, &u);
-    u->f[1][0] = 1024.0f;
-    u->f[1][1] = 1024.0f;
+    u->f[1][0] = u->f[1][1] = (float)plane_side;
     u->i[0][0] = (int32_t)m->w;
     u->i[0][1] = (int32_t)m->h;
     u->i[0][2] = (int32_t)t->cols;
@@ -2083,7 +2101,7 @@ static void plane_pass(void)
     d->tex[3] = (int32_t)m->tex;
     d->tex[4] = (int32_t)t->tex;
     d->space = RR_SPACE_TARGET;
-    d->instances = 128 * 128;
+    d->instances = (uint32_t)(plane_side / 8) * (uint32_t)(plane_side / 8);
     pass_end();
 }
 
@@ -2097,7 +2115,7 @@ static void plane_pass(void)
    reads the plane in its own palette instead. The four such palettes whose
    rows are nearest (the fewest texels a window pixel, of those drawn smaller
    than their texels) have it full size, so they are exact. Past those, each
-   has the plane in its palette at a quarter's side (256 x 256), and the row
+   has the plane in its palette at a quarter's side (256 x 256 of the console's), and the row
    reads the base plus that minus the base at the same size: exact wherever a
    pixel spans four texels or more, and nearer only the difference's finest
    detail is lost. Tile 0 (8 x 8) is kept whole in every palette. Each plane
@@ -2114,7 +2132,8 @@ static void plane_pass(void)
    base and for each full-size plane drawn so (in a pool of up to 7 layers),
    and past those at a quarter's side beside the palette's plane.
 
-   Memory: the plane (1024 x 1024, a byte a texel: 1 MB); the three bases and
+   Memory, for the console's plane (one of the whole map, 6.26, has as many
+   times this as it has times the texels): the plane (1024 x 1024, a byte a texel: 1 MB); the three bases and
    the four full-size planes (1024 x 1024 BGRA with smaller levels, about
    5.6 MB each: 16.8 MB and 22.4 MB); the quarter-size planes in arrays of at
    most 64 layers (about 349 KB each, the first six of each array the
@@ -2124,7 +2143,7 @@ static void plane_pass(void)
    across the plane, about 5.6 MB for each base and full-size plane drawn
    so, at most 7 of them. */
 #define M7_FULL 4           /* full-size planes for palettes other than the bases' */
-#define M7_SMALL 256        /* the side of the planes past those */
+#define M7_SMALL (plane_side / 4)   /* the side of the planes past those */
 #define M7_LAYERS 64        /* an array's layers at most: the bases at that size, then palettes */
 #define M7_KEEP 6           /* an array's layers for the bases: their planes (kind - 1), tile 0 repeated (kind + 2) */
 #define M7_QS (3 + M7_FULL)   /* the most planes of tile 0 repeated full size: the bases and full-size planes */
@@ -2132,9 +2151,9 @@ static void plane_pass(void)
 /* what a plane in colour shows: kind, direct colour, the plane's version,
    its tiles and their writes; then each plane value's colour */
 typedef struct { uint32_t key[5]; int32_t colours[256]; } Look;
-typedef struct { Look look; uint32_t plane, tile0; uint8_t made, ok, claimed; int q; } Full;   /* q: its tile 0 repeated in qpool's layer, or -1 */
+typedef struct { Look look; uint32_t plane, tile0; uint8_t ok, claimed; int q, side; } Full;   /* q: its tile 0 repeated in qpool's layer, or -1; side: its texels a side, 0 not made */
 /* hash: each layer's look's (look_hash), compared before the look itself */
-typedef struct { uint32_t plane, tile0; int layers; Look look[M7_LAYERS]; uint32_t hash[M7_LAYERS]; uint8_t ok[M7_LAYERS], claimed[M7_LAYERS]; } Small;
+typedef struct { uint32_t plane, tile0; int layers, side; Look look[M7_LAYERS]; uint32_t hash[M7_LAYERS]; uint8_t ok[M7_LAYERS], claimed[M7_LAYERS]; } Small;
 /* a plane wanted past the bases': q its tile 0 repeated, an array's layer, or -1 (none, or the same as the base's) */
 typedef struct { const eng_state *s; int kind, tile0_out, qneed, q; double rank; int32_t place; uint32_t hash; Look look; } Want;   /* hash: look's */
 /* what Mode 7 shows for a kind on some rows: one look (palette version,
@@ -2150,7 +2169,7 @@ static size_t nvars[3], cap_vars[3];
 static int32_t *var_head[3];        /* by kind and palette version: its first look, or -1 */
 static size_t cap_head[3];
 static uint32_t qpool;              /* the full-size planes of tile 0 repeated: an array */
-static int q_layers;
+static int q_layers, q_side;
 static Look q_look[M7_QS];
 static uint8_t q_ok[M7_QS], q_claimed[M7_QS];
 #define M7_SMALLS (1 + M7_FULL)
@@ -2230,7 +2249,7 @@ static void tint_pass(uint32_t tex, int size, int source, int layer, const eng_s
     u->f[1][1] = (float)size;
     u->i[0][0] = source;
     u->i[0][1] = (int32_t)t->tpp;
-    u->i[0][2] = size == 8 ? 1 : 1024 / size;   /* each texel the mean of these a side of the plane's */
+    u->i[0][2] = size == 8 ? 1 : plane_side / size;   /* each texel the mean of these a side of the plane's */
     u->i[2][3] = s->pal;
     u->i[3][2] = kind == 1 && s->l[0].direct_colour;
     u->i[6][0] = kind;
@@ -2244,16 +2263,18 @@ static void tint_pass(uint32_t tex, int size, int source, int layer, const eng_s
 /* a full-size plane and its tile 0 made to show l, s's palette for kind */
 static void full_make(Full *f, const eng_state *s, int kind, const Look *l)
 {
-    if (!f->made) {
+    if (!f->side) {
         f->plane = eng_texture_id();
         f->tile0 = eng_texture_id();
-        eng_texture_create(F, f->plane, 1024, 1024, RR_BGRA8, RR_TEX_TARGET | RR_TEX_MIPS);
         eng_texture_create(F, f->tile0, 8, 8, RR_BGRA8, RR_TEX_TARGET | RR_TEX_MIPS);
-        f->made = 1;
+    }
+    if (f->side != plane_side) {
+        f->side = plane_side;
+        eng_texture_create(F, f->plane, (uint32_t)plane_side, (uint32_t)plane_side, RR_BGRA8, RR_TEX_TARGET | RR_TEX_MIPS);
     }
     f->look = *l;
     f->ok = 1;
-    tint_pass(f->plane, 1024, 0, -1, s, kind);
+    tint_pass(f->plane, plane_side, 0, -1, s, kind);
     tint_pass(f->tile0, 8, 1, -1, s, kind);
 }
 
@@ -2264,9 +2285,10 @@ static void small_size(Small *a, int layers)
         a->plane = eng_texture_id();
         a->tile0 = eng_texture_id();
     }
-    eng_texture_array(F, a->plane, M7_SMALL, M7_SMALL, (uint32_t)layers, RR_TEX_TARGET | RR_TEX_MIPS);
+    eng_texture_array(F, a->plane, (uint32_t)M7_SMALL, (uint32_t)M7_SMALL, (uint32_t)layers, RR_TEX_TARGET | RR_TEX_MIPS);
     eng_texture_array(F, a->tile0, 8, 8, (uint32_t)layers, RR_TEX_TARGET | RR_TEX_MIPS);
     a->layers = layers;
+    a->side = M7_SMALL;
     memset(a->ok, 0, sizeof a->ok);
 }
 
@@ -2405,6 +2427,9 @@ static void small_places(Want *wants, size_t nw, const eng_state *const *base_of
         }
         need += 1 + (size_t)wants[k].qneed;
     }
+    for (c = 0; c < nsmalls; c++)
+        if (smalls[c]->side != M7_SMALL)
+            small_size(smalls[c], smalls[c]->layers);
     /* room for them, and a layer more an array: a want's layers are in one
        array, so with that much free some array always has room for the next */
     for (;;) {
@@ -2545,13 +2570,14 @@ static void q_places(const Want *wants, size_t nw, const int *tile0_out, const e
         }
     if (!n)
         return;
-    if (q_layers < n) {
+    if (q_layers < n || q_side != plane_side) {
         /* as many layers as could be wanted, no more (each about 5.6 MB): the
            pool made again, every layer to be drawn again */
         if (!qpool)
             qpool = eng_texture_id();
-        q_layers = n;
-        eng_texture_array(F, qpool, 1024, 1024, (uint32_t)q_layers, RR_TEX_TARGET | RR_TEX_MIPS);
+        q_layers = q_layers < n ? n : q_layers;
+        q_side = plane_side;
+        eng_texture_array(F, qpool, (uint32_t)plane_side, (uint32_t)plane_side, (uint32_t)q_layers, RR_TEX_TARGET | RR_TEX_MIPS);
         memset(q_ok, 0, sizeof q_ok);
     }
     memset(q_claimed, 0, sizeof q_claimed);
@@ -2576,7 +2602,7 @@ static void q_places(const Want *wants, size_t nw, const int *tile0_out, const e
             q_claimed[l] = 1;
             q_look[l] = q;
             q_ok[l] = 1;
-            tint_pass(qpool, 1024, 1, l, s[i], kinds[i]);
+            tint_pass(qpool, plane_side, 1, l, s[i], kinds[i]);
             f[i]->q = l;
         }
 }

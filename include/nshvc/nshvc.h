@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 25
+#define NSHVC_VERSION_MINOR 26
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -293,6 +293,10 @@ typedef struct nshvc_mode7 {
     nshvc_tiles tiles; nshvc_map map;
     int16_t scroll_x_sub, scroll_y_sub;     /* (6.10) 256ths of a pixel added to the scroll, through the matrix, after the
                                                console's rounding of the whole scroll's products; 0 the whole scroll alone */
+    uint8_t whole_map;              /* (6.26) 1: the plane is the whole map, of any size: a square of the next power of two of
+                                       tiles that holds it (128 at least), and scroll less centre is taken whole. 0: the
+                                       console's plane, the map's first 128 x 128 tiles, and scroll less centre kept to
+                                       its 10 bits */
 } nshvc_mode7;
 void nshvc_mode7_set(const nshvc_mode7 *m);
 

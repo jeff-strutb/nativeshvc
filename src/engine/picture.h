@@ -53,6 +53,9 @@ typedef struct {
 /* a mesh: its vertices, six words each (x, y, z, u, v, colour), in an R32U texture 1024 words wide, kept between pictures */
 typedef struct { uint32_t tex, max, count; } eng_mesh;
 #define ENG_MESH_WIDTH 1024
+/* Mode 7's plane, texels a side: the console's, and the most, the GPU's largest texture (6.26, nshvc_mode7's whole_map) */
+#define ENG_PLANE 1024
+#define ENG_PLANE_MOST 16384
 extern eng_mesh eng_meshes_of[ENG_OBJECTS];
 extern uint32_t eng_nmeshes;
 #define ENG_LISTS 256

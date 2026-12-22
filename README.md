@@ -11,7 +11,8 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.25: 6.25 adds `nshvc_picture_lists`, a picture of a game's own draw lists alone, each over the
+The engine is at API 6.26: 6.26 adds `whole_map` to Mode 7, a plane as large as its map and not the console's
+1024 x 1024; 6.25 adds `nshvc_picture_lists`, a picture of a game's own draw lists alone, each over the
 one before, with nothing of the console's picture model; 6.24 adds `mix` to `nshvc_music`, a game's own sound as plain PCM, mixed with the voices'
 output at `NSHVC_SOUND_HZ`; 6.23 keeps two pictures in flight, the game updating and drawing the next while the one
 before is recorded and on the GPU; 6.22 makes the shaders' work a pixel cheaper (a game's shader looks up the palette's

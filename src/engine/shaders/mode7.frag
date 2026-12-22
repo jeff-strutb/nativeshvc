@@ -60,7 +60,7 @@ int clip_side(inout vec2 p[8], int n, int ax, float v, float s)
 }
 
 /* the area of the polygon p[0..n-1], each point taken from p[0] (the shoelace sum of the coordinates themselves
-   would subtract products of the plane's coordinates, up to 1024, and lose all but a few bits of a footprint's
+   would subtract products of the plane's coordinates, up to 1024 and more, and lose all but a few bits of a footprint's
    area of a hundredth: its error would be several thousandths of a texel) */
 float polygon_area(vec2 p[8], int n)
 {
@@ -80,8 +80,8 @@ float polygon_area(vec2 p[8], int n)
    the texel at its centre.
    All the geometry is worked in coordinates from the texel the footprint starts in, so its numbers are a few
    units and carry an error of about 1e-7 of a texel (the subtraction t - i0 is exact: both are within a factor
-   of two of each other), whatever the plane coordinate (up to 1024, where one unit in the last place of t is
-   6e-5). The weights are the pieces' areas over their sum, so they add to exactly 1 (to rounding) and a texel
+   of two of each other), whatever the plane coordinate (up to 1024 on the console's plane, where one unit in the
+   last place of t is 6e-5; twice that for each doubling of a whole map's plane). The weights are the pieces' areas over their sum, so they add to exactly 1 (to rounding) and a texel
    a footprint edge only touches, through the error of t itself, has a weight of that error: below 1e-3 for the
    interpolated t of any GPU, so that no colour (255 levels) moves by half a level. */
 vec4 magnified(vec2 t, vec2 dx, vec2 dy)
@@ -258,7 +258,7 @@ vec4 filtered(vec2 t, vec2 dx, vec2 dy)
         c = gather(tc1, true);
         if (over >= 0) {
             int sz = textureSize(ta0, 0).x;
-            float sc = float(sz) / 1024.0;
+            float sc = float(sz) / float(textureSize(ti0, 0).x);
             cover(t * sc, dx * sc, dy * sc, sz);
             c.rgb += gather(ta0, over, true).rgb - gather(ta0, kind - 1, true).rgb;
         }
@@ -267,7 +267,7 @@ vec4 filtered(vec2 t, vec2 dx, vec2 dy)
         c = gather(tc2, false);
         if (over >= 0) {
             int sz = textureSize(ta1, 0).x;
-            float sc = float(sz) / 1024.0;
+            float sc = float(sz) / float(textureSize(ti0, 0).x);
             cover(t * sc, dx * sc, dy * sc, sz);
             c.rgb += gather(ta1, over, false).rgb - gather(ta1, kind - 1, false).rgb;
         }
@@ -284,7 +284,7 @@ vec4 filtered(vec2 t, vec2 dx, vec2 dy)
             r = gather(ta2, u.i[5].z, false);
             if (over >= 0 && u.i[5].x >= 0) {
                 int sz = textureSize(ta1, 0).x;
-                float sc = float(sz) / 1024.0;
+                float sc = float(sz) / float(textureSize(ti0, 0).x);
                 cover(t * sc, dx * sc, dy * sc, sz);
                 r.rgb += gather(ta1, u.i[5].x, false).rgb - gather(ta1, kind + 2, false).rgb;
             }

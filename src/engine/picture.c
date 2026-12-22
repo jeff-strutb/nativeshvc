@@ -422,6 +422,10 @@ void nshvc_mode7_set(const nshvc_mode7 *m)
 {
     if (!IN_DRAW("nshvc_mode7_set") || !m)
         return;
+    if (m->whole_map && m->map.id && m->map.id < eng_nmaps &&
+        (eng_maps_of[m->map.id].w > ENG_PLANE_MOST / 8 || eng_maps_of[m->map.id].h > ENG_PLANE_MOST / 8))
+        eng_report("nshvc_mode7_set", "a map of %u x %u: the plane is its first %d x %d tiles, the GPU's largest texture",
+                   eng_maps_of[m->map.id].w, eng_maps_of[m->map.id].h, ENG_PLANE_MOST / 8, ENG_PLANE_MOST / 8);
     if (m->outside > 2) {
         /* 0 repeat, 1 transparent, 2 tile 0: no other. The rest is taken;
            outside stays as it was */
@@ -1429,8 +1433,8 @@ static void inspect(FILE *f)
         fprintf(f, "  layer %d main %u sub %u tiles %u map %u tile_size %u scroll %d,%d mosaic %u wrap %u image %u list %u\n", i, l->enabled_main,
                 l->enabled_sub, l->tiles.id, l->map.id, l->tile_size, l->scroll_x, l->scroll_y, l->mosaic, l->wrap, l->image.id, l->draw_list.id);
     }
-    fprintf(f, "  mode7 %d %d %d %d centre %d,%d scroll %d,%d outside %u\n", m7.a, m7.b, m7.c, m7.d, m7.centre_x, m7.centre_y, m7.scroll_x,
-            m7.scroll_y, m7.outside);
+    fprintf(f, "  mode7 %d %d %d %d centre %d,%d scroll %d,%d outside %u whole_map %u\n", m7.a, m7.b, m7.c, m7.d, m7.centre_x, m7.centre_y, m7.scroll_x,
+            m7.scroll_y, m7.outside, m7.whole_map);
     fprintf(f, "  windows %d-%d %d-%d\n  blend subtract %u half %u fixed %04x layers %02x\n", windows.w[0].left, windows.w[0].right, windows.w[1].left,
             windows.w[1].right, blend.subtract, blend.half, blend.fixed_bgr15, blend.layers);
     fprintf(f, "  palette");

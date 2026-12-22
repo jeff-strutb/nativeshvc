@@ -123,6 +123,11 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   and Stunt Race FX for Windows (Direct3D 12 and 11 in one program), and the engine for Windows on Vulkan, compile and
   link with mingw. Not run: Windows, Direct3D 12 and 11 at all, Vulkan under the validation layers or on a GPU of its
   own, and the GPU it is for (an i7-1280P's Iris Xe on battery).
+- **6.26's plane of the whole map (`nshvc_mode7.whole_map`), what has been run.** Headless on Metal: `tests/scenes/whole_map.c`
+  (a map of 256 x 256 tiles seen past the console's plane, repeating at its own size, drawn smaller than its texels, and
+  changing to the console's plane and back); the 121 scenes at 512 x 448, and those of Mode 7 at the console's size and
+  at three times it, drawn by the test build of 16 December and by this one, identical; `m7check`'s numbers the same.
+  The Vulkan, Direct3D 12 and Direct3D 11 programs are made from the same sources, and those renderers compile; not run.
 - **6.25's picture of draw lists alone (`nshvc_picture_lists`), what has been run.** A game's lists into the window one
   over another, with none of the console's picture model (`docs/api.md` section 3.8), for Stunt Race FX, whose 2D is its
   own drawing. A renderer gained one depth state (written without a test) to give each list the whole of the depth.
