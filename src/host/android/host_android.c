@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -445,6 +446,18 @@ static int32_t on_input(struct android_app *a, AInputEvent *e)
 static _Atomic float s_safe[4];             /* left, top, right, bottom, in pixels */
 static long long safe_at;
 
+/* the on-screen keyboard: asked for (nshvc_text_input), and still there as far as was seen (one the player closed is not) */
+static atomic_int text_on, text_up;
+/* when it was last asked for or the window last changed, and whether the window has the focus: what is seen of the keyboard
+   without the focus, or before it has settled, says nothing */
+static atomic_llong text_since;
+static int text_focus;
+#define TEXT_SETTLES 1000
+/* the system hides it as the focus comes back (the window turned, or the player was elsewhere), at times after it was asked for
+   again: how many times more to ask */
+static int text_again;
+static void text_wake(void);
+
 static jobject call_object(JNIEnv *env, jobject o, const char *name, const char *sig)
 {
     jclass cls = (*env)->GetObjectClass(env, o);
@@ -471,6 +484,38 @@ static int call_int(JNIEnv *env, jobject o, const char *name)
     return r;
 }
 
+/* whether insets have the on-screen keyboard in them; 1 on an Android before 11, which cannot say */
+static int keyboard_in(JNIEnv *env, jobject insets)
+{
+    jclass cls = (*env)->GetObjectClass(env, insets);
+    jmethodID m = (*env)->GetMethodID(env, cls, "isVisible", "(I)Z");
+    int r = m ? (*env)->CallBooleanMethod(env, insets, m, (jint)8) : 1;         /* WindowInsets.Type.ime() */
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        r = 1;
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    return r;
+}
+
+/* sees whether the keyboard is there, and asks for it again where the system took it away */
+static void text_look(JNIEnv *env, jobject insets)
+{
+    const long long since = safe_at - atomic_load(&text_since);
+    int up;
+    if (!text_focus || !atomic_load(&text_on) || since < TEXT_SETTLES / 4)
+        return;
+    up = keyboard_in(env, insets);
+    if (up && since >= TEXT_SETTLES / 2)
+        text_again = 0;
+    if (!up && text_again && atomic_load(&text_up)) {
+        text_again--;
+        atomic_store(&text_since, safe_at);
+        text_wake();
+    } else if (since >= TEXT_SETTLES)
+        atomic_store(&text_up, up);
+}
+
 static void safe_read(void)
 {
     static const char *const cut[4] = { "getSafeInsetLeft", "getSafeInsetTop", "getSafeInsetRight", "getSafeInsetBottom" };
@@ -491,6 +536,7 @@ static void safe_read(void)
     if (view)
         insets = call_object(env, view, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
     if (insets) {
+        text_look(env, insets);
         cutout = call_object(env, insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
         for (i = 0; i < 4; i++) {
             /* the smaller of the two is the bars that are shown, without the on-screen keyboard */
@@ -531,6 +577,7 @@ static void on_cmd(struct android_app *a, int32_t cmd)
 {
     switch (cmd) {
     case APP_CMD_CONFIG_CHANGED:
+        atomic_store(&text_since, now_ms());
         scale_read();
         safe_read();
         break;
@@ -576,10 +623,17 @@ static void on_cmd(struct android_app *a, int32_t cmd)
         break;
     }
     case APP_CMD_GAINED_FOCUS:
+        atomic_store(&text_since, now_ms());
+        text_focus = 1;
         safe_read();
         focus(1);
+        if (atomic_load(&text_on) && atomic_load(&text_up)) {
+            text_again = 3;
+            text_wake();
+        }
         break;
     case APP_CMD_LOST_FOCUS:
+        text_focus = text_again = 0;
         focus(0);
         break;
     }
@@ -740,13 +794,83 @@ void host_window_points(float *w, float *h)
 }
 
 void host_message_box(const char *text, const char *caption) { __android_log_print(ANDROID_LOG_ERROR, "nativeshvc", "%s: %s", caption ? caption : "", text ? text : ""); }
+
+/* ---- the on-screen keyboard ---- */
+/* The system shows it only for the view that has the focus. The activity asks for it on behalf of its content view, which cannot
+   take the focus as it is made, so that view is made focusable first. Views are changed on the thread that made them alone:
+   the system's own thread of the app, which loads this library and so runs text_begin. */
+static int text_fd = -1;                    /* written to wake that thread */
+
+static void content_focus(JNIEnv *env)
+{
+    jobject act = app->activity->clazz, frame = NULL, view = NULL;
+    jclass cls = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, cls, "findViewById", "(I)Landroid/view/View;");
+    if (m)
+        frame = (*env)->CallObjectMethod(env, act, m, (jint)0x01020002);        /* android.R.id.content */
+    (*env)->DeleteLocalRef(env, cls);
+    if (frame && !(*env)->ExceptionCheck(env)) {
+        cls = (*env)->GetObjectClass(env, frame);
+        m = (*env)->GetMethodID(env, cls, "getChildAt", "(I)Landroid/view/View;");
+        if (m)
+            view = (*env)->CallObjectMethod(env, frame, m, (jint)0);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if (view && !(*env)->ExceptionCheck(env)) {
+        cls = (*env)->GetObjectClass(env, view);
+        m = (*env)->GetMethodID(env, cls, "setFocusableInTouchMode", "(Z)V");
+        if (m)
+            (*env)->CallVoidMethod(env, view, m, (jboolean)JNI_TRUE);
+        if (!(*env)->ExceptionCheck(env) && (m = (*env)->GetMethodID(env, cls, "requestFocus", "()Z")) != NULL)
+            (*env)->CallBooleanMethod(env, view, m);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    if (view)
+        (*env)->DeleteLocalRef(env, view);
+    if (frame)
+        (*env)->DeleteLocalRef(env, frame);
+}
+
+static int text_apply(int fd, int events, void *data)
+{
+    uint64_t n;
+    (void)events;
+    (void)data;
+    if (read(fd, &n, sizeof n) != (ssize_t)sizeof n)
+        return 1;
+    if (atomic_load(&text_on)) {
+        content_focus(app->activity->env);
+        ANativeActivity_showSoftInput(app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
+    } else
+        ANativeActivity_hideSoftInput(app->activity, 0);
+    return 1;
+}
+
+__attribute__((constructor)) static void text_begin(void)
+{
+    ALooper *l = ALooper_forThread();
+    if (l && (text_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) >= 0)
+        ALooper_addFd(l, text_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, text_apply, NULL);
+}
+
+/* has that thread show or hide it, as text_on says by then */
+static void text_wake(void)
+{
+    const uint64_t one = 1;
+    if (text_fd >= 0)
+        (void)!write(text_fd, &one, sizeof one);
+}
+
 void host_text_input(int on)
 {
-    if (on)
-        ANativeActivity_showSoftInput(app->activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
-    else
-        ANativeActivity_hideSoftInput(app->activity, 0);
+    atomic_store(&text_on, on != 0);
+    atomic_store(&text_since, now_ms());
+    atomic_store(&text_up, on != 0);
+    text_wake();
 }
+
 int host_keyboard_attached(void) { return (AConfiguration_getKeyboard(app->config) == ACONFIGURATION_KEYBOARD_QWERTY); }
 /* the app's window is the system's to size: full screen, not switched */
 int host_full_screen_switch(void) { return 0; }

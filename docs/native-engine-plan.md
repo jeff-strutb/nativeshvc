@@ -131,12 +131,21 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **Android's on-screen keyboard (after 6.30), what has been run.** `nshvc_text_input(1)` never showed it: the system shows a keyboard only for
+  the view with the focus, and the activity's content view could not take it. The host now gives that view the focus, on the thread that made it,
+  and asks again where the system hides the keyboard as the window turns or comes back; one the player closed stays closed. A converted game's
+  name entry in Android's emulator, on API 35 (Google's keyboard, gesture navigation) and API 36 (Android's own keyboard, three-button bar), 1080 x 2400: opened by the
+  game and by a tap, letters, Backspace and Return typed on it, closed by the game and with Back, turned to both sides and back, at once after opening and three
+  times within a second, left with Home and come back to; the name in sight above the keyboard each way. On API 35 also the characters handed on for
+  `nshvc_text_typed`: a capital, a small letter, digits, signs and Backspace. Before the change the same steps showed no keyboard on API 35. Not run: a real
+  phone or tablet, Android 14 or older (before 11 the host cannot see whether the player closed the keyboard, and shows it again after a turn), a
+  keyboard that writes a language other than English, a keyboard of the player's own beside it.
 - **6.30's turned phones and Android's safe area, what has been run.** A converted game that fills any shape. In the iOS Simulator
   (iPhone 17e, iOS 26.5): begun upright, turned both ways on its title, in its menus, on a map, with a menu open over it, while held, and with
   the on-screen keyboard shown. In Android's emulator (API 35, 1080 x 2400, three-button bar, a tall cutout): begun upright, turned to both
   sides, from one side to the other and back, also with a finger down; the safe area keeps clear of the bar and the cutout each time. Not run:
-  a real phone or a tablet, gesture navigation, a version of Android before 15. Found there and not 6.30's: `nshvc_text_input(1)` shows no keyboard on
-  Android 15, for the activity's view has no focus ("is not served" in the log).
+  a real phone or a tablet, gesture navigation, a version of Android before 15. Found there and not 6.30's: `nshvc_text_input(1)` showed no keyboard on
+  Android 15 (mended since, see above).
 - **6.29's characters as they were typed (`nshvc_text_typed`), what has been run.** The engine's input on its own with made-up
   keys, under the address and undefined-behaviour sanitizers: small and capital letters, digits, signs, Backspace and Return, a
   read of part of them, more than are kept, and `nshvc_text_read` the same as before beside them; Android's table of keys the
