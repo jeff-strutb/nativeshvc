@@ -879,44 +879,119 @@ void host_window_set_full_screen(int on) { (void)on; }
 void host_window_show(void) {}
 
 /* ---- sound ---- */
-static AAudioStream *stream;
+static AAudioStream *stream;            /* under audio_lock, as all below but what the callback reads */
+static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_wanted;
+static atomic_int audio_ended, audio_opening;  /* the stream is dead; a thread sees to it */
+static int arate;
 static host_audio_fn afn;
 static void *auser;
+static int32_t xruns;                   /* the audio thread's */
 
+/* Each time the device ran dry its buffer grows by a burst, as far as it goes: as late as the phone needs, no later. */
 static aaudio_data_callback_result_t audio_cb(AAudioStream *s, void *user, void *data, int32_t frames)
 {
-    (void)s;
+    int32_t n = AAudioStream_getXRunCount(s);
     (void)user;
+    if (n > xruns)
+        AAudioStream_setBufferSizeInFrames(s, AAudioStream_getBufferSizeInFrames(s) + AAudioStream_getFramesPerBurst(s));
+    xruns = n;
     afn((float *)data, frames, auser);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-int host_audio_open(int rate, host_audio_fn fn, void *user)
+static int stream_open(void);
+
+/* The stream has ended for good, as whenever headphones come or go: a new one, on the device there is now. Not in the error
+   callback itself, which may not close its stream. */
+static void *audio_again(void *arg)
+{
+    (void)arg;
+    do {
+        while (atomic_exchange(&audio_ended, 0)) {
+            int done;
+            pthread_mutex_lock(&audio_lock);
+            if (stream) {
+                AAudioStream_close(stream);
+                stream = NULL;
+            }
+            done = !audio_wanted || stream_open();
+            pthread_mutex_unlock(&audio_lock);
+            if (!done) {
+                atomic_store(&audio_ended, 1);
+                host_sleep_ms(250);
+            }
+        }
+        atomic_store(&audio_opening, 0);
+    } while (atomic_load(&audio_ended) && !atomic_exchange(&audio_opening, 1));    /* the new one ended meanwhile */
+    return NULL;
+}
+
+/* takes no lock: a close, which can hold it, waits for this */
+static void audio_error(AAudioStream *s, void *user, aaudio_result_t error)
+{
+    pthread_t t;
+    (void)s;
+    (void)user;
+    (void)error;
+    atomic_store(&audio_ended, 1);
+    if (atomic_exchange(&audio_opening, 1))
+        return;
+    if (pthread_create(&t, NULL, audio_again, NULL) == 0)
+        pthread_detach(t);
+    else
+        atomic_store(&audio_opening, 0);
+}
+
+/* under audio_lock */
+static int stream_open(void)
 {
     AAudioStreamBuilder *b;
     if (AAudio_createStreamBuilder(&b) != AAUDIO_OK)
         return 0;
-    afn = fn;
-    auser = user;
+    xruns = 0;
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setChannelCount(b, 2);
-    AAudioStreamBuilder_setSampleRate(b, rate);
+    AAudioStreamBuilder_setSampleRate(b, arate);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setDataCallback(b, audio_cb, NULL);
+    AAudioStreamBuilder_setErrorCallback(b, audio_error, NULL);
     if (AAudioStreamBuilder_openStream(b, &stream) != AAUDIO_OK) {
         AAudioStreamBuilder_delete(b);
+        stream = NULL;
         return 0;
     }
     AAudioStreamBuilder_delete(b);
-    return AAudioStream_requestStart(stream) == AAUDIO_OK;
+    if (AAudioStream_requestStart(stream) == AAUDIO_OK)
+        return 1;
+    AAudioStream_close(stream);
+    stream = NULL;
+    return 0;
+}
+
+int host_audio_open(int rate, host_audio_fn fn, void *user)
+{
+    int open;
+    pthread_mutex_lock(&audio_lock);
+    afn = fn;
+    auser = user;
+    arate = rate;
+    open = audio_wanted = stream_open();
+    pthread_mutex_unlock(&audio_lock);
+    return open;
 }
 
 void host_audio_close(void)
 {
-    if (stream) {
-        AAudioStream_requestStop(stream);
-        AAudioStream_close(stream);
-        stream = NULL;
+    AAudioStream *s;
+    pthread_mutex_lock(&audio_lock);
+    audio_wanted = 0;
+    s = stream;
+    stream = NULL;
+    pthread_mutex_unlock(&audio_lock);
+    if (s) {                            /* not under the lock: the close waits for the callbacks */
+        AAudioStream_requestStop(s);
+        AAudioStream_close(s);
     }
 }
 

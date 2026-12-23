@@ -815,6 +815,8 @@ void host_message_box(const char *text, const char *caption)
 static AudioComponentInstance s_unit;
 static host_audio_fn s_afn;
 static void *s_auser;
+static int s_arate;
+static void audio_watch(void);
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
                        UInt32 bus, UInt32 frames, AudioBufferList *io)
@@ -836,7 +838,9 @@ int host_audio_open(int rate, host_audio_fn fn, void *user)
     AudioComponent comp;
     if (s_unit)
         return 1;
+    s_arate = rate;
     @autoreleasepool {
+        audio_watch();
         AVAudioSession *as = [AVAudioSession sharedInstance];
         /* the game's sound mixes with what else plays, and the silent
            switch silences it */
@@ -870,14 +874,44 @@ int host_audio_open(int rate, host_audio_fn fn, void *user)
     return 1;
 }
 
-/* (main thread) back in the foreground: an interruption (a call, Siri)
-   may have stopped the unit */
+/* (main thread) back in the foreground, or an interruption over (a call, Siri, an alarm), which stops the unit and need not
+   take the app out of the foreground */
 static void host_audio_resume(void)
 {
     if (s_unit) {
         [[AVAudioSession sharedInstance] setActive:YES error:NULL];
         AudioOutputUnitStart(s_unit);
     }
+}
+
+/* (main thread) the system's sound service started anew: the unit from before is dead */
+static void host_audio_again(void)
+{
+    if (s_unit) {
+        host_audio_close();
+        host_audio_open(s_arate, s_afn, s_auser);
+    }
+}
+
+static void audio_watch(void)
+{
+    static int watching;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (watching++)
+        return;
+    [nc addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *n) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"      /* its successor is iOS 27's alone */
+        if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded)
+            host_audio_resume();
+#pragma clang diagnostic pop
+    }];
+    [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *n) {
+        (void)n;
+        host_audio_again();
+    }];
 }
 
 void host_audio_close(void)

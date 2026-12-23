@@ -16,7 +16,7 @@
 
 #define DSP_RATE 32040
 #define OUT_RATE 48000
-#define MAX_VOICES 64
+#define MAX_VOICES 1024     /* (6.32; 64 before) more than a game can sound: only those up to the highest ever keyed on cost time */
 #define MAX_SAMPLES 4096
 #define ECHO_BYTES (15 * 2048)
 

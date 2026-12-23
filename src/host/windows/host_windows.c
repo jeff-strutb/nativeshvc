@@ -509,66 +509,47 @@ static void                *s_auser;
 static UINT32               s_abuf;
 static int                  s_ach;
 
-static DWORD WINAPI audio_main(LPVOID p)
+static int                  s_arate;
+
+static void device_close(void)
 {
-    float tmp[2 * 4096];
-    (void)p;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    while (!s_astop) {
-        UINT32 pad = 0, n, k;
-        BYTE *buf;
-        WaitForSingleObject(s_aev, 100);
-        if (FAILED(IAudioClient_GetCurrentPadding(s_ac, &pad)))
-            continue;
-        n = s_abuf - pad;
-        while (n > 0) {
-            UINT32 m = n > 4096 ? 4096 : n;
-            if (FAILED(IAudioRenderClient_GetBuffer(s_rc, m, &buf)))
-                break;
-            s_afn(tmp, (int)m, s_auser);
-            /* the mixer is stereo; the device may have more channels */
-            for (k = 0; k < m; k++) {
-                float *o = (float *)buf + (size_t)k * (size_t)s_ach;
-                int c;
-                o[0] = tmp[2 * k];
-                if (s_ach > 1)
-                    o[1] = tmp[2 * k + 1];
-                for (c = 2; c < s_ach; c++)
-                    o[c] = 0;
-            }
-            IAudioRenderClient_ReleaseBuffer(s_rc, m, 0);
-            n -= m;
-        }
-    }
-    return 0;
+    if (s_ac)
+        IAudioClient_Stop(s_ac);
+    if (s_rc)
+        IAudioRenderClient_Release(s_rc);
+    if (s_ac)
+        IAudioClient_Release(s_ac);
+    s_ac = NULL;
+    s_rc = NULL;
 }
 
-int host_audio_open(int rate, host_audio_fn fn, void *user)
+/* the default device, started; 0 when there is none that can be */
+static int device_open(void)
 {
     IMMDeviceEnumerator *en = NULL;
     IMMDevice *dev = NULL;
     WAVEFORMATEXTENSIBLE wf;
     WAVEFORMATEX *mix = NULL;
-    if (s_ac)
-        return 1;
+    HRESULT r;
     if (FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&en)))
         return 0;
-    if (FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev))) {
-        IMMDeviceEnumerator_Release(en);
-        return 0;
-    }
+    r = IMMDeviceEnumerator_GetDefaultAudioEndpoint(en, eRender, eConsole, &dev);
     IMMDeviceEnumerator_Release(en);
-    if (FAILED(IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&s_ac))) {
-        IMMDevice_Release(dev);
+    if (FAILED(r))
+        return 0;
+    r = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&s_ac);
+    IMMDevice_Release(dev);
+    if (FAILED(r)) {
+        s_ac = NULL;
         return 0;
     }
-    IMMDevice_Release(dev);
-    IAudioClient_GetMixFormat(s_ac, &mix);
+    if (FAILED(IAudioClient_GetMixFormat(s_ac, &mix)))
+        mix = NULL;
     /* float at the mixer's rate; the shared-mode engine converts */
     memset(&wf, 0, sizeof wf);
     wf.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
     wf.Format.nChannels = (WORD)(mix && mix->nChannels ? mix->nChannels : 2);
-    wf.Format.nSamplesPerSec = (DWORD)rate;
+    wf.Format.nSamplesPerSec = (DWORD)s_arate;
     wf.Format.wBitsPerSample = 32;
     wf.Format.nBlockAlign = (WORD)(wf.Format.nChannels * 4);
     wf.Format.nAvgBytesPerSec = wf.Format.nSamplesPerSec * wf.Format.nBlockAlign;
@@ -585,35 +566,132 @@ int host_audio_open(int rate, host_audio_fn fn, void *user)
                                        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                                        500000, 0, (WAVEFORMATEX *)&wf, NULL)) ||
         FAILED(IAudioClient_GetBufferSize(s_ac, &s_abuf)) ||
-        FAILED(IAudioClient_GetService(s_ac, &IID_IAudioRenderClient, (void **)&s_rc))) {
-        IAudioClient_Release(s_ac);
-        s_ac = NULL;
+        FAILED(IAudioClient_GetService(s_ac, &IID_IAudioRenderClient, (void **)&s_rc)) ||
+        FAILED(IAudioClient_SetEventHandle(s_ac, s_aev)) ||
+        FAILED(IAudioClient_Start(s_ac))) {
+        device_close();
         return 0;
     }
-    s_aev = CreateEventA(NULL, FALSE, FALSE, NULL);
-    IAudioClient_SetEventHandle(s_ac, s_aev);
+    return 1;
+}
+
+/* what the device has room for; 0 when it takes no more, as one that was unplugged or changed */
+static int device_fill(void)
+{
+    static float tmp[2 * 4096];
+    UINT32 pad = 0, n, k;
+    BYTE *buf;
+    if (FAILED(IAudioClient_GetCurrentPadding(s_ac, &pad)))
+        return 0;
+    n = s_abuf - pad;
+    while (n > 0) {
+        UINT32 m = n > 4096 ? 4096 : n;
+        if (FAILED(IAudioRenderClient_GetBuffer(s_rc, m, &buf)))
+            return 0;
+        s_afn(tmp, (int)m, s_auser);
+        /* the mixer is stereo; the device may have more channels */
+        for (k = 0; k < m; k++) {
+            float *o = (float *)buf + (size_t)k * (size_t)s_ach;
+            int c;
+            o[0] = tmp[2 * k];
+            if (s_ach > 1)
+                o[1] = tmp[2 * k + 1];
+            for (c = 2; c < s_ach; c++)
+                o[c] = 0;
+        }
+        if (FAILED(IAudioRenderClient_ReleaseBuffer(s_rc, m, 0)))
+            return 0;
+        n -= m;
+    }
+    return 1;
+}
+
+/* With no device the music goes on at its own rate, unheard, until there is one again; tried twice a second. */
+static void device_wait(void)
+{
+    static float tmp[2 * 4096];
+    ULONGLONG t0 = GetTickCount64(), done = 0;
+    while (!s_astop) {
+        ULONGLONG ms = GetTickCount64() - t0, due = ms * (ULONGLONG)s_arate / 1000;
+        if (ms >= 500 && device_open())
+            return;
+        if (ms >= 500) {
+            t0 = GetTickCount64();
+            done = 0;
+            continue;
+        }
+        while (done < due) {
+            int m = due - done > 4096 ? 4096 : (int)(due - done);
+            s_afn(tmp, m, s_auser);
+            done += (ULONGLONG)m;
+        }
+        Sleep(10);
+    }
+}
+
+/* the system's own priority for sound (MMCSS), before the threads of the game and of others; avrt.dll loaded as it is asked for */
+static void audio_first(void)
+{
+    typedef HANDLE (WINAPI *Set)(LPCSTR, LPDWORD);
+    HMODULE avrt = LoadLibraryA("avrt.dll");
+    Set set = avrt ? (Set)(void *)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsA") : NULL;
+    DWORD task = 0;
+    if (!set || !set("Pro Audio", &task))
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+}
+
+static DWORD WINAPI audio_main(LPVOID p)
+{
+    (void)p;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    audio_first();
+    while (!s_astop) {
+        WaitForSingleObject(s_aev, 100);
+        if (!s_astop && !device_fill()) {
+            device_close();
+            device_wait();
+        }
+    }
+    return 0;
+}
+
+int host_audio_open(int rate, host_audio_fn fn, void *user)
+{
+    if (s_athread)
+        return 1;
     s_afn = fn;
     s_auser = user;
+    s_arate = rate;
     s_astop = 0;
-    IAudioClient_Start(s_ac);
+    s_aev = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!s_aev || !device_open()) {
+        if (s_aev)
+            CloseHandle(s_aev);
+        s_aev = NULL;
+        return 0;
+    }
     s_athread = CreateThread(NULL, 0, audio_main, NULL, 0, NULL);
+    if (!s_athread) {
+        device_close();
+        CloseHandle(s_aev);
+        s_aev = NULL;
+        return 0;
+    }
     return 1;
 }
 
 void host_audio_close(void)
 {
-    if (!s_ac)
+    if (!s_athread)
         return;
     InterlockedExchange(&s_astop, 1);
     SetEvent(s_aev);
     WaitForSingleObject(s_athread, INFINITE);
     CloseHandle(s_athread);
-    IAudioClient_Stop(s_ac);
-    IAudioRenderClient_Release(s_rc);
-    IAudioClient_Release(s_ac);
+    s_athread = NULL;
+    device_close();
     CloseHandle(s_aev);
-    s_ac = NULL;
-    s_rc = NULL;
+    s_aev = NULL;
 }
 
 /* ---- game controllers: XInput, and the others through pad_wgi.c ------------------- */
