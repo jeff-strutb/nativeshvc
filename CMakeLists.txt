@@ -46,6 +46,7 @@ add_library(nshvc STATIC
   src/engine/input.c
   src/engine/files.c
   src/engine/inspect.c
+  src/engine/net.c
   src/dsp/resample.c)
 
 target_include_directories(nshvc
@@ -57,10 +58,10 @@ endif()
 
 # time, files and threads
 if(WIN32)
-  target_sources(nshvc PRIVATE src/host/win32/host_win32.c)
-  target_link_libraries(nshvc PUBLIC winmm)
+  target_sources(nshvc PRIVATE src/host/win32/host_win32.c src/host/win32/net_win32.c)
+  target_link_libraries(nshvc PUBLIC winmm ws2_32 iphlpapi)
 elseif(NOT NSHVC_HOST STREQUAL "none")
-  target_sources(nshvc PRIVATE src/host/posix/host_posix.c)
+  target_sources(nshvc PRIVATE src/host/posix/host_posix.c src/host/posix/net_posix.c)
   find_package(Threads REQUIRED)
   target_link_libraries(nshvc PUBLIC Threads::Threads)
 endif()

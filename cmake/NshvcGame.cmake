@@ -3,6 +3,9 @@
 #
 #   nshvc_game(mygame SOURCES src/a.c src/b.c ASSETS data SHADERS shaders ICON icon.png TITLE "My Game")
 #
+# NETWORK "To find and play games with others on your network." is for a game
+# that uses nshvc_net_*: what phones and Macs ask the player with, once.
+#
 # ICON is one square PNG; tools/nshvc-icons makes each platform's form of it
 # when it changes (macOS an .icns, iOS an asset catalog, Windows an .ico
 # linked in as icon 1, Linux a PNG and the window's icon beside the program,
@@ -10,7 +13,7 @@
 find_program(NSHVC_PYTHON NAMES python3 python)
 
 function(nshvc_game target)
-  cmake_parse_arguments(G "" "ASSETS;SHADERS;ICON;TITLE" "SOURCES" ${ARGN})
+  cmake_parse_arguments(G "" "ASSETS;SHADERS;ICON;TITLE;NETWORK" "SOURCES" ${ARGN})
   if(NOT G_TITLE)
     set(G_TITLE ${target})
   endif()
@@ -34,12 +37,16 @@ function(nshvc_game target)
       configure_file(${G_ICON} ${_apk}/res/mipmap/icon.png COPYONLY)
       set(_icon "android:icon=\"@mipmap/icon\" ")
     endif()
+    set(_network "")
+    if(G_NETWORK)
+      set(_network "  <uses-permission android:name=\"android.permission.INTERNET\"/>\n")
+    endif()
     file(WRITE ${_apk}/AndroidManifest.xml
 "<?xml version=\"1.0\" encoding=\"utf-8\"?>
 <manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"com.nativeshvc.${_package}\" android:versionCode=\"1\" android:versionName=\"1.0\">
   <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"35\"/>
   <uses-feature android:name=\"android.hardware.vulkan.version\" android:version=\"0x400000\" android:required=\"true\"/>
-  <application android:label=\"${G_TITLE}\" ${_icon}android:hasCode=\"false\" android:extractNativeLibs=\"true\">
+${_network}  <application android:label=\"${G_TITLE}\" ${_icon}android:hasCode=\"false\" android:extractNativeLibs=\"true\">
     <activity android:name=\"android.app.NativeActivity\" android:exported=\"true\" android:theme=\"@android:style/Theme.NoTitleBar.Fullscreen\" android:configChanges=\"orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode\">
       <meta-data android:name=\"android.app.lib_name\" android:value=\"${target}\"/>
       <intent-filter>
@@ -61,10 +68,14 @@ function(nshvc_game target)
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
       set(_where "$<TARGET_BUNDLE_DIR:${target}>")
     endif()
+    set(_add "")
+    if(G_NETWORK)
+      set(_add "\t<key>NSLocalNetworkUsageDescription</key><string>${G_NETWORK}</string>\n")
+    endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
       # CMake's own Info.plist with keys added: CADisableMinimumFrameDurationOnPhone, without which an iPhone's
       # display shows an app at 60 Hz at most (iPads have no such limit); with an icon, its asset catalog, named
-      set(_add "\t<key>CADisableMinimumFrameDurationOnPhone</key><true/>\n")
+      string(APPEND _add "\t<key>CADisableMinimumFrameDurationOnPhone</key><true/>\n")
       if(G_ICON)
         set(_sdk iphoneos)
         if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
@@ -78,14 +89,6 @@ function(nshvc_game target)
         set(_named "<dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>")
         string(APPEND _add "\t<key>CFBundleIcons</key>${_named}\n\t<key>CFBundleIcons~ipad</key>${_named}\n")
       endif()
-      file(READ ${CMAKE_ROOT}/Modules/MacOSXBundleInfo.plist.in _plist)
-      string(REGEX REPLACE "</dict>[ \t\r\n]*</plist>[ \t\r\n]*$" "${_add}</dict>\n</plist>\n" _plist "${_plist}")
-      if(NOT _plist MATCHES "CADisableMinimumFrameDurationOnPhone")
-        message(FATAL_ERROR "nshvc_game: could not add keys to CMake's Info.plist template")
-      endif()
-      file(MAKE_DIRECTORY ${_icons})
-      file(WRITE ${_icons}/Info.plist.in "${_plist}")
-      set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${_icons}/Info.plist.in)
     elseif(G_ICON)
       add_custom_command(OUTPUT ${_icons}/AppIcon.icns
         COMMAND ${NSHVC_PYTHON} ${_icons_tool} ${G_ICON} ${_icons} macos
@@ -93,6 +96,16 @@ function(nshvc_game target)
       target_sources(${target} PRIVATE ${_icons}/AppIcon.icns)
       set_source_files_properties(${_icons}/AppIcon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
       set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_ICON_FILE AppIcon)
+    endif()
+    if(_add)
+      file(READ ${CMAKE_ROOT}/Modules/MacOSXBundleInfo.plist.in _plist)
+      string(REGEX REPLACE "</dict>[ \t\r\n]*</plist>[ \t\r\n]*$" "${_add}</dict>\n</plist>\n" _added "${_plist}")
+      if(_added STREQUAL _plist)
+        message(FATAL_ERROR "nshvc_game: could not add keys to CMake's Info.plist template")
+      endif()
+      file(MAKE_DIRECTORY ${_icons})
+      file(WRITE ${_icons}/Info.plist.in "${_added}")
+      set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${_icons}/Info.plist.in)
     endif()
   else()
     set(_where "$<TARGET_FILE_DIR:${target}>")

@@ -41,7 +41,8 @@ static nshvc_game game;
 static int headless;
 static uint64_t max_updates = UINT64_MAX;
 static const char *sound_path, *input_path, *inspect_path, *shots_dir, *state_path;
-static int ahead_asked = -1, ahead_check;
+static int ahead_asked = -1, ahead_check, real_time;
+static const char *net_lag;
 
 /* the game thread's own */
 static uint64_t updates;
@@ -450,7 +451,15 @@ static int wait_for_render(void)
 
 static void run_headless(void)
 {
+    uint64_t began = host_ticks_ns();
     while (!ended() && wait_for_render()) {
+        if (real_time) {
+            uint64_t due = began + updates * NS_PER_S / game.update_hz, now = host_ticks_ns();
+            if (now > due + MAX_BACKLOG_NS)
+                began += now - due;
+            else if (now < due)
+                host_sleep_ms((uint32_t)((due - now + 999999) / 1000000));
+        }
         one_update();
         run_ahead();
         eng_sound_advance(updates, game.update_hz);
@@ -601,6 +610,10 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
             ahead_asked = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ahead-check"))
             ahead_check = 1;
+        else if (!strcmp(argv[i], "--real-time"))
+            real_time = 1;
+        else if (!strcmp(argv[i], "--net-lag") && i + 1 < argc)
+            net_lag = argv[++i];
     }
 
     host_set_app_name(game.id, game.title ? game.title : game.id);
@@ -615,6 +628,7 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
     eng_inspect_start(inspect_path);
     eng_input_start(input_path);
     eng_files_start();
+    eng_net_start(net_lag);
     if (!headless && !host_window_open(game.window_aspect > 0.0f ? (int)(222.0f * game.window_aspect + 0.5f) : 296, 222, game.title ? game.title : game.id)) {
         host_message_box("The window could not be opened.", game.title ? game.title : game.id);
         return 1;
@@ -671,6 +685,7 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
     host_thread_join(game_t);
     host_thread_join(render_t);
     eng_jobs_stop();
+    eng_net_stop();
     eng_files_stop();
     eng_inspect_stop();
     rr_close();

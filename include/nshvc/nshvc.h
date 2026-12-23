@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 30
+#define NSHVC_VERSION_MINOR 31
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -97,6 +97,18 @@ nshvc_asset nshvc_asset_open(const char *path);                         /* id 0:
 uint32_t    nshvc_asset_read(nshvc_asset a, void *data, uint32_t size);
 void        nshvc_asset_close(nshvc_asset a);
 
+/* ---- the local network (6.31): docs/api.md section 8.1 ------------------------------- */
+
+/* packets over UDP and IPv4: a packet may be lost, come twice or late. Addresses are numbers: 192.168.0.1 is 0xC0A80001.
+   From the game thread; in a step ahead none of these does anything */
+#define NSHVC_NET_PACKET 1200   /* the most bytes of one */
+typedef struct nshvc_net_address { uint32_t ip; uint16_t port; } nshvc_net_address;
+int      nshvc_net_open(uint16_t port);         /* the game's one socket; port 0: any free one. 0 when the port is taken */
+void     nshvc_net_close(void);
+int      nshvc_net_send(nshvc_net_address to, const void *data, uint32_t size);    /* ip 0xFFFFFFFF: all on the network. 1 when it left */
+uint32_t nshvc_net_receive(nshvc_net_address *from, void *data, uint32_t max);     /* the next packet's size; 0: none has come */
+int      nshvc_net_network(uint32_t i, uint32_t *ip, uint32_t *mask);  /* this machine's address on network i; 0: there are no more */
+
 /* ---- the game's music code --------------------------------------------------- */
 
 typedef struct nshvc_music {
@@ -138,6 +150,9 @@ typedef struct nshvc_game {
  *   --ahead N        (6.28) N steps ahead to start with, no more than the game's run_ahead
  *   --state FILE     (6.28) a hash of the kept memory after each real update
  *   --ahead-check    (6.28) each real update held against the step ahead that guessed it; exits 1 if any differ
+ *   --real-time      (6.31) with --headless: the updates at their own rate, for games that play with each other
+ *   --net-lag MS[,JITTER[,LOSS]]  (6.31) what comes from the network arrives that much later, up to JITTER ms more,
+ *                    and LOSS of a hundred packets never
  *   --inspect FILE   what the game feeds the engine, each time F12 is pressed */
 int nshvc_run(const nshvc_game *game, int argc, char **argv);
 

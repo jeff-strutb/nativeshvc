@@ -46,6 +46,10 @@ void eng_picture_undo(void);    /* what the steps ahead did to the picture's obj
 void eng_files_start(void);
 void eng_files_stop(void);
 
+/* the network (net.c) */
+void eng_net_start(const char *lag);    /* --net-lag's, or NULL */
+void eng_net_stop(void);
+
 /* the sound (sound.c) */
 void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path);
 void eng_sound_stop(void);

@@ -2,7 +2,7 @@
  *
  * The engine is written once, for every OS, against this small interface. Each OS implements only this:
  *
- *   host/posix    time, files (macOS, Linux, iOS)
+ *   host/posix    time, files, the local network (macOS, Linux, iOS)
  *   host/win32    the same on Windows
  *   host/null     a headless window, input and audio (tests, comparisons)
  *   host/macos    a Cocoa window, keyboard and game controllers, Core Audio
@@ -203,6 +203,21 @@ void host_text_input(int on);
 /* 1 when the player has a hardware keyboard (host/ios: one attached; the
    desktop hosts 1; host/null 0) */
 int host_keyboard_attached(void);
+
+/* ---- the local network (6.31) ------------------------------------------------------ */
+/* UDP over IPv4. Addresses and ports are numbers as people write them, the
+ * first part highest; every call returns at once, from any one thread at a
+ * time. */
+typedef struct host_net_if {
+    uint32_t ip, mask;                  /* this machine's address on one of its networks */
+} host_net_if;
+int  host_udp_open(uint16_t port);      /* a socket on that port, 0 any; -1: the port is taken, or there is no network */
+void host_udp_close(int s);
+int  host_udp_send(int s, uint32_t ip, uint16_t port, const void *data, int size);     /* 1 when it left */
+/* the bytes of the next packet; 0 none has come; -1 the socket is dead (a
+   phone's, after the app was put away) and a new one is needed */
+int  host_udp_receive(int s, uint32_t *ip, uint16_t *port, void *data, int room);
+int  host_net_ifs(host_net_if *ifs, int most);  /* the networks this machine is in, without its own loop */
 
 /* ---- process ---------------------------------------------------------------------- */
 /* the program's name, before host_init: dir names the save folder, title

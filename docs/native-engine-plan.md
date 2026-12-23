@@ -131,6 +131,10 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **6.31's local network (docs/api.md section 8.1), what has been run.** `tests/scenes/net.c` on macOS and Windows: packets of 1 to
+  1,200 bytes to the machine itself, as they come and held back by `--net-lag`; packets lost are missed. A converted game with a
+  copy each on macOS, Windows and Linux on one network, found by asking, in several short games. The game's builds for iOS and Android link.
+  Not run: an iPhone or an Android phone on a network, and the systems' questions for leave.
 - **Android's on-screen keyboard (after 6.30), what has been run.** `nshvc_text_input(1)` never showed it: the system shows a keyboard only for
   the view with the focus, and the activity's content view could not take it. The host now gives that view the focus, on the thread that made it,
   and asks again where the system hides the keyboard as the window turns or comes back; one the player closed stays closed. A converted game's
