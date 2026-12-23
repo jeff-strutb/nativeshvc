@@ -19,7 +19,8 @@ static uint8_t key_down[256];
 static uint32_t key_pressed[8], key_released[8];   /* since the last sample */
 static float mouse_x, mouse_y, mouse_dx, mouse_dy, wheel_x, wheel_y;
 static int mouse_buttons, mouse_here;
-static struct { int id; float x, y; } touch[16];
+/* seen: a sample has had it; gone: lifted before any had, and kept for the next one, so that the shortest tap is seen */
+static struct { int id; float x, y; uint8_t seen, gone; } touch[16];
 static int touches;
 static char typed[64];
 static uint32_t ntyped;
@@ -99,13 +100,18 @@ void eng_input_event(const host_event *e)
             if (touch[i].id == e->id)
                 break;
         if (e->phase == 2) {
-            if (i < touches) {
+            if (i < touches && !touch[i].seen) {
+                touch[i].gone = 1;
+            } else if (i < touches) {
                 touch[i] = touch[touches - 1];
                 touches--;
             }
         } else if (i < touches || touches < 16) {
-            if (i == touches)
+            if (i == touches) {
                 touches++;
+                touch[i].seen = 0;
+            }
+            touch[i].gone = 0;
             touch[i].id = e->id;
             touch[i].x = e->x;
             touch[i].y = e->y;
@@ -323,8 +329,12 @@ void eng_input_sample(nshvc_input *in, uint64_t n, int headless)
             in->touch[t].id = touch[t].id;
             in->touch[t].x = touch[t].x * sx;
             in->touch[t].y = touch[t].y * sy;
+            touch[t].seen = 1;
         }
         in->touches = (uint8_t)t;
+        while (t-- > 0)
+            if (touch[t].gone)
+                touch[t] = touch[--touches];
     }
     host_mutex_unlock(lock);
 }

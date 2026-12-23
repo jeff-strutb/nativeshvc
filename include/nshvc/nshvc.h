@@ -17,7 +17,7 @@ extern "C" {
 
 #define NSHVC_VERSION_MAJOR 6
 #define NSHVC_VERSION_MINOR 28
-#define NSHVC_VERSION_PATCH 0
+#define NSHVC_VERSION_PATCH 1
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -46,7 +46,8 @@ typedef struct nshvc_input {
        update, in lines, positive up and right; inside: over the window */
     struct { float x, y, dx, dy, wheel_x, wheel_y; uint8_t buttons, inside; } pointer;
     /* every finger on a touch screen, in window pixels; an id lasts while
-       its finger is down */
+       its finger is down; (6.28.1) one lifted again before an update saw it is
+       in the next update all the same, and gone in the one after */
     struct { int32_t id; float x, y; } touch[10];
     uint8_t touches;
     /* each controller: on when connected; style NSHVC_STYLE_*; buttons

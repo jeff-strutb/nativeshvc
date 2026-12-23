@@ -131,6 +131,10 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **6.28.1's short taps of a finger, what has been run.** The engine's input on its own with made-up fingers, under the address
+  and undefined-behaviour sanitizers: a tap between two updates, one beside a finger that stays, one that lands again
+  under the same id, four at once, a finger that lasts. The input before it loses the first, the second and the last. Not
+  run: a real touch screen.
 - **6.27's short taps on a controller (`nshvc_input.controller[].pressed`, `.released`), what has been run.** The engine's
   input on its own with a made-up controller: a tap between two updates, a press that lasts, one let go and pressed again,
   a controller that holds a button as it connects, one that goes and comes back, and another device at its index. Secret
