@@ -167,6 +167,7 @@ static void update(const nshvc_input *in)
         for (i = 0; i < 8; i++)
             CHECK(!in->keys_pressed[i] && !in->keys_released[i], "a key newly pressed in a step ahead");
         CHECK(!nshvc_text_read(text, sizeof text), "typed text in a step ahead");
+        CHECK(!nshvc_text_typed(text, sizeof text), "typed characters in a step ahead");
         CHECK(!in->controller[0].pressed && !in->controller[0].released, "a button newly pressed in a step ahead");
     } else if (w.n == 200) {
         /* memory that moves as it grows, in a real update */

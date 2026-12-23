@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 28
-#define NSHVC_VERSION_PATCH 2
+#define NSHVC_VERSION_MINOR 29
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -80,6 +80,10 @@ const char *nshvc_controller_label(uint32_t c, uint32_t ctl);
 int nshvc_window_to_picture(float x, float y, int32_t *picture_x, int32_t *picture_y);
 /* what has been typed since the last read: 'A'-'Z', digits, space, 8, 13 */
 uint32_t nshvc_text_read(char *buffer, uint32_t max);
+/* (6.29) what has been typed on the system's on-screen keyboard (nshvc_text_input) since the last read of this, as it
+   was typed: small and capital letters, digits, signs and space (' ' to '~'), 8, 13. nshvc_text_read has its letters
+   and digits too, and each is read on its own. A keyboard of the player's own gives nothing here */
+uint32_t nshvc_text_typed(char *buffer, uint32_t max);
 
 /* ---- saves and game data ------------------------------------------------------------- */
 
@@ -569,7 +573,8 @@ void nshvc_full_screen(int on);
 #define NSHVC_OVERLAYS 32
 void nshvc_overlay_set(uint32_t id, nshvc_image i, const float corners[6], float alpha);
 /* the game takes text: the system's on-screen keyboard where there is no
-   keyboard; what is typed reads with nshvc_text_read */
+   keyboard; what is typed reads with nshvc_text_read, and as it was typed with
+   nshvc_text_typed */
 void nshvc_text_input(int on);
 
 #ifdef __cplusplus

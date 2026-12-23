@@ -22,7 +22,8 @@
  *             (host_safe_area)
  *   keys      a hardware keyboard's HID usage, as a Win32 virtual key; with
  *             none attached, the system's keyboard while the game asks for
- *             text (host_text_input), each typed character a key
+ *             text (host_text_input), each typed character a key where it has
+ *             one, and itself (HOST_EV_TYPED)
  *   sound     a RemoteIO output unit pulling the game's mixer
  *   pads      GameController.framework, as on macOS
  *
@@ -189,12 +190,13 @@ static void kb_event(long u, int down)
 /* ---- text entry: the system's keyboard (host_text_input) -------------------------- */
 /* A view of no size that takes text: the first responder while text entry
    is on and no hardware keyboard is attached, so the system shows its
-   keyboard; what is typed goes to the game as keys, each down then up. A
+   keyboard; what is typed goes to the game as keys, each down then up, and
+   as the characters themselves, which signs are alone. A
    hardware keyboard's keys come through the view controller's presses, as
    always, so with one attached the view stays out of the way. */
 static _Atomic int s_text_on, s_hwkb;
 
-/* a typed character's virtual key, 0 for one not sent */
+/* a typed character's virtual key, 0 for one sent only as itself */
 static int text_vk(unichar c)
 {
     if (c >= 'a' && c <= 'z')
@@ -214,6 +216,15 @@ static void text_key(int vk)
     key_event(vk, 0);
 }
 
+static void text_character(int c)
+{
+    host_event e;
+    memset(&e, 0, sizeof e);
+    e.type = HOST_EV_TYPED;
+    e.vk = c;
+    qpush(&e);
+}
+
 @interface PortText : UIView <UIKeyInput>
 @end
 
@@ -224,12 +235,21 @@ static void text_key(int vk)
 {
     NSUInteger i;
     for (i = 0; i < text.length; i++) {
-        int vk = text_vk([text characterAtIndex:i]);
+        unichar c = [text characterAtIndex:i];
+        int vk = text_vk(c);
         if (vk)
             text_key(vk);
+        if (vk == 0x0D)
+            text_character(vk);
+        else if (c >= ' ' && c <= '~')
+            text_character(c);
     }
 }
-- (void)deleteBackward { text_key(0x08); }
+- (void)deleteBackward
+{
+    text_key(0x08);
+    text_character(0x08);
+}
 - (UIKeyboardType)keyboardType { return UIKeyboardTypeASCIICapable; }
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
 - (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }

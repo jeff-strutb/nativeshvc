@@ -291,6 +291,33 @@ static int vk_of(int k)
     return 0;
 }
 
+/* The character an on-screen keyboard's key types, 0 for none. Such a keyboard sends each character as the key and the
+   shift that give it on a US keyboard (KeyCharacterMap.VIRTUAL_KEYBOARD). */
+static int typed_of(int k, int meta)
+{
+    static const struct { int key; char plain, shifted; } signs[] = {
+        { AKEYCODE_GRAVE, '`', '~' }, { AKEYCODE_MINUS, '-', '_' }, { AKEYCODE_EQUALS, '=', '+' },
+        { AKEYCODE_LEFT_BRACKET, '[', '{' }, { AKEYCODE_RIGHT_BRACKET, ']', '}' }, { AKEYCODE_BACKSLASH, '\\', '|' },
+        { AKEYCODE_SEMICOLON, ';', ':' }, { AKEYCODE_APOSTROPHE, '\'', '"' }, { AKEYCODE_COMMA, ',', '<' },
+        { AKEYCODE_PERIOD, '.', '>' }, { AKEYCODE_SLASH, '/', '?' }, { AKEYCODE_AT, '@', '@' },
+        { AKEYCODE_POUND, '#', '#' }, { AKEYCODE_STAR, '*', '*' }, { AKEYCODE_PLUS, '+', '+' },
+        { AKEYCODE_SPACE, ' ', ' ' }, { AKEYCODE_DEL, 0x08, 0x08 }, { AKEYCODE_ENTER, 0x0D, 0x0D },
+        { AKEYCODE_NUMPAD_ENTER, 0x0D, 0x0D }
+    };
+    int shift = (meta & AMETA_SHIFT_ON) != 0, capitals = shift != ((meta & AMETA_CAPS_LOCK_ON) != 0);
+    size_t i;
+    if (meta & (AMETA_CTRL_ON | AMETA_ALT_ON))
+        return 0;
+    if (k >= AKEYCODE_A && k <= AKEYCODE_Z)
+        return (capitals ? 'A' : 'a') + (k - AKEYCODE_A);
+    if (k >= AKEYCODE_0 && k <= AKEYCODE_9)
+        return shift ? ")!@#$%^&*("[k - AKEYCODE_0] : '0' + (k - AKEYCODE_0);
+    for (i = 0; i < sizeof signs / sizeof signs[0]; i++)
+        if (signs[i].key == k)
+            return shift ? signs[i].shifted : signs[i].plain;
+    return 0;
+}
+
 static int32_t on_input(struct android_app *a, AInputEvent *e)
 {
     int type = AInputEvent_getType(e), source = AInputEvent_getSource(e);
@@ -311,17 +338,22 @@ static int32_t on_input(struct android_app *a, AInputEvent *e)
             return 1;
         }
         {
+            /* with no keyboard of the player's own, keys are the on-screen one's */
+            int typed = down && !host_keyboard_attached() ? typed_of(key, AKeyEvent_getMetaState(e)) : 0;
             host_event h;
             memset(&h, 0, sizeof h);
             h.type = HOST_EV_KEY;
             h.vk = vk_of(key);
             h.down = down;
-            if (h.vk) {
+            if (h.vk)
                 qpush(&h);
-                return 1;
+            if (typed) {
+                h.type = HOST_EV_TYPED;
+                h.vk = typed;
+                qpush(&h);
             }
+            return h.vk != 0;
         }
-        return 0;
     }
     if (type == AINPUT_EVENT_TYPE_MOTION) {
         if (source & AINPUT_SOURCE_JOYSTICK) {

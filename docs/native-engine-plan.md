@@ -131,6 +131,10 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **6.29's characters as they were typed (`nshvc_text_typed`), what has been run.** The engine's input on its own with made-up
+  keys, under the address and undefined-behaviour sanitizers: small and capital letters, digits, signs, Backspace and Return, a
+  read of part of them, more than are kept, and `nshvc_text_read` the same as before beside them; Android's table of keys the
+  same way. The iOS host compiles in a converted game, the Android host on its own. Not run: a real phone's keyboard, on either.
 - **6.28.2's cheaper Mode 7, what has been run.** An iPhone 15 Pro Max, a flight over a turned ground with run-ahead, 2796 x 1290:
   the GPU's time a picture from 25 ms to 6, the pictures from 40 a second to 120. The 121 feature scenes on Metal: 117 match, 0 fail,
   4 KNOWN, as before; of all of them only two differ from 6.28.1's pictures, by 1 of 255 in 47 bytes and 39. `m7check`'s

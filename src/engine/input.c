@@ -24,6 +24,8 @@ static struct { int id; float x, y; uint8_t seen, gone; } touch[16];
 static int touches;
 static char typed[64];
 static uint32_t ntyped;
+static char characters[64];               /* typed on the on-screen keyboard, as they were typed */
+static uint32_t ncharacters;
 /* the window's size in pixels the last sample's pointer was put in (the game
    thread's own): the same size maps it to the picture */
 static int sample_w, sample_h, sampled;
@@ -72,6 +74,10 @@ void eng_input_event(const host_event *e)
         if (e->down && (e->vk == 0x20 || e->vk == 0x08 || e->vk == 0x0D || (e->vk >= '0' && e->vk <= '9') || (e->vk >= 'A' && e->vk <= 'Z')))
             if (ntyped < sizeof typed)
                 typed[ntyped++] = (char)e->vk;
+        break;
+    case HOST_EV_TYPED:
+        if (((e->vk >= ' ' && e->vk <= '~') || e->vk == 0x08 || e->vk == 0x0D) && ncharacters < sizeof characters)
+            characters[ncharacters++] = (char)e->vk;
         break;
     case HOST_EV_FOCUS:
         if (!e->down) {
@@ -422,16 +428,29 @@ int nshvc_window_to_picture(float x, float y, int32_t *picture_x, int32_t *pictu
     return 1;
 }
 
-uint32_t nshvc_text_read(char *buffer, uint32_t max)
+/* the first of what is kept, no more than max, taken out of it */
+static uint32_t take(char *kept, uint32_t *count, char *buffer, uint32_t max)
 {
     uint32_t n;
-    if (!eng_on("nshvc_text_read", ENG_GAME) || eng_ahead)    /* what was typed is the real update's */
-        return 0;
     host_mutex_lock(lock);
-    n = ntyped < max ? ntyped : max;
-    memcpy(buffer, typed, n);
-    memmove(typed, typed + n, ntyped - n);
-    ntyped -= n;
+    n = *count < max ? *count : max;
+    memcpy(buffer, kept, n);
+    memmove(kept, kept + n, *count - n);
+    *count -= n;
     host_mutex_unlock(lock);
     return n;
+}
+
+uint32_t nshvc_text_read(char *buffer, uint32_t max)
+{
+    if (!eng_on("nshvc_text_read", ENG_GAME) || eng_ahead)    /* what was typed is the real update's */
+        return 0;
+    return take(typed, &ntyped, buffer, max);
+}
+
+uint32_t nshvc_text_typed(char *buffer, uint32_t max)
+{
+    if (!eng_on("nshvc_text_typed", ENG_GAME) || eng_ahead)
+        return 0;
+    return take(characters, &ncharacters, buffer, max);
 }

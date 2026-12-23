@@ -88,7 +88,8 @@ enum {
     HOST_EV_TOUCH,        /* a touch: id, phase (0 began, 1 moved, 2 ended), x, y in points */
     HOST_EV_MOUSE,        /* the mouse: x, y where the pointer is, dx, dy how far it moved (points),
                              buttons held (bit 0 left, 1 right, 2 middle) */
-    HOST_EV_WHEEL         /* the mouse wheel or a trackpad's scroll: dx, dy in lines, positive right and up */
+    HOST_EV_WHEEL,        /* the mouse wheel or a trackpad's scroll: dx, dy in lines, positive right and up */
+    HOST_EV_TYPED         /* typed on the system's on-screen keyboard: vk, the character itself (' ' to '~', 8, 13) */
 };
 typedef struct host_event {
     int type;
@@ -195,7 +196,9 @@ void host_safe_area(float *left, float *top, float *right, float *bottom);
 /* text entry (nshvc_ext_text_input): on, a touch host with no hardware
    keyboard shows the system's on-screen keyboard, its keys sent as
    HOST_EV_KEY, each down then up (letters 'A'-'Z', digits, 0x20, 0x08,
-   0x0D); off hides it. The others: nothing (host/ios; any thread) */
+   0x0D), and each character as it was typed as HOST_EV_TYPED, signs and
+   small letters too; off hides it. The others: nothing (host/ios,
+   host/android; any thread) */
 void host_text_input(int on);
 /* 1 when the player has a hardware keyboard (host/ios: one attached; the
    desktop hosts 1; host/null 0) */
