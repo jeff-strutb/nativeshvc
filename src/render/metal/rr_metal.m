@@ -794,6 +794,9 @@ static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
             present_log = fopen(v, "w");
     }
     log = present_log;
+#if TARGET_OS_SIMULATOR
+    (void)dr, (void)handed, (void)u, (void)between, (void)log, (void)presented_ns;     /* its Metal does not say when a picture was shown */
+#else
     [dr addPresentedHandler:^(id<MTLDrawable> d) {
         CFTimeInterval at = d.presentedTime;
         uint64_t ns = 0;
@@ -811,6 +814,7 @@ static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
             fflush(log);
         }
     }];
+#endif
 }
 
 int rr_draw(rr_frame *f)

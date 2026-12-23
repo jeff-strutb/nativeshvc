@@ -505,7 +505,12 @@ static void sizes_read(int *pw, int *ph, float *tw, float *th)
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+/* the ways the app's Info.plist lists (UISupportedInterfaceOrientations), as the system takes only those of these; with none listed, on its side */
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+    return [NSBundle.mainBundle objectForInfoDictionaryKey:@"UISupportedInterfaceOrientations"] ? UIInterfaceOrientationMaskAll
+                                                                                                : UIInterfaceOrientationMaskLandscape;
+}
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (void)viewDidAppear:(BOOL)animated
 {

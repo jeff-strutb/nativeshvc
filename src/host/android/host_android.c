@@ -420,9 +420,11 @@ static int32_t on_input(struct android_app *a, AInputEvent *e)
                 if ((int)i == which) {
                     if (kind == AMOTION_EVENT_ACTION_DOWN || kind == AMOTION_EVENT_ACTION_POINTER_DOWN)
                         phase = 0;
-                    if (kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP || kind == AMOTION_EVENT_ACTION_CANCEL)
+                    if (kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP)
                         phase = 2;
                 }
+                if (kind == AMOTION_EVENT_ACTION_CANCEL)    /* the system takes every finger away at once */
+                    phase = 2;
                 memset(&h, 0, sizeof h);
                 h.type = HOST_EV_TOUCH;
                 h.id = AMotionEvent_getPointerId(e, i);
@@ -435,6 +437,85 @@ static int32_t on_input(struct android_app *a, AInputEvent *e)
         }
     }
     return 0;
+}
+
+/* ---- what of the window the display's cutout and the system's bars cover ---- */
+/* Read on the activity's thread when the window or its shape changes, and four times a second: a window that turns has its new
+   size before its new insets, and one turned half round has the cutout at its other side with no change of size told. */
+static _Atomic float s_safe[4];             /* left, top, right, bottom, in pixels */
+static long long safe_at;
+
+static jobject call_object(JNIEnv *env, jobject o, const char *name, const char *sig)
+{
+    jclass cls = (*env)->GetObjectClass(env, o);
+    jmethodID m = (*env)->GetMethodID(env, cls, name, sig);
+    jobject r = m ? (*env)->CallObjectMethod(env, o, m) : NULL;
+    if ((*env)->ExceptionCheck(env)) {      /* an older Android has no such call */
+        (*env)->ExceptionClear(env);
+        r = NULL;
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    return r;
+}
+
+static int call_int(JNIEnv *env, jobject o, const char *name)
+{
+    jclass cls = (*env)->GetObjectClass(env, o);
+    jmethodID m = (*env)->GetMethodID(env, cls, name, "()I");
+    int r = m ? (*env)->CallIntMethod(env, o, m) : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        r = 0;
+    }
+    (*env)->DeleteLocalRef(env, cls);
+    return r;
+}
+
+static void safe_read(void)
+{
+    static const char *const cut[4] = { "getSafeInsetLeft", "getSafeInsetTop", "getSafeInsetRight", "getSafeInsetBottom" };
+    static const char *const bars[4] = { "getSystemWindowInsetLeft", "getSystemWindowInsetTop", "getSystemWindowInsetRight",
+                                         "getSystemWindowInsetBottom" };
+    static const char *const stable[4] = { "getStableInsetLeft", "getStableInsetTop", "getStableInsetRight", "getStableInsetBottom" };
+    JavaVM *vm = app->activity->vm;
+    JNIEnv *env;
+    jobject win, view = NULL, insets = NULL, cutout;
+    int i;
+    safe_at = now_ms();
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK &&
+        (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK)
+        return;
+    win = call_object(env, app->activity->clazz, "getWindow", "()Landroid/view/Window;");
+    if (win)
+        view = call_object(env, win, "peekDecorView", "()Landroid/view/View;");
+    if (view)
+        insets = call_object(env, view, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+    if (insets) {
+        cutout = call_object(env, insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;");
+        for (i = 0; i < 4; i++) {
+            /* the smaller of the two is the bars that are shown, without the on-screen keyboard */
+            int a = call_int(env, insets, bars[i]), b = call_int(env, insets, stable[i]);
+            int c = cutout ? call_int(env, cutout, cut[i]) : 0;
+            if (b < a)
+                a = b;
+            atomic_store(&s_safe[i], (float)(c > a ? c : a));
+        }
+        if (cutout)
+            (*env)->DeleteLocalRef(env, cutout);
+        (*env)->DeleteLocalRef(env, insets);
+    }
+    if (view)
+        (*env)->DeleteLocalRef(env, view);
+    if (win)
+        (*env)->DeleteLocalRef(env, win);
+}
+
+void host_safe_area(float *l, float *t, float *r, float *b)
+{
+    *l = atomic_load(&s_safe[0]);
+    *t = atomic_load(&s_safe[1]);
+    *r = atomic_load(&s_safe[2]);
+    *b = atomic_load(&s_safe[3]);
 }
 
 static void focus(int down)
@@ -451,15 +532,21 @@ static void on_cmd(struct android_app *a, int32_t cmd)
     switch (cmd) {
     case APP_CMD_CONFIG_CHANGED:
         scale_read();
+        safe_read();
+        break;
+    case APP_CMD_CONTENT_RECT_CHANGED:
+        safe_read();
         break;
     case APP_CMD_INIT_WINDOW:
         pthread_mutex_lock(&w_lock);
         window = a->window;
         pthread_mutex_unlock(&w_lock);
+        safe_read();
         surface_ready = 1;
         watch_tell();
         break;
     case APP_CMD_WINDOW_RESIZED:
+        safe_read();
         watch_tell();
         break;
     case APP_CMD_TERM_WINDOW: {
@@ -489,6 +576,7 @@ static void on_cmd(struct android_app *a, int32_t cmd)
         break;
     }
     case APP_CMD_GAINED_FOCUS:
+        safe_read();
         focus(1);
         break;
     case APP_CMD_LOST_FOCUS:
@@ -529,6 +617,8 @@ void android_main(struct android_app *a)
         struct android_poll_source *src;
         if (a->destroyRequested && atomic_load(&game_done))
             _exit(game_code);
+        if (started && !a->destroyRequested && now_ms() - safe_at >= 250)
+            safe_read();
         while (ALooper_pollOnce(started ? 16 : -1, NULL, &events, (void **)&src) >= 0) {
             if (src)
                 src->process(a, src);
@@ -650,7 +740,6 @@ void host_window_points(float *w, float *h)
 }
 
 void host_message_box(const char *text, const char *caption) { __android_log_print(ANDROID_LOG_ERROR, "nativeshvc", "%s: %s", caption ? caption : "", text ? text : ""); }
-void host_safe_area(float *l, float *t, float *r, float *b) { *l = *t = *r = *b = 0; }
 void host_text_input(int on)
 {
     if (on)

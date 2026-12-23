@@ -190,8 +190,8 @@ typedef struct host_pad {
     char     label[16][24];
 } host_pad;
 int host_pad_read(int index, host_pad *p);
-/* the window's edges a notch or rounded corners cover, in points (host/ios;
-   the others 0) */
+/* the window's edges a notch, rounded corners or the system's bars cover, in
+   points (host/ios, host/android; the others 0) */
 void host_safe_area(float *left, float *top, float *right, float *bottom);
 /* text entry (nshvc_ext_text_input): on, a touch host with no hardware
    keyboard shows the system's on-screen keyboard, its keys sent as

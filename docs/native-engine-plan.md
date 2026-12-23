@@ -131,6 +131,12 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **6.30's turned phones and Android's safe area, what has been run.** A converted game that fills any shape. In the iOS Simulator
+  (iPhone 17e, iOS 26.5): begun upright, turned both ways on its title, in its menus, on a map, with a menu open over it, while held, and with
+  the on-screen keyboard shown. In Android's emulator (API 35, 1080 x 2400, three-button bar, a tall cutout): begun upright, turned to both
+  sides, from one side to the other and back, also with a finger down; the safe area keeps clear of the bar and the cutout each time. Not run:
+  a real phone or a tablet, gesture navigation, a version of Android before 15. Found there and not 6.30's: `nshvc_text_input(1)` shows no keyboard on
+  Android 15, for the activity's view has no focus ("is not served" in the log).
 - **6.29's characters as they were typed (`nshvc_text_typed`), what has been run.** The engine's input on its own with made-up
   keys, under the address and undefined-behaviour sanitizers: small and capital letters, digits, signs, Backspace and Return, a
   read of part of them, more than are kept, and `nshvc_text_read` the same as before beside them; Android's table of keys the
