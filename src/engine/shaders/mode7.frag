@@ -41,92 +41,111 @@ void add_texel(inout vec4 acc, ivec2 cell, float wt)
     }
 }
 
-/* a convex polygon (n points of p, at most 8) cut to the side of coordinate ax (0 x, 1 y) where s * (c - v) >= 0 */
-int clip_side(inout vec2 p[8], int n, int ax, float v, float s)
+/* The footprint: a parallelogram of centre t and edges dx and dy, in some texture's texels, and the share of its area in each
+   texel it touches, exactly. All of it is worked in coordinates from the texel the footprint starts in, so its numbers are a
+   few units and carry an error of about 1e-7 of a texel (the subtraction t - i0 is exact: both are within a factor of two of
+   each other), whatever the plane coordinate (up to 1024 on the console's plane, where one unit in the last place of t is
+   6e-5; twice that for each doubling of a whole map's plane).
+   The share is a sum over the four sides (Green's theorem): the area of the footprint inside the texel (c.x, c.y) is what lies
+   right of the texel's left side and left of each side of the footprint, no further than one texel, over the rows the side
+   crosses there. A side is a straight line, so that is the height it crosses times the mean of a clamped straight line, which
+   has a closed form: no polygon is cut, and nothing is kept in an array read at an index known only as the shader runs, which
+   the GPUs of phones keep in memory (a flight over a turned ground took 25 ms a picture of an iPhone 15 Pro Max's for it). */
+ivec2 foot_from, foot_n;                        /* the first texel it touches, and how many across and down */
+vec2 foot_0, foot_1, foot_2, foot_3;            /* its corners, from that texel */
+vec2 foot_slope;                                /* across for each down, along dx and along dy */
+float foot_area;                                /* 0: it is the one texel at its centre */
+
+/* Seen from the side a footprint is a sliver, and one thinner than its corners' own rounding would lose its area. It is taken as
+   1/256 of a texel thick at least: the shorter edge is moved off the longer one's line by what is missing */
+void thicken(inout vec2 dx, inout vec2 dy)
 {
-    vec2 r[8];
-    int m = 0;
-    for (int i = 0; i < n; i++) {
-        vec2 a = p[i], b = p[i + 1 == n ? 0 : i + 1];
-        float da = s * ((ax == 0 ? a.x : a.y) - v), db = s * ((ax == 0 ? b.x : b.y) - v);
-        if (da >= 0.0 && m < 8)
-            r[m++] = a;
-        if ((da >= 0.0) != (db >= 0.0) && m < 8)
-            r[m++] = mix(a, b, da / (da - db));
-    }
-    for (int i = 0; i < m; i++)
-        p[i] = r[i];
-    return m;
+    float area = dx.x * dy.y - dx.y * dy.x, x2 = dot(dx, dx), y2 = dot(dy, dy), most = max(x2, y2);
+    float lacks = sqrt(most) / 256.0 - abs(area);
+    if (lacks <= 0.0 || abs(area) < 1e-9)
+        return;
+    lacks *= (area < 0.0 ? -1.0 : 1.0) / most;
+    if (x2 >= y2)
+        dy += vec2(-dx.y, dx.x) * lacks;
+    else
+        dx += vec2(dy.y, -dy.x) * lacks;
 }
 
-/* the area of the polygon p[0..n-1], each point taken from p[0] (the shoelace sum of the coordinates themselves
-   would subtract products of the plane's coordinates, up to 1024 and more, and lose all but a few bits of a footprint's
-   area of a hundredth: its error would be several thousandths of a texel) */
-float polygon_area(vec2 p[8], int n)
+void footprint(vec2 t, vec2 dx, vec2 dy)
 {
-    float s = 0.0;
-    for (int i = 1; i + 1 < n; i++) {
-        vec2 a = p[i] - p[0], b = p[i + 1] - p[0];
-        s += a.x * b.y - a.y * b.x;
+    thicken(dx, dy);
+    vec2 hx = 0.5 * dx, hy = 0.5 * dy, e = abs(hx) + abs(hy);
+    ivec2 last = ivec2(floor(t + e));
+    foot_from = ivec2(floor(t - e));
+    foot_n = min(last - foot_from + 1, ivec2(4));
+    foot_area = abs(dx.x * dy.y - dx.y * dy.x);
+    if (foot_from == last || foot_area < 1e-9) {
+        foot_from = ivec2(floor(t));
+        foot_n = ivec2(1);
+        foot_area = 0.0;
+        return;
     }
-    return abs(s) * 0.5;
+    vec2 c = t - vec2(foot_from);
+    foot_0 = c - hx - hy;
+    foot_1 = c + hx - hy;
+    foot_2 = c + hx + hy;
+    foot_3 = c - hx + hy;
+    foot_slope = vec2(dx.y != 0.0 ? dx.x / dx.y : 0.0, dy.y != 0.0 ? dy.x / dy.y : 0.0);
 }
 
-/* where a pixel spans no more than a texel: the mean of the plane over the pixel's footprint, a parallelogram
-   of centre t and edges dx and dy (the texel steps across and down a pixel), exactly: each texel it touches
-   counts by the share of the parallelogram's area inside it. A footprint inside one texel is that texel (the
-   one fetch); else the parallelogram is cut to each column of texels it touches (at most 4) and the piece to
-   each row, the area of each piece being its share. A footprint with no area (a matrix that folds the plane) is
-   the texel at its centre.
-   All the geometry is worked in coordinates from the texel the footprint starts in, so its numbers are a few
-   units and carry an error of about 1e-7 of a texel (the subtraction t - i0 is exact: both are within a factor
-   of two of each other), whatever the plane coordinate (up to 1024 on the console's plane, where one unit in the
-   last place of t is 6e-5; twice that for each doubling of a whole map's plane). The weights are the pieces' areas over their sum, so they add to exactly 1 (to rounding) and a texel
-   a footprint edge only touches, through the error of t itself, has a weight of that error: below 1e-3 for the
-   interpolated t of any GPU, so that no colour (255 levels) moves by half a level. */
+/* the mean of clamp(x, 0, 1) as x goes evenly from a to b */
+float clamped_mean(float a, float b)
+{
+    float d = b - a;
+    if (abs(d) < 1e-3)
+        return clamp(0.5 * (a + b), 0.0, 1.0);
+    vec2 v = vec2(a, b), k = clamp(v, 0.0, 1.0);
+    vec2 g = k * (v - 0.5 * k);                 /* the integral from 0: 0, then v * v / 2, then v - 1 / 2 */
+    return (g.y - g.x) / d;
+}
+
+/* the side from corner a to corner b, its slope s: its part of the area in the texel cell */
+float side_part(vec2 a, vec2 b, float s, vec2 cell)
+{
+    float y0 = clamp(a.y, cell.y, cell.y + 1.0), y1 = clamp(b.y, cell.y, cell.y + 1.0);
+    if (y0 == y1)
+        return 0.0;
+    return (y1 - y0) * clamped_mean(a.x + (y0 - a.y) * s - cell.x, a.x + (y1 - a.y) * s - cell.x);
+}
+
+/* the footprint's area in the texel `cell` (from foot_from); 1 where it is one texel */
+float foot_part(ivec2 cell)
+{
+    vec2 c = vec2(cell);
+    if (foot_area == 0.0)
+        return 1.0;
+    return abs(side_part(foot_0, foot_1, foot_slope.x, c) + side_part(foot_1, foot_2, foot_slope.y, c) +
+               side_part(foot_2, foot_3, foot_slope.x, c) + side_part(foot_3, foot_0, foot_slope.y, c));
+}
+
+/* where a pixel spans no more than a texel: the mean of the plane over the pixel's footprint (the texel steps across and down a
+   pixel its edges), exactly: each texel it touches (at most 4 a side) counts by the share of its area inside it. A footprint
+   inside one texel is that texel (the one fetch), and so is one with no area (a matrix that folds the plane): the texel at its
+   centre. The weights are the areas over their sum, so they add to exactly 1 (to rounding) and a texel a footprint edge only
+   touches, through the error of t itself, has a weight of that error: below 1e-3 for the interpolated t of any GPU, so that no
+   colour (255 levels) moves by half a level. */
 vec4 magnified(vec2 t, vec2 dx, vec2 dy)
 {
     vec4 acc = vec4(0.0);
-    vec2 hx = 0.5 * dx, hy = 0.5 * dy, e = abs(hx) + abs(hy);
-    ivec2 i0 = ivec2(floor(t - e)), i1 = ivec2(floor(t + e));
-    float area = abs(dx.x * dy.y - dx.y * dy.x);
-    if (i0 == i1 || area < 1e-9) {
-        add_texel(acc, ivec2(floor(t)), 1.0);
+    float total = 0.0;
+    footprint(t, dx, dy);
+    if (foot_area == 0.0) {
+        add_texel(acc, foot_from, 1.0);
         return acc;
     }
-    vec2 c = t - vec2(i0);
-    vec2 poly[8];
-    poly[0] = c - hx - hy;
-    poly[1] = c + hx - hy;
-    poly[2] = c + hx + hy;
-    poly[3] = c - hx + hy;
-    ivec2 n = min(i1 - i0 + 1, ivec2(4));
-    float total = 0.0;
-    for (int ci = 0; ci < n.x; ci++) {
-        vec2 q[8];
-        for (int k = 0; k < 4; k++)
-            q[k] = poly[k];
-        float xa = float(ci);
-        int nq = clip_side(q, 4, 0, xa, 1.0);
-        nq = clip_side(q, nq, 0, xa + 1.0, -1.0);
-        if (nq < 3)
-            continue;
-        for (int cj = 0; cj < n.y; cj++) {
-            vec2 r[8];
-            for (int k = 0; k < nq; k++)
-                r[k] = q[k];
-            float ya = float(cj);
-            int nr = clip_side(r, nq, 1, ya, 1.0);
-            nr = clip_side(r, nr, 1, ya + 1.0, -1.0);
-            if (nr < 3)
-                continue;
-            float wt = polygon_area(r, nr);
-            if (wt > 0.0) {
+    for (int cj = 0; cj < foot_n.y; cj++)
+        for (int ci = 0; ci < foot_n.x; ci++) {
+            float wt = foot_part(ivec2(ci, cj));
+            if (wt > 1e-7) {
                 total += wt;
-                add_texel(acc, i0 + ivec2(ci, cj), wt);
+                add_texel(acc, foot_from + ivec2(ci, cj), wt);
             }
         }
-    }
     return total > 0.0 ? acc / total : acc;
 }
 
@@ -135,21 +154,15 @@ vec4 magnified(vec2 t, vec2 dx, vec2 dy)
    one below (premultiplied, 8 bits). The level k is the smallest at which no edge of the footprint is longer than
    a texel (a texel of level k is 2^k of the plane's), chosen from the exponent of the longest edge by integer
    operations (a footprint up to 1/64 over a texel still counts as one, so the choice does not flip on the noise of a
-   derivative at a power of two); then the footprint, a parallelogram of centre t and edges dx and dy, is
-   cut to the texels of level k it touches (at most 4 a side) exactly as in `magnified`, and each texel,
-   fetched from that level, counts by its share of the area. The result is the area mean over the footprint
+   derivative at a power of two); then each texel of level k the footprint touches (at most 4 a side) counts by its
+   share of the area, exactly as in `magnified`. The result is the area mean over the footprint
    except that a level-k texel the footprint covers in part is read as its whole mean: the error is how far
    the plane varies inside that texel, at most one footprint (a level-k texel is at most twice the footprint's
-   longer edge), and nothing where the footprint covers whole texels or the plane is flat.
-   The cover is kept in the shader's own variables (cover_c, cover_w, cover_n, cover_k), not a struct: an array in a
-   struct written at an index known only as the shader runs is not addressable in shader model 5.0 (fxc, Direct3D 11's
-   compiler), and arrays gathered apart and copied into one whole read back as weights of 0 there (an AMD GPU). */
-ivec2 cover_c[16];
-float cover_w[16];
-int cover_n, cover_k;
+   longer edge), and nothing where the footprint covers whole texels or the plane is flat. */
+int cover_k;
 
-/* the cover of the footprint (centre t, edges dx and dy, in the texels of a texture of side `size`, itself
-   a power of two) at its level k, into cover_c, cover_w, cover_n and cover_k */
+/* the footprint (centre t, edges dx and dy, in the texels of a texture of side `size`, itself a power of two) in the texels of
+   its level k, which is cover_k */
 void cover(vec2 t, vec2 dx, vec2 dy, int size)
 {
     float l = max(length(dx), length(dy)) * (64.0 / 65.0);
@@ -160,83 +173,52 @@ void cover(vec2 t, vec2 dx, vec2 dy, int size)
     }
     k = min(k, top);
     float sc = 1.0 / float(1 << k);                 /* exact: a power of two */
-    vec2 c0 = t * sc, ex = dx * sc, ey = dy * sc;
-    vec2 hx = 0.5 * ex, hy = 0.5 * ey, e = abs(hx) + abs(hy);
-    ivec2 i0 = ivec2(floor(c0 - e)), i1 = ivec2(floor(c0 + e));
-    float area = abs(ex.x * ey.y - ex.y * ey.x);
     cover_k = k;
-    cover_n = 0;
-    if (i0 == i1 || area < 1e-9) {
-        cover_c[0] = ivec2(floor(c0));
-        cover_w[0] = 1.0;
-        cover_n = 1;
-        return;
-    }
-    vec2 c = c0 - vec2(i0);                         /* from the first texel: a few units, as in magnified */
-    vec2 poly[8];
-    poly[0] = c - hx - hy;
-    poly[1] = c + hx - hy;
-    poly[2] = c + hx + hy;
-    poly[3] = c - hx + hy;
-    ivec2 n = min(i1 - i0 + 1, ivec2(4));
-    float inv = 1.0 / area;
-    for (int ci = 0; ci < n.x; ci++) {
-        vec2 q[8];
-        for (int j = 0; j < 4; j++)
-            q[j] = poly[j];
-        float xa = float(ci);
-        int nq = clip_side(q, 4, 0, xa, 1.0);
-        nq = clip_side(q, nq, 0, xa + 1.0, -1.0);
-        if (nq < 3)
-            continue;
-        for (int cj = 0; cj < n.y; cj++) {
-            vec2 r[8];
-            for (int j = 0; j < nq; j++)
-                r[j] = q[j];
-            float ya = float(cj);
-            int nr = clip_side(r, nq, 1, ya, 1.0);
-            nr = clip_side(r, nr, 1, ya + 1.0, -1.0);
-            if (nr < 3)
-                continue;
-            float wt = polygon_area(r, nr);
-            if (wt > 0.0 && cover_n < 16) {
-                cover_c[cover_n] = i0 + ivec2(ci, cj);
-                cover_w[cover_n] = wt * inv;
-                cover_n++;
-            }
-        }
-    }
+    footprint(t * sc, dx * sc, dy * sc);
 }
 
-/* the texels of the cover (cover_c ...) from a 2D texture (rep: repeating, else transparent outside it) or a layer of an array,
-   each at the cover's level */
+/* a texel's share of the footprint; c: the texel, in the level's own */
+float cover_part(ivec2 at, out ivec2 c)
+{
+    c = foot_from + at;
+    return foot_area == 0.0 ? 1.0 : foot_part(at) / foot_area;
+}
+
+/* the texels under the footprint that cover() set, from a 2D texture (rep: repeating, else transparent outside it) or a layer of
+   an array, each at the cover's level */
 vec4 gather(sampler2D tex, bool rep)
 {
     vec4 acc = vec4(0.0);
-    ivec2 sz = textureSize(tex, cover_k);
-    for (int i = 0; i < cover_n; i++) {
-        ivec2 c = cover_c[i];
-        if (rep)
-            c &= sz - 1;
-        else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
-            continue;
-        acc += texelFetch(tex, c, cover_k) * cover_w[i];
-    }
+    ivec2 sz = textureSize(tex, cover_k), c;
+    for (int j = 0; j < foot_n.y; j++)
+        for (int i = 0; i < foot_n.x; i++) {
+            float w = cover_part(ivec2(i, j), c);
+            if (w <= 0.0)
+                continue;
+            if (rep)
+                c &= sz - 1;
+            else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
+                continue;
+            acc += texelFetch(tex, c, cover_k) * w;
+        }
     return acc;
 }
 
 vec4 gather(sampler2DArray tex, int layer, bool rep)
 {
     vec4 acc = vec4(0.0);
-    ivec2 sz = textureSize(tex, cover_k).xy;
-    for (int i = 0; i < cover_n; i++) {
-        ivec2 c = cover_c[i];
-        if (rep)
-            c &= sz - 1;
-        else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
-            continue;
-        acc += texelFetch(tex, ivec3(c, layer), cover_k) * cover_w[i];
-    }
+    ivec2 sz = textureSize(tex, cover_k).xy, c;
+    for (int j = 0; j < foot_n.y; j++)
+        for (int i = 0; i < foot_n.x; i++) {
+            float w = cover_part(ivec2(i, j), c);
+            if (w <= 0.0)
+                continue;
+            if (rep)
+                c &= sz - 1;
+            else if (c.x < 0 || c.y < 0 || c.x >= sz.x || c.y >= sz.y)
+                continue;
+            acc += texelFetch(tex, ivec3(c, layer), cover_k) * w;
+        }
     return acc;
 }
 

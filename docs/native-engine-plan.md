@@ -131,6 +131,13 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   real-time loop on the null host, 400 updates, 0, 1 and 3 ahead: the same real world. Without run-ahead: the 121 feature
   scenes, 6 pictures each, and the engine's other checks but `m7check` and `cost`, the same as 6.27's on Metal. The engine compiles for
   Windows with mingw. Not run: a converted game, a window, the other renderers and hosts.
+- **6.28.2's cheaper Mode 7, what has been run.** An iPhone 15 Pro Max, a flight over a turned ground with run-ahead, 2796 x 1290:
+  the GPU's time a picture from 25 ms to 6, the pictures from 40 a second to 120. The 121 feature scenes on Metal: 117 match, 0 fail,
+  4 KNOWN, as before; of all of them only two differ from 6.28.1's pictures, by 1 of 255 in 47 bytes and 39. `m7check`'s
+  numbers are 6.28.1's to the last digit it prints; `palettes`, `subpixel` and `whole_map` pass. A converted game's flight, its globe and its
+  flat map, 16 pictures in both orientations: at most 125 of 3.6 million pixels differ, by 2 of 255 at most. The program is written for all four backends, and only this one of their 22 changed.
+  On Windows (AMD), Direct3D 11 and 12: the rotated, clear and tile 0 scenes within 1 of 255 of Metal's, but 3 pixels of the last, and `palettes`,
+  `subpixel` and `whole_map` pass. Not run: Vulkan.
 - **6.28.1's short taps of a finger, what has been run.** The engine's input on its own with made-up fingers, under the address
   and undefined-behaviour sanitizers: a tap between two updates, one beside a finger that stays, one that lands again
   under the same id, four at once, a finger that lasts. The input before it loses the first, the second and the last. Not

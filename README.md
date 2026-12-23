@@ -11,7 +11,7 @@ engine supports.
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
 **Licence:** AGPL-3.0
 
-The engine is at API 6.28.1 (a finger's tap shorter than an update counts too): 6.28 adds run-ahead, the game stepped past the real update for the picture and put back, so a
+The engine is at API 6.28.2 (Mode 7 drawn for a quarter of the GPU's time on a phone, the same picture): 6.28 adds run-ahead, the game stepped past the real update for the picture and put back, so a
 press is seen sooner, for a game that asks for it and says what its state is (docs/api.md section 1.1); 6.27 adds `pressed` and `released` to each controller, so that a tap shorter than an update
 counts, as a key's does; 6.26 adds `whole_map` to Mode 7, a plane as large as its map and not the console's
 1024 x 1024; 6.25 adds `nshvc_picture_lists`, a picture of a game's own draw lists alone, each over the

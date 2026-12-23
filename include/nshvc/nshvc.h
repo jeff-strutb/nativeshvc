@@ -17,7 +17,7 @@ extern "C" {
 
 #define NSHVC_VERSION_MAJOR 6
 #define NSHVC_VERSION_MINOR 28
-#define NSHVC_VERSION_PATCH 1
+#define NSHVC_VERSION_PATCH 2
 
 /* ---- input ------------------------------------------------------------------- */
 
