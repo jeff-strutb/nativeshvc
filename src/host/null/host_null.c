@@ -132,6 +132,7 @@ int host_audio_open(int rate, host_audio_fn fn, void *user)
 }
 
 void host_audio_close(void) {}
+void host_audio_hold(int on) { (void)on; }
 
 int host_pad_read(int index, host_pad *p)
 {

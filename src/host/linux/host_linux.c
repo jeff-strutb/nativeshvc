@@ -800,6 +800,7 @@ void host_audio_close(void)
         p_close(pcm);
     pcm = NULL;
 }
+void host_audio_hold(int on) { (void)on; }
 
 void *host_vulkan_loader(void)
 {

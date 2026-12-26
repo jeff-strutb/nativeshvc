@@ -49,6 +49,7 @@ static uint64_t updates;
 static uint64_t started_ns;
 static int paused;
 static uint64_t paused_at, paused_total;
+static int returned;          /* the next update is the first after the background */
 
 /* the threads' handshake, all under hs_lock */
 static host_mutex *hs_lock;
@@ -65,6 +66,8 @@ static rr_frame *hs_packet;
 
 static atomic_int quit_asked;
 static atomic_int full_screen_asked = -1;
+static atomic_int away;      /* the app is in the background (HOST_EV_AWAY) */
+static int away_holds;       /* nshvc_background_hold; the game thread's own */
 
 static void ask_quit(void)
 {
@@ -106,6 +109,12 @@ void nshvc_pause(int on)
     else
         paused_total += host_ticks_ns() - paused_at;
     paused = on;
+}
+
+void nshvc_background_hold(int on)
+{
+    if (eng_on("nshvc_background_hold", ENG_GAME) && !eng_ahead)
+        away_holds = on != 0;
 }
 
 nshvc_display nshvc_display_info(void)
@@ -399,6 +408,9 @@ static void one_update(void)
     uint64_t t;
     eng_ahead_back();
     eng_input_sample(&in, updates, headless);
+    if (returned)
+        in.returned = 1;
+    returned = 0;
     t = host_ticks_ns();
     game.update(&in);
     last_update_ms = (double)(host_ticks_ns() - t) / 1e6;
@@ -478,14 +490,45 @@ static uint64_t game_ns(void)
     return (paused ? paused_at : host_ticks_ns()) - paused_total;
 }
 
+/* The app is in the background and the game wants to be held there: until it is back nothing runs, no picture is made and the
+   device asks for no sound. The game's clock stands still, and its first update comes before the sound, which that may
+   have silenced. */
+static void hold_while_away(void)
+{
+    uint64_t from = host_ticks_ns();
+    host_audio_hold(1);
+    host_mutex_lock(hs_lock);
+    while (atomic_load(&away) && !hs_quit && !atomic_load(&quit_asked))
+        host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
+    host_mutex_unlock(hs_lock);
+    if (!paused)
+        paused_total += host_ticks_ns() - from;
+    returned = 1;
+    if (!paused && !ended())
+        one_update();
+    host_audio_hold(0);
+}
+
+/* on the system thread */
+static void went_away(int on)
+{
+    host_mutex_lock(hs_lock);
+    atomic_store(&away, on);
+    host_cond_broadcast(game_wake);
+    host_mutex_unlock(hs_lock);
+}
+
 static void run_live(void)
 {
     uint64_t base_ns = game_ns(), base_n = 0;
     const uint64_t hz = game.update_hz;
 #define DUE(n) (base_ns + ((n) - base_n) * NS_PER_S / hz)
     while (!ended()) {
-        uint64_t now = game_ns();
+        uint64_t now;
         int take = 0;
+        if (away_holds && atomic_load(&away))
+            hold_while_away();
+        now = game_ns();
         if (!paused) {
             if (now > DUE(updates) + MAX_BACKLOG_NS) {
                 base_n = updates;
@@ -672,6 +715,8 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
             if (host_poll_event(&e, 4)) {
                 if (e.type == HOST_EV_CLOSE)
                     ask_quit();
+                else if (e.type == HOST_EV_AWAY)
+                    went_away(e.down);
                 else {
                     if (e.type == HOST_EV_KEY && e.down && e.vk == 0x7B)
                         eng_inspect_ask();

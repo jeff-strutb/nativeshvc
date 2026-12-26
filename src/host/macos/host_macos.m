@@ -648,6 +648,7 @@ void host_audio_close(void)
         s_unit = NULL;
     }
 }
+void host_audio_hold(int on) { (void)on; }
 
 /* ---- game controllers ------------------------------------------------------------- */
 /* the controller's family, product and its buttons' own names (as the

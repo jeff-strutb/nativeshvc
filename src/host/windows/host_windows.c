@@ -693,6 +693,7 @@ void host_audio_close(void)
     CloseHandle(s_aev);
     s_aev = NULL;
 }
+void host_audio_hold(int on) { (void)on; }
 
 /* ---- game controllers: XInput, and the others through pad_wgi.c ------------------- */
 int pad_wgi_read(int index, host_pad *o);

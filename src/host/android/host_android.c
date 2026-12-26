@@ -564,11 +564,11 @@ void host_safe_area(float *l, float *t, float *r, float *b)
     *b = atomic_load(&s_safe[3]);
 }
 
-static void focus(int down)
+static void tell(int type, int down)
 {
     host_event h;
     memset(&h, 0, sizeof h);
-    h.type = HOST_EV_FOCUS;
+    h.type = type;
     h.down = down;
     qpush(&h);
 }
@@ -626,7 +626,7 @@ static void on_cmd(struct android_app *a, int32_t cmd)
         atomic_store(&text_since, now_ms());
         text_focus = 1;
         safe_read();
-        focus(1);
+        tell(HOST_EV_FOCUS, 1);
         if (atomic_load(&text_on) && atomic_load(&text_up)) {
             text_again = 3;
             text_wake();
@@ -634,7 +634,13 @@ static void on_cmd(struct android_app *a, int32_t cmd)
         break;
     case APP_CMD_LOST_FOCUS:
         text_focus = text_again = 0;
-        focus(0);
+        tell(HOST_EV_FOCUS, 0);
+        break;
+    case APP_CMD_PAUSE:
+        tell(HOST_EV_AWAY, 1);
+        break;
+    case APP_CMD_RESUME:
+        tell(HOST_EV_AWAY, 0);
         break;
     }
 }
@@ -881,7 +887,7 @@ void host_window_show(void) {}
 /* ---- sound ---- */
 static AAudioStream *stream;            /* under audio_lock, as all below but what the callback reads */
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
-static int audio_wanted;
+static int audio_wanted, audio_held;
 static atomic_int audio_ended, audio_opening;  /* the stream is dead; a thread sees to it */
 static int arate;
 static host_audio_fn afn;
@@ -962,7 +968,7 @@ static int stream_open(void)
         return 0;
     }
     AAudioStreamBuilder_delete(b);
-    if (AAudioStream_requestStart(stream) == AAUDIO_OK)
+    if (audio_held || AAudioStream_requestStart(stream) == AAUDIO_OK)
         return 1;
     AAudioStream_close(stream);
     stream = NULL;
@@ -993,6 +999,21 @@ void host_audio_close(void)
         AAudioStream_requestStop(s);
         AAudioStream_close(s);
     }
+}
+
+/* A stream that died meanwhile, as with headphones pulled out, tells when it is started again. */
+void host_audio_hold(int on)
+{
+    int failed = 0;
+    pthread_mutex_lock(&audio_lock);
+    audio_held = on;
+    if (stream && on)
+        AAudioStream_requestPause(stream);
+    else if (stream)
+        failed = AAudioStream_requestStart(stream) != AAUDIO_OK;
+    pthread_mutex_unlock(&audio_lock);
+    if (failed)
+        audio_error(NULL, NULL, AAUDIO_ERROR_DISCONNECTED);
 }
 
 void *host_vulkan_loader(void)

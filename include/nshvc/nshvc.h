@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 32
+#define NSHVC_VERSION_MINOR 33
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -62,6 +62,8 @@ typedef struct nshvc_input {
        updates is in both and not in buttons. What a controller holds as it
        connects is not pressed */
     struct { uint8_t on, style; uint16_t buttons; float lx, ly, rx, ry, lt, rt; uint32_t seq; uint64_t id; uint16_t pressed, released; } controller[8];
+    /* (6.33) 1 in the first update after the game was held in the background (nshvc_background_hold) */
+    uint8_t returned;
 } nshvc_input;
 
 #define NSHVC_KEY_HELD(in, k)     (((in)->keys[(k) >> 5] >> ((k) & 31)) & 1u)
@@ -160,6 +162,9 @@ uint64_t nshvc_updates(void);   /* updates since init */
 double   nshvc_seconds(void);   /* real time since init */
 void     nshvc_quit(void);      /* end the run after the current call returns */
 void     nshvc_pause(int on);   /* the engine stops calling update; draw goes on */
+/* (6.33) while the app is in the background on Android, the device asleep or another app in front, there is no update, no
+   draw and no sound, and nshvc_input.returned tells of it after; off until turned on. Elsewhere nothing */
+void     nshvc_background_hold(int on);
 
 /* ---- run-ahead (6.28): docs/api.md section 1.1 --------------------------------------- */
 

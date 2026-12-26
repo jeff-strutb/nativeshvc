@@ -167,7 +167,8 @@ void eng_input_look(void)
 
 /* one --input line: "UPDATE item...", the devices held from that update on.
    Items: key=VK (hex), controller=N,BUTTONS (hex), stick=N,LX,LY,RX,RY,
-   trigger=N,LT,RT, pointer=X,Y[,BUTTONS], touch=ID,X,Y. 0 at the end */
+   trigger=N,LT,RT, pointer=X,Y[,BUTTONS], touch=ID,X,Y, returned (in that one
+   update). 0 at the end */
 static int replay_read(void)
 {
     char line[1024], *c, *w;
@@ -223,6 +224,8 @@ static int replay_read(void)
             replay_line.touch[replay_line.touches].x = a[0];
             replay_line.touch[replay_line.touches].y = a[1];
             replay_line.touches++;
+        } else if (!strcmp(w, "returned")) {
+            replay_line.returned = 1;
         } else {
             fprintf(stderr, "nativeshvc: --input: update %llu: %s is not an input\n", (unsigned long long)replay_next, w);
         }
@@ -243,6 +246,7 @@ static void replay_sample(nshvc_input *in, uint64_t n)
         replay_next = UINT64_MAX;
     }
     *in = replay_held;
+    replay_held.returned = 0;
     for (k = 0; k < 8; k++) {
         in->keys_pressed[k] = in->keys[k] & ~replay_keys[k];
         in->keys_released[k] = replay_keys[k] & ~in->keys[k];

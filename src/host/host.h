@@ -84,6 +84,7 @@ enum {
     HOST_EV_NONE,
     HOST_EV_KEY,          /* vk (a Win32 virtual key code on every OS), down */
     HOST_EV_FOCUS,        /* down: 1 gained, 0 lost */
+    HOST_EV_AWAY,         /* down: 1 the app goes into the background, 0 it is back (Android alone) */
     HOST_EV_CLOSE,
     HOST_EV_TOUCH,        /* a touch: id, phase (0 began, 1 moved, 2 ended), x, y in points */
     HOST_EV_MOUSE,        /* the mouse: x, y where the pointer is, dx, dy how far it moved (points),
@@ -165,6 +166,8 @@ typedef void (*host_audio_fn)(float *lr, int frames, void *user);
 /* opened at rate frames a second; 0 when there is no audio device */
 int  host_audio_open(int rate, host_audio_fn fn, void *user);
 void host_audio_close(void);
+/* the device stops asking for sound, and goes on where it was; nothing where no HOST_EV_AWAY comes */
+void host_audio_hold(int on);
 
 /* ---- game controllers ------------------------------------------------------------- */
 /* game controller `index` (0 the first), in an XInput pad's layout. A controller
