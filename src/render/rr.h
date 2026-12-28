@@ -92,7 +92,7 @@
 #include <stdint.h>
 
 #define RR_SIDES 16             /* the most side targets a frame draws into */
-#define RR_PROGRAMS 22          /* programs compiled into the backend */
+#define RR_PROGRAMS 23          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
 #define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */

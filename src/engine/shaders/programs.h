@@ -23,6 +23,7 @@
 #define P_SPRITES_SOLID_P2 16 /* both */
 #define P_LIST_MESH 17  /* a draw list's instanced mesh: projected in the vertex stage, list.frag's fragment stage */
 #define P_STRAIGHT 18   /* a draw list's side target, resolved, copied into the image it is drawn into (6.16): straight alpha */
+#define P_IMAGE_DOTS 22 /* a finished picture, a texel a dot, enlarged into the window (after the renderer's own, rr.h RR_SHOW to RR_MIPS_LAYER) */
 
 /* the stencil's bits in a screen's target */
 #define SB_SPRITE 1     /* a sprite's pixel is here: those after it are hidden */

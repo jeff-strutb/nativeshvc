@@ -42,6 +42,10 @@
  *                 bit; the first half-column black, drawn nearest
  *   lists alone   (6.25) none of the above: the game's lists into the window one after another, each with the whole of
  *                 the depth, cleared between them (lists_picture)
+ *   whole dots    a picture whose every layer and sprite lies on whole dots
+ *                 is drawn dot for dot at its own size, one sample a pixel,
+ *                 and enlarged into the window by one draw (dots): what it
+ *                 costs does not grow with its layers times the window
  *   interlace     the one picture that keeps state: the screen is drawn into
  *                 the frame, this field's half-rows of it into the picture
  *                 (kept from the picture before), the picture into the window
@@ -61,6 +65,7 @@
 static rr_frame *F;
 static const eng_picture *P;
 static uint32_t rows_at;        /* each row's palette versions in the frame's words (common.glsl row_palette) */
+static int32_t sub_tex;         /* the texture the colour maths read the sub screen from (dots_picture has one of its own) */
 static uint32_t win_at;         /* the colour window's bit table in the frame's words (maths.glsl); its first word is stored in the word before the rows table */
 
 static void *grow(void *p, size_t *cap, size_t want, size_t size)
@@ -330,7 +335,7 @@ static void colour_set(rr_uniform *u, rr_cmd *d, int v, const eng_state *s)
         if (v == V_SUBM)
             d->tex[10] = RR_TEX_EXTRA1;     /* the previous dot's main pixel and flag */
         if (!fixed_of(s))
-            d->tex[9] = RR_TEX_EXTRA0;      /* the sub screen: the partner, or the previous dot's transparency */
+            d->tex[9] = sub_tex;      /* the sub screen: the partner, or the previous dot's transparency */
     }
 }
 
@@ -2866,6 +2871,99 @@ static void lists_picture(void)
     pass_end();
 }
 
+/* ---- a picture of whole dots ---- */
+
+/* the side targets it is drawn into: the lists' first two, as a picture of whole dots shows no list */
+enum { DOTS_SUB, DOTS_MAIN };
+
+/* whether state s shows anything that is not on whole dots, or finer than one: that is drawn at the window's resolution */
+static int finer(const eng_state *s)
+{
+    int n;
+    if (s->blank)
+        return 0;
+    if (s->m == 7 || hires_of(s))
+        return 1;
+    for (n = 0; n < 4; n++) {
+        const nshvc_layer *a = &s->l[n];
+        if (!a->enabled_main && !a->enabled_sub)
+            continue;
+        switch (kind_of(s, n)) {
+        case K_LIST:
+            return 1;
+        case K_IMAGE: {
+            /* a full colour image's alpha is how much of a pixel it covers, which takes samples */
+            const eng_image *im = &eng_images_of[a->image.id];
+            if (im->format == NSHVC_IMAGE_RGBA || (int)im->w != P->w || (int)im->h != P->h)
+                return 1;
+            break;
+        }
+        case K_TILES:
+            if (eng_tiles_of[a->tiles.id].tpp != 1 || (!(a->mosaic > 1) && (a->scroll_x_sub || a->scroll_y_sub)))
+                return 1;
+            break;
+        default:
+            break;
+        }
+    }
+    return 0;
+}
+
+static int whole_dots(void)
+{
+    uint32_t i;
+    if (P->interlace || P->obj_interlace || any_state(finer))
+        return 0;
+    for (i = 0; i < P->nsprites; i++) {
+        const nshvc_sprite *s = &P->sprites[i];
+        if (s->x_sub || s->y_sub || (s->tiles.id && s->tiles.id < eng_ntiles && eng_tiles_of[s->tiles.id].tpp != 1))
+            return 0;
+    }
+    return 1;
+}
+
+/* one screen, a pixel a dot, into side target k */
+static void dots_pass(uint32_t k, int v)
+{
+    rr_pass *ps;
+    size_t i;
+    target_pass(RR_TARGET_SIDE, v);
+    pass_end();
+    ps = &F->passes[F->npasses - 1];
+    ps->layer = k;
+    ps->samples = 1;
+    ps->width = (uint32_t)P->w;
+    ps->height = (uint32_t)P->h;
+    /* the whole target, whatever shape the picture is shown at */
+    for (i = ps->first; i < ps->first + ps->count; i++)
+        F->cmds[i].space = RR_SPACE_TARGET;
+}
+
+/* The picture drawn at its own size, then into the window by one draw, sharp: only a window pixel that an edge between
+   dots crosses is mixed, by how much of it each covers. The black outside the part shown and the overlays are the
+   window's own, at its resolution. */
+static void dots_picture(void)
+{
+    rr_uniform *u;
+    rr_cmd *d;
+    if (any_state(need_sub)) {
+        sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
+        dots_pass(DOTS_SUB, V_SUB);
+    }
+    dots_pass(DOTS_MAIN, V_MAIN);
+    pass_begin(RR_TARGET_WINDOW, 0);
+    F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
+    d = draw(P_IMAGE_DOTS, &u);
+    rect_of(u, 0.0f, 0.0f, (float)P->w, (float)P->h);
+    u->f[4][0] = u->f[4][1] = 1.0f;
+    u->i[0][0] = P->w;
+    u->i[0][1] = P->h;
+    d->tex[0] = RR_TEX_SIDE0 - DOTS_MAIN;
+    show_rects();
+    overlay_draws();
+    pass_end();
+}
+
 void eng_compose(rr_frame *f, const eng_picture *p)
 {
     rr_uniform *u;
@@ -2877,6 +2975,7 @@ void eng_compose(rr_frame *f, const eng_picture *p)
         return;
     }
     nany_seen = 0;
+    sub_tex = RR_TEX_EXTRA0;
     rows_mark();
     field = field == 1 ? 2 : 1;
     rows_at = 0;
@@ -2915,6 +3014,10 @@ void eng_compose(rr_frame *f, const eng_picture *p)
     image_passes();
     plane_pass();
     tint_passes();
+    if (whole_dots()) {
+        dots_picture();
+        return;
+    }
     side_lists();
     side_passes();
     if (any_state(need_sub)) {

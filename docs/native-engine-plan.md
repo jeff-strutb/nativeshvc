@@ -45,6 +45,13 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   5760 x 3240, unpaced, the whole picture: 1,000 instances of 100 triangles 1.3 ms; 1,000 of 1,000 4.5 ms; 3,000 of 1,000
   10.3 ms. Not run: a mesh with an image or a game shader as its material; its speed on Vulkan or D3D12; a GPU without
   clip distances, where the mesh program is left out and the engine says so.
+- **6.33.1's picture of whole dots, what has been run.** On an M4 Pro, 5760 x 3240, a converted game's map with a sub screen: the GPU's
+  time a picture from 4.75 ms to 0.47 at the least, and from 22.4 ms to 3.6 in the median with another program keeping the GPU busy.
+  The 121 feature scenes on Metal: 117 match, 0 fail, 4 KNOWN, as before; `subpixel`, `depth`, `palettes`, `brightness_sub`,
+  `sprite_y_sub` and `whole_map` pass. The game's title, opening, names, flight and first map, 5,400 updates: the same sound, and where
+  a dot is a whole number of window pixels every one of 235 pictures the same byte for byte; at 5760 x 3240, where it is not, the
+  pixels that an edge between dots crosses differ, 3 in 1,000 of them by more than 16 of 255. A picture with Mode 7, hires rows, draw
+  lists, finer tiles or a fraction of a dot is drawn at the window's resolution as before.
 - **6.3's depth state, what has been run.** `tests/scenes/depth.c`, headless, on Metal, Vulkan on Linux (dzn, AMD),
   Direct3D 12 and Vulkan on Windows (AMD), passes on each: the faces a cull mode leaves, for both windings, through
   `nshvc_draw_tris` and `nshvc_draw_mesh`; and, in both depth orders, a coplanar face shown everywhere with a bias of 1
