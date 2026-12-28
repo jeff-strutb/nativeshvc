@@ -807,6 +807,8 @@ void host_message_box(const char *text, const char *caption) { __android_log_pri
    take the focus as it is made, so that view is made focusable first. Views are changed on the thread that made them alone:
    the system's own thread of the app, which loads this library and so runs text_begin. */
 static int text_fd = -1;                    /* written to wake that thread */
+static int knock_fd = -1;                   /* the same for host_knock */
+static atomic_int knock_hard;               /* the next one is */
 
 static void content_focus(JNIEnv *env)
 {
@@ -855,9 +857,48 @@ static int text_apply(int fd, int events, void *data)
     return 1;
 }
 
+/* The view does it, by the phone's own setting for touch, without the permission that the vibrator itself needs. */
+static int knock_apply(int fd, int events, void *data)
+{
+    enum { LONG_PRESS = 0, VIRTUAL_KEY = 1 };       /* android.view.HapticFeedbackConstants */
+    JNIEnv *env = app->activity->env;
+    jobject win, view = NULL;
+    uint64_t n;
+    (void)events;
+    (void)data;
+    if (read(fd, &n, sizeof n) != (ssize_t)sizeof n)
+        return 1;
+    win = call_object(env, app->activity->clazz, "getWindow", "()Landroid/view/Window;");
+    if (win)
+        view = call_object(env, win, "peekDecorView", "()Landroid/view/View;");
+    if (view) {
+        jclass cls = (*env)->GetObjectClass(env, view);
+        jmethodID m = (*env)->GetMethodID(env, cls, "performHapticFeedback", "(I)Z");
+        if (m)
+            (*env)->CallBooleanMethod(env, view, m, (jint)(atomic_load(&knock_hard) ? LONG_PRESS : VIRTUAL_KEY));
+        if ((*env)->ExceptionCheck(env))
+            (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, cls);
+        (*env)->DeleteLocalRef(env, view);
+    }
+    if (win)
+        (*env)->DeleteLocalRef(env, win);
+    return 1;
+}
+
+void host_knock(float strength)
+{
+    const uint64_t one = 1;
+    atomic_store(&knock_hard, strength >= 0.5f);
+    if (knock_fd >= 0)
+        (void)!write(knock_fd, &one, sizeof one);
+}
+
 __attribute__((constructor)) static void text_begin(void)
 {
     ALooper *l = ALooper_forThread();
+    if (l && (knock_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) >= 0)
+        ALooper_addFd(l, knock_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, knock_apply, NULL);
     if (l && (text_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) >= 0)
         ALooper_addFd(l, text_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, text_apply, NULL);
 }

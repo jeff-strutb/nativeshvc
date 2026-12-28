@@ -408,6 +408,7 @@ void host_window_set_full_screen(int on)
 void host_message_box(const char *text, const char *caption) { fprintf(stderr, "%s: %s\n", caption ? caption : "message", text ? text : ""); }
 void host_safe_area(float *l, float *t, float *r, float *b) { *l = *t = *r = *b = 0; }
 void host_text_input(int on) { (void)on; }
+void host_knock(float strength) { (void)strength; }
 int host_keyboard_attached(void) { return 1; }
 
 static int vk_of(KeySym k)

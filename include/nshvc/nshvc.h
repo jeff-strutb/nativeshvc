@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 34
+#define NSHVC_VERSION_MINOR 35
 #define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
@@ -165,6 +165,9 @@ void     nshvc_pause(int on);   /* the engine stops calling update; draw goes on
 /* (6.33) while the app is in the background on Android, the device asleep or another app in front, there is no update, no
    draw and no sound, and nshvc_input.returned tells of it after; off until turned on. Elsewhere nothing */
 void     nshvc_background_hold(int on);
+/* (6.35) a short knock that the player feels in the phone in his hand, from 0 to 1 how hard; nothing where the device has no
+   such thing or its owner has turned it off, and nothing elsewhere */
+void     nshvc_knock(float strength);
 
 /* ---- run-ahead (6.28): docs/api.md section 1.1 --------------------------------------- */
 

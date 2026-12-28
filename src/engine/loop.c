@@ -160,6 +160,12 @@ void nshvc_text_input(int on)
         host_text_input(on);
 }
 
+void nshvc_knock(float strength)
+{
+    if (eng_on("nshvc_knock", ENG_GAME) && !eng_ahead && !headless && strength > 0)
+        host_knock(strength < 1 ? strength : 1);
+}
+
 /* ---- the render thread ---- */
 
 /* the picture drawn and shown; with no display to pace it, a real-time run

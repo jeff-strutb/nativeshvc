@@ -284,6 +284,18 @@ void host_text_input(int on)
     dispatch_async(dispatch_get_main_queue(), ^{ text_update(); });
 }
 
+/* the system plays it only on an iPhone, and not where its owner has turned System Haptics off */
+void host_knock(float strength)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static UIImpactFeedbackGenerator *knocks;
+        if (knocks == nil)
+            knocks = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy];
+        [knocks impactOccurredWithIntensity:strength];
+        [knocks prepare];
+    });
+}
+
 int host_keyboard_attached(void) { return atomic_load(&s_hwkb); }
 /* the app's window is the system's to size: full screen, not switched */
 int host_full_screen_switch(void) { return 0; }

@@ -205,6 +205,9 @@ void host_safe_area(float *left, float *top, float *right, float *bottom);
    small letters too; off hides it. The others: nothing (host/ios,
    host/android; any thread) */
 void host_text_input(int on);
+/* (6.35) a short knock, above 0 to 1, of the device in the player's hand
+   (host/ios, host/android; the others nothing; any thread) */
+void host_knock(float strength);
 /* 1 when the player has a hardware keyboard (host/ios: one attached; the
    desktop hosts 1; host/null 0) */
 int host_keyboard_attached(void);
