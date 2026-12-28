@@ -25,9 +25,9 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
    a stripe, and nothing beside an edge.
 
    Every other dot is the dots' of the line there. A hires row has twice as many,
-   and so may what a game lays over the picture: strokes two of those wide, with
-   gaps as wide between them, alternate just as every other dot of the others
-   does, and are writing. `fine` says where that is, as the engine drew it, and
+   and so may a layer's finer tiles and what a game lays over the picture:
+   strokes two of those wide, with gaps as wide between them, alternate just as
+   every other dot of the others does, and are writing. `fine` says where that is, as the engine drew it, and
    the trap leaves it: their own every other dot is the first filter's.
 
    Both run on the light the voltages make, where a set has them on the

@@ -3376,9 +3376,22 @@ static void tube_raster(int fresh)
     pass_end();
 }
 
-/* Where the picture is sent finer than its dots, into a light target of the raster's lines: a hires row, and an overlay, which
-   has pixels of its own (a menu lettered at two columns to a dot, say). What alternates every other dot there is strokes and
-   the gaps between them, and no dither: show_video's trap leaves it. 0: nowhere, and nothing is drawn. */
+/* a layer it shows is of tiles with more than one texel to a dot */
+static int fine_tiles(const eng_state *s)
+{
+    int n;
+    for (n = 0; s->m != 7 && n < 4; n++) {
+        const nshvc_layer *a = &s->l[n];
+        if ((a->enabled_main || a->enabled_sub) && kind_of(s, n) == K_TILES && eng_tiles_of[a->tiles.id].tpp > 1)
+            return 1;
+    }
+    return 0;
+}
+
+/* Where the picture is sent finer than its dots, into a light target of the raster's lines: a hires row, a row with a layer of
+   tiles finer than them, and an overlay, which has pixels of its own (a menu lettered at two columns to a dot, say). What
+   alternates every other dot there is strokes and the gaps between them, and no dither: show_video's trap leaves it.
+   0: nowhere, and nothing is drawn. */
 static int32_t tube_fine(const Tube *t)
 {
     int r, k, any = 0;
@@ -3387,7 +3400,7 @@ static int32_t tube_fine(const Tube *t)
     for (r = 0; !P->plain && r < P->h; r++) {
         const eng_row *row = &P->rows[r];
         const eng_state *s = row->count ? &P->states[P->parts[row->first].state] : NULL;
-        if (s && !s->blank && hires_of(s))
+        if (s && !s->blank && (hires_of(s) || fine_tiles(s)))
             rect_add(0.0f, (float)r, (float)P->w, (float)(r + 1));
     }
     for (k = 0; k < NSHVC_OVERLAYS; k++)
