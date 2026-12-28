@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "tube.glsl"
 layout(binding = 3) uniform sampler2D pairs;    /* the lines, filtered: read between two samples it is their mean */
+layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here is sent finer than the picture's dots; there when f[3].x is 1 */
 
 /* A dot of a 256-dot line is 0.0052 heights, 186 ns. All three guns pass about
    5 MHz (3 dB), as a good set's do from its component sockets: a narrower band
@@ -22,6 +23,12 @@ layout(binding = 3) uniform sampler2D pairs;    /* the lines, filtered: read bet
    it would draw faint columns that no one sent. So it takes no more from a
    place than stands out there from the dots on both its sides, which is all of
    a stripe, and nothing beside an edge.
+
+   Every other dot is the dots' of the line there. A hires row has twice as many,
+   and so may what a game lays over the picture: strokes two of those wide, with
+   gaps as wide between them, alternate just as every other dot of the others
+   does, and are writing. `fine` says where that is, as the engine drew it, and
+   the trap leaves it: their own every other dot is the first filter's.
 
    Both run on the light the voltages make, where a set has them on the
    voltages: there each edge of a strong colour would lose light. */
@@ -73,8 +80,11 @@ void main()
     vec3 trapped = (band - about * (bw / aw)) / (gain * cos(PI * every_other * apart));
     float dot_wide = 0.5 / (every_other * apart);       /* in samples */
     vec3 here = passed(0.0, apart, vec2(size));
+    float traps = TRAPS;
+    if (u.f[3].x > 0.5)
+        traps *= 1.0 - clamp(texelFetch(fine, p, 0).a, 0.0, 1.0);
     vec3 left = here - passed(-dot_wide, apart, vec2(size)), right = here - passed(dot_wide, apart, vec2(size));
     /* half of it is the whole of a stripe; its slowest wave alone, which the trap takes, is a little higher in the middle */
     vec3 most = 0.65 * max(min(left, right), 0.0), least = 0.65 * min(max(left, right), 0.0);
-    result = vec4(here - clamp(TRAPS * soft * trapped, least, most), 1.0);
+    result = vec4(here - clamp(traps * soft * trapped, least, most), 1.0);
 }

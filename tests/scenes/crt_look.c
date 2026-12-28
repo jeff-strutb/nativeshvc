@@ -1,8 +1,9 @@
-/* Run with --headless --updates 108, at any RR_SIZE >= 256x224, and with RR_HDR=N
+/* Run with --headless --updates 120, at any RR_SIZE >= 256x224, and with RR_HDR=N
    as for a display N times as bright as its white. What the display
    filter does to a picture, in numbers: tones and primaries keep their light,
    colours their strength and hue, flat or in small things beside white,
-   dithers run together while a letter's stroke does not, nothing beats with
+   dithers run together while a letter's stroke does not, nor writing
+   sent at two columns to a dot, on a sheet over the picture or on a hires row, nothing beats with
    the window's pixels, the halo is slight, the phosphor is quick, an
    interlaced screen is as bright as any and steady, and the picture keeps its shape.
    RR_SAY=1 prints every number. */
@@ -13,13 +14,13 @@
 #include <string.h>
 
 enum { GREY_32, GREY_96, GREY_160, GREY_224, RED, GREEN, BLUE, COLUMNS, CHECKS, LINES, STROKE, BLOCK, DOT, DARK, SHAPE,
-       FIELDS, COLOURS, SMALL, CARDS };
+       FIELDS, SHEET, HIRES, COLOURS, SMALL, CARDS };
 static const char *const names[CARDS] = { "grey 32", "grey 96", "grey 160", "grey 224", "red", "green", "blue", "columns",
-    "checks", "lines", "stroke", "block", "dot", "dark", "shape", "fields", "colours",
+    "checks", "lines", "stroke", "block", "dot", "dark", "shape", "fields", "sheet", "hires", "colours",
     "small" };
 enum { HELD = 6 };              /* pictures each card is held for, the last measured: by then the one before has faded past the last step of 255 */
 
-static nshvc_image card;
+static nshvc_image card, sheet;
 static nshvc_draw_list list;
 static uint32_t dots[256 * 224];
 static int drawn, read_so_far, w, h, say;
@@ -84,6 +85,42 @@ static void init(void)
     list = nshvc_draw_list_create();
 }
 
+/* strokes of two columns of the 512 with two between them, and dark ones where a letter ends: on a sheet a game lays over its
+   picture, and as mode 5 has them. In dots that is every other one, as a dither is */
+static void writing(int c)
+{
+    static uint32_t on[512 * 224];
+    static uint8_t tile[128];
+    static nshvc_map_entry entries[32 * 32];
+    static nshvc_tiles tiles;
+    static nshvc_map map;
+    nshvc_layer l = { .enabled_main = 1, .enabled_sub = 1, .tile_size = 8, .mosaic = 1, .wrap = 1 };
+    uint16_t white = 0x7fff;
+    if (c == SHEET) {
+        for (int i = 0; i < 512 * 224; ++i)
+            on[i] = grey(i & 2 ? 255 : 0);
+        sheet = nshvc_image_create(512, 224, NSHVC_IMAGE_RGBA);
+        nshvc_image_write(sheet, on);
+        nshvc_overlay_set(0, sheet, (const float[6]){ 0, 0, (float)w, 0, 0, (float)h }, 1);
+        return;
+    }
+    if (!map.id) {
+        for (int i = 0; i < 128; ++i)
+            tile[i] = i & 2 ? 1 : 0;
+        tiles = nshvc_tiles_create(4, 2, 1);
+        nshvc_tiles_write(tiles, 0, tile, 2, NSHVC_TILES_PACKED);
+        map = nshvc_map_create(32, 32);
+        nshvc_map_write(map, 0, 0, 32, 32, entries);
+        nshvc_palette_write(1, 1, &white);
+        white = 0;
+        nshvc_palette_write(0, 1, &white);
+    }
+    l.tiles = tiles;
+    l.map = map;
+    nshvc_mode_set(5, 0, 0);
+    nshvc_layer_set(0, &l);
+}
+
 static void draw(float between)
 {
     int c = drawn / HELD, x, y;
@@ -103,6 +140,16 @@ static void draw(float between)
         ++drawn;
         return;
     }
+    if (c == HIRES) {
+        nshvc_overlay_set(0, (nshvc_image){ 0 }, NULL, 0);
+        screen.brightness = 15;
+        nshvc_screen_set(&screen);
+        writing(c);
+        ++drawn;
+        return;
+    }
+    if (c == SHEET && drawn % HELD == 0)
+        writing(c);
     if (c == SHAPE)
         screen.aspect = w > h ? 0.75f : 3.0f;       /* bars at the sides, or above and below */
     nshvc_screen_set(&screen);
@@ -304,6 +351,12 @@ static void measure(const uint32_t *p, int c)
         require(fabs(sx / sum - 128.5) < 0.3, names[c], "dot's place across", sx / sum - 128.5);
         require(fabs(sy / sum - 112.5) < 0.3, names[c], "dot's place down", sy / sum - 112.5);
     }
+    if (c == SHEET || c == HIRES) {
+        v = every_other(p, 0);
+        require(v > 0.28, names[c], "strokes left of two columns", v);
+        v = mean(p, 64, 64, 192, 160, 8);
+        require(v > 0.33 && v < 0.52, names[c], "its light, of white's", v);
+    }
     if (c == COLOURS || c == SMALL)
         colours(p, c);
     if (c == SHAPE) {
@@ -364,7 +417,7 @@ static void update(const nshvc_input *in)
 static void shutdown(void)
 {
     update(NULL);
-    require(read_so_far == HELD * CARDS, "all", "run with --updates 108", read_so_far);
+    require(read_so_far == HELD * CARDS, "all", "run with --updates 120", read_so_far);
     free(previous);
     printf("crt_look: %dx%d ok\n", w, h);
 }

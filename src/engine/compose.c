@@ -3036,7 +3036,7 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
 /* ---- the display filter: the finished picture shown on a television (render/shaders/tube.glsl) ---- */
 /* its light targets: the lines, the guns' drive, what the phosphor holds after this picture and the one before (they
    change places), the glass's near spread and its far one */
-enum { TUBE_LINES, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_ACROSS = TUBE_PHOSPHOR + 2, TUBE_NEAR, TUBE_FAR };    /* the far one two also */
+enum { TUBE_LINES, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_ACROSS = TUBE_PHOSPHOR + 2, TUBE_NEAR, TUBE_FAR, TUBE_FINE = TUBE_FAR + 2 };    /* the far one two also */
 enum { TUBE_SAMPLES = 1920, TUBE_LINES_MOST = 576 };    /* along a line, to a picture height; the most lines a set is given */
 static int tube_on;
 static int tube_turn;           /* which of the two phosphor targets this picture draws */
@@ -3376,6 +3376,43 @@ static void tube_raster(int fresh)
     pass_end();
 }
 
+/* Where the picture is sent finer than its dots, into a light target of the raster's lines: a hires row, and an overlay, which
+   has pixels of its own (a menu lettered at two columns to a dot, say). What alternates every other dot there is strokes and
+   the gaps between them, and no dither: show_video's trap leaves it. 0: nowhere, and nothing is drawn. */
+static int32_t tube_fine(const Tube *t)
+{
+    int r, k, any = 0;
+    rr_uniform *u;
+    rr_cmd *d;
+    for (r = 0; !P->plain && r < P->h; r++) {
+        const eng_row *row = &P->rows[r];
+        const eng_state *s = row->count ? &P->states[P->parts[row->first].state] : NULL;
+        if (s && !s->blank && hires_of(s))
+            rect_add(0.0f, (float)r, (float)P->w, (float)(r + 1));
+    }
+    for (k = 0; k < NSHVC_OVERLAYS; k++)
+        any |= P->overlays[k].image && P->overlays[k].alpha > 0;
+    if (!nrects && !any)
+        return 0;
+    pass_begin(RR_TARGET_LIGHT, 0);
+    F->passes[F->npasses - 1].layer = TUBE_FINE;
+    F->passes[F->npasses - 1].width = (uint32_t)t->wide;
+    F->passes[F->npasses - 1].height = (uint32_t)t->lines;
+    d = fill_rects(&u);
+    if (d) {
+        u->f[3][3] = 1.0f;
+        d->space = RR_SPACE_TARGET;
+    }
+    if (any) {
+        size_t i = F->ncmds;
+        overlay_draws();
+        for (; i < F->ncmds; i++)
+            F->cmds[i].space = RR_SPACE_RASTER;
+    }
+    pass_end();
+    return RR_TEX_LIGHT0 - TUBE_FINE;
+}
+
 static void tube_picture(void)
 {
 #define LIGHT_OF(k) (RR_TEX_LIGHT0 - (k))
@@ -3405,9 +3442,10 @@ static void tube_picture(void)
 
     tube_raster(fresh);
     if (fresh) {
-        const int32_t picture[3] = { RR_TEX_SIDE0 - RASTER_MAIN }, lines[3] = { LIGHT_OF(TUBE_LINES), LIGHT_OF(TUBE_LINES) }, drive[3] = { LIGHT_OF(TUBE_DRIVE) };
+        const int32_t picture[3] = { RR_TEX_SIDE0 - RASTER_MAIN }, lines[3] = { LIGHT_OF(TUBE_LINES), LIGHT_OF(TUBE_LINES), tube_fine(&t) }, drive[3] = { LIGHT_OF(TUBE_DRIVE) };
         tube_pass(&t, RR_TUBE_LINES, TUBE_LINES, t.wide, t.lines, picture, 0);
-        tube_pass(&t, RR_TUBE_VIDEO, TUBE_DRIVE, t.wide, t.lines, lines, 0);
+        u = tube_pass(&t, RR_TUBE_VIDEO, TUBE_DRIVE, t.wide, t.lines, lines, 0);
+        u->f[3][0] = (float)(lines[2] != 0);
         tube_pass(&t, RR_TUBE_GUN, TUBE_PHOSPHOR + now, t.wide, t.lines, drive, LIGHT_OF(TUBE_PHOSPHOR + before));
         tube_glass(&t, TUBE_ACROSS, LIGHT_OF(TUBE_PHOSPHOR + now), 0, 0.0034f, 0);
         tube_glass(&t, TUBE_NEAR, LIGHT_OF(TUBE_ACROSS), 0, 0.0034f, 1);
