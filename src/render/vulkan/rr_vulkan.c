@@ -1780,9 +1780,28 @@ static int cmp_op(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+/* whether the write order[k] lies over one of those from order[from] on: copies between two barriers are done in any
+   order the GPU likes, so the later of the two needs one before it. More than MOST are not looked through, but
+   taken to be written over. */
+static int written_over(const rr_frame *f, const size_t *order, size_t from, size_t k)
+{
+    enum { MOST = 256 };
+    const rr_tex_op *a = &f->texops[order[k]];
+    size_t i;
+    if (k - from > MOST)
+        return 1;
+    for (i = from; i < k; i++) {
+        const rr_tex_op *b = &f->texops[order[i]];
+        if (a->x < b->x + b->w && b->x < a->x + a->w && a->y < b->y + b->h && b->y < a->y + a->h)
+            return 1;
+    }
+    return 0;
+}
+
 /* each texture made this frame readable from the start (unwritten texels are
    what they are); then each texture's writes since it was last made, together:
-   one transition of the level and layer written into, every copy, one back */
+   one transition of the level and layer written into, every copy, one back;
+   and a barrier before a copy over texels that one before it wrote */
 static void record_texops(const rr_frame *f)
 {
     static size_t *order;
@@ -1803,7 +1822,7 @@ static void record_texops(const rr_frame *f)
     for (i = 0; i < n; i = j) {
         uint32_t id = f->texops[order[i]].id;
         Image *t = &tex[id];
-        size_t first = i, k;
+        size_t first = i, from, k;
         int writes = 0;
         for (j = i; j < n && f->texops[order[j]].id == id; j++)
             if (f->texops[order[j]].op == RR_TEX_CREATE)
@@ -1812,7 +1831,7 @@ static void record_texops(const rr_frame *f)
             clear_new(t->i);            /* reads 0 until written */
             first++;
         }
-        for (k = first; k < j; k++) {
+        for (k = from = first; k < j; k++) {
             const rr_tex_op *o = &f->texops[order[k]];
             VkBufferImageCopy c;
             if ((uint64_t)o->x + o->w > (uint64_t)t->w || (uint64_t)o->y + o->h > (uint64_t)t->h || !o->w || !o->h) {
@@ -1822,6 +1841,11 @@ static void record_texops(const rr_frame *f)
             if (!writes++)
                 barrier_levels(t->i, 0, 0, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                                VK_ACCESS_TRANSFER_WRITE_BIT, SHADER_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            else if (written_over(f, order, from, k)) {
+                barrier_levels(t->i, 0, 0, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                from = k;
+            }
             memset(&c, 0, sizeof c);
             c.bufferOffset = o->at;
             c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
