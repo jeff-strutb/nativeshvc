@@ -16,6 +16,7 @@
 #import <Metal/Metal.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <GameController/GameController.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
 
@@ -209,6 +210,14 @@ static _Atomic float s_ptw, s_pth;
 static _Atomic double s_hz;           /* the refreshes a second of the display the window is on (0: not known, or not one rate) */
 static _Atomic float s_scale = 1;     /* the window's backingScaleFactor, published with the sizes */
 
+/* the display's light (host_display_light), looked at on the main thread, read on any; under s_light_lock */
+static pthread_mutex_t s_light_lock = PTHREAD_MUTEX_INITIALIZER;
+static host_light s_light = { 0, 1, 1 };
+static CGColorSpaceRef s_light_space;   /* the screen's own colours, on past its white */
+static CGColorSpaceRef s_plain_space;   /* the plain layer's colour space while the wide one is there; NULL: it has none */
+static int s_wide;                      /* the layer is of floats (host_metal_layer_wide) */
+static uint64_t s_light_seen;
+
 static void sizes_publish(int pw, int ph, float tw, float th)
 {
     uint32_t q = atomic_load_explicit(&s_seq, memory_order_relaxed);
@@ -272,6 +281,67 @@ static void layer_publish(void)
     rate_publish();
     sizes_publish((int)want.width, (int)want.height, (float)b.width, (float)b.height);
     watch_tell();
+}
+
+/* on the main thread: whether the screen the window is on can go brighter than its white, and how far it goes now, and the
+   screen's own colours on past that white, for a plain layer matched to no colour space (host_metal_layer_wide) */
+static void light_look(void)
+{
+    NSScreen *on = [s_win screen];
+    host_light l = { 0, 1, 1 };
+    CGColorSpaceRef own, space = NULL;
+    s_light_seen = host_ticks_ns();
+    if (!on)
+        return;                         /* off every screen: as it was */
+    if ([on maximumPotentialExtendedDynamicRangeColorComponentValue] > 1.05) {
+        l.hdr = 1;
+        l.headroom = (float)[on maximumExtendedDynamicRangeColorComponentValue];
+        own = [[on colorSpace] CGColorSpace];
+        space = own ? CGColorSpaceCreateExtended(own) : NULL;
+        if (!space)                     /* a profile of tables goes no further than white: the nearest that does */
+            space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedDisplayP3);
+    }
+    pthread_mutex_lock(&s_light_lock);
+    s_light = l;
+    if (space && !(s_light_space && CFEqual(space, s_light_space))) {
+        CGColorSpaceRelease(s_light_space);
+        s_light_space = CGColorSpaceRetain(space);
+        if (s_wide && !s_plain_space)
+            [s_layer setColorspace:space];
+    }
+    pthread_mutex_unlock(&s_light_lock);
+    CGColorSpaceRelease(space);
+}
+
+void host_display_light(host_light *l)
+{
+    pthread_mutex_lock(&s_light_lock);
+    *l = s_light;
+    pthread_mutex_unlock(&s_light_lock);
+}
+
+/* the layer made to take light above white, or as it was made. The wide one's colours are the plain one's, on past white: its
+   colour space (sRGB, as macOS gives it), or with none the screen's own. The same numbers are the same colours in both */
+void host_metal_layer_wide(int on)
+{
+    pthread_mutex_lock(&s_light_lock);
+    if (s_layer && on != s_wide) {
+        CGColorSpaceRef space;
+        if (on) {
+            CGColorSpaceRelease(s_plain_space);
+            s_plain_space = CGColorSpaceRetain([s_layer colorspace]);
+        }
+        space = !on ? CGColorSpaceRetain(s_plain_space) : s_plain_space ? CGColorSpaceCreateExtended(s_plain_space) : CGColorSpaceRetain(s_light_space);
+        s_wide = on;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [s_layer setPixelFormat:on ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm];
+        [s_layer setColorspace:space];
+        [s_layer setWantsExtendedDynamicRangeContent:on ? YES : NO];
+        [CATransaction commit];
+        CGColorSpaceRelease(space);
+    }
+    pthread_mutex_unlock(&s_light_lock);
 }
 
 @implementation PortView
@@ -507,6 +577,7 @@ int host_window_open(int width, int height, const char *title)
         [s_win setAcceptsMouseMovedEvents:YES];
         s_rgb = CGColorSpaceCreateDeviceRGB();
         layer_publish();
+        light_look();
         atomic_store(&s_open, 1);
     }
     return 1;
@@ -582,6 +653,8 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             until = [NSDate distantPast];      /* the rest of what is queued, no more waiting */
         }
     }
+    if (s_win && host_ticks_ns() - s_light_seen > 250000000ull)
+        light_look();
     /* still long enough, this program in front, and the pointer over its window: hidden until it moves (the system's own rule) */
     if (s_win && !s_pointer_hidden && host_ticks_ns() - s_pointer_moved > POINTER_IDLE_NS && [NSApp isActive] &&
         NSPointInRect([NSEvent mouseLocation], [s_win frame])) {

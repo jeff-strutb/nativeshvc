@@ -60,6 +60,9 @@ on each platform.
 
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
   for a see-through surface a step a sample (a quarter with 4 samples, an eighth with 8). There is no blended drawing.
+- **A television, when a game asks (6.37).** `nshvc_display_filter` shows the picture on a simulated consumer CRT: scanlines
+  whose width follows their brightness, a slot mask, phosphor and glass. The scene is drawn on the tube's own lines, so it
+  is the same at any window size, and flat colours keep their light and hue.
 - **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules and in its time, with the game's music
   code on the audio thread; or (6.24) the game's own sound as plain PCM, made on the audio thread and mixed in. As the
   picture is drawn at the window's size, so (6.36) the sound is made at 96,120 Hz: a note has all that is in its sample,
@@ -150,6 +153,8 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   the first row's palette, and a mesh.
 - `tests/scenes/sprite_y_sub.c` checks that pieces of one sprite stacked in y, each at a fraction of a row, draw with no line between
   them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
+- `tests/scenes/crt.c`, `crt_look.c` and `crt_scan.c` check the display filter: light, colour, dither, halo and evenness in
+  numbers, at any `RR_SIZE` and with `RR_HDR`, and that a scanned picture adds up to the steady one.
 - `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening
   makes them, up to 22 kHz, with nothing folded or mirrored, and a game's own voice the same as the engine's.
 - `tests/scenes/pad_sony.c` checks the reports of the DualShock 4 and the DualSense, over USB and Bluetooth, button by button.

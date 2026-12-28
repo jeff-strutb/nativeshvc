@@ -104,7 +104,7 @@ typedef struct {
 /* what a pass draws into: the multisampled screens with depth and stencil, an
    8-bit or 32-bit integer texture, a colour texture or the picture, or the
    window (a screen in the swapchain's format) */
-enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KIND_WINDOW, KIND_OWN, KINDS };   /* KIND_OWN: a side target with a depth of its own (rr_pass.depth_own) */
+enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KIND_WINDOW, KIND_OWN, KIND_LIGHT, KINDS };   /* KIND_OWN: a side target with a depth of its own (rr_pass.depth_own) */
 
 static VkInstance inst;
 static VkPhysicalDevice phys;
@@ -116,6 +116,8 @@ static int have_d32;                    /* a 32-bit float depth attachment (rr_d
 static VkSurfaceKHR surface;
 static VkSwapchainKHR swapchain;
 static VkFormat sc_format;
+static int sc_wide, sc_no_wide;         /* the images are of floats, in scRGB; the surface has none such */
+static int have_spaces;                 /* VK_EXT_swapchain_colorspace: a surface may offer more than sRGB */
 /* the swapchain's images, as many as it made; sc_done each one's: its frame drawn, for its present */
 static VkImage *sc_img;
 static VkImageView *sc_view;
@@ -160,7 +162,9 @@ static Image win_ms, win_ds;            /* the window's multisampled colour (the
 static VkFramebuffer screen_fb[SCREENS];
 static int screen_w[SCREENS], screen_h[SCREENS], screen_samp[SCREENS], screen_own[SCREENS];
 static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
-static uint64_t screen_used[SCREENS], picture_used, frame_no;
+static Image light[RR_LIGHTS];           /* the light targets */
+static VkRenderPass rp_light;           /* made when first used */
+static uint64_t screen_used[SCREENS], light_used[RR_LIGHTS], picture_used, frame_no;
 static Buf readback;
 static int last_w, last_h, ever;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
@@ -632,9 +636,19 @@ static VkRenderPass own_pass(int samples)
     return rp_own[i];
 }
 
+/* a light target's: 16-bit floats, wholly drawn each time */
+static VkRenderPass light_pass(void)
+{
+    if (!rp_light)
+        rp_light = render_pass(VK_FORMAT_R16G16B16A16_SFLOAT, 1, 0, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return rp_light;
+}
+
 static VkRenderPass pass_of_kind(int kind, int samples)
 {
     switch (kind) {
+    case KIND_LIGHT: return light_pass();
     case KIND_OWN: return own_pass(samples);
     case KIND_SCREEN: return samples == pass_samples ? rp_screen : side_pass(samples);
     case KIND_INDEX: return rp_index[0];
@@ -862,10 +876,12 @@ static VkImageView slot_view(int32_t t, int slot)
         r = &picture;
     else if (t <= RR_TEX_SIDE0 && t > RR_TEX_SIDE0 - RR_SIDES)
         r = &screen_res[3 + (RR_TEX_SIDE0 - t)];
+    else if (t <= RR_TEX_LIGHT0 && t > RR_TEX_LIGHT0 - RR_LIGHTS)
+        r = light[RR_TEX_LIGHT0 - t].i && light[RR_TEX_LIGHT0 - t].fresh[0] ? &none_colour : &light[RR_TEX_LIGHT0 - t];
     else if (t > 0 && t < MAX_TEXTURES)
         r = &tex[t];
     if (r && r->v) {
-        int integer = r->format != RR_BGRA8;
+        int integer = r->format < RR_BGRA8;
         if (slot < 3 || slot >= 9 ? !r->array && !integer : slot < 6 ? !r->array && integer : r->array && !integer)
             return r->v;
         if (said != frame_no) {
@@ -1034,8 +1050,10 @@ static void window_make(void *window)
 
 /* the surface's format: 8-bit BGRA or RGBA without sRGB encoding, in the
    sRGB colour space, where it offers one (the picture's values are shown as
-   they are); else such a format in another colour space; else its first */
-static VkSurfaceFormatKHR surface_format(void)
+   they are); else such a format in another colour space; else its first. When
+   `wide`, floats in scRGB, where white is 80 nits and more is brighter: no
+   such format, sc_no_wide, and the plain one */
+static VkSurfaceFormatKHR surface_format(int wide)
 {
     VkSurfaceFormatKHR fs[64], best;
     uint32_t n = 64, i;
@@ -1045,6 +1063,14 @@ static VkSurfaceFormatKHR surface_format(void)
     best.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     if (vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &n, fs) < 0 || !n)
         return best;
+    for (i = 0; wide && i < n; i++) {
+        VkImageFormatProperties fp;
+        if (fs[i].format == VK_FORMAT_R16G16B16A16_SFLOAT && fs[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT &&
+            vkGetPhysicalDeviceImageFormatProperties(phys, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0,
+                                                     &fp) == VK_SUCCESS && (fp.sampleCounts & (VkSampleCountFlags)pass_samples))
+            return fs[i];
+    }
+    sc_no_wide |= wide;
     if (n == 1 && fs[0].format == VK_FORMAT_UNDEFINED) {
         best.colorSpace = fs[0].colorSpace;
         return best;
@@ -1068,7 +1094,7 @@ static VkSurfaceFormatKHR surface_format(void)
    the display is turned from its own orientation (the surface's transform),
    the images are made in the display's orientation and the picture is turned
    into them when shown */
-static int swapchain_make(int w, int h)
+static int swapchain_make(int w, int h, int wide)
 {
     VkSurfaceCapabilitiesKHR c;
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
@@ -1127,7 +1153,8 @@ static int swapchain_make(int w, int h)
     n = c.minImageCount < 2 ? 2 : c.minImageCount;    /* the fewest the surface takes, at least two: a picture is on screen sooner */
     if (c.maxImageCount && n > c.maxImageCount)
         n = c.maxImageCount;
-    sf = surface_format();
+    sf = surface_format(wide && !sc_no_wide);
+    sc_wide = wide && !sc_no_wide;
     if (sf.format != sc_format || !rp_window) {
         /* the window's render pass, and the pipelines drawing into it, for this format */
         pipes_drop_window();
@@ -1257,7 +1284,7 @@ int rr_open(void)
 {
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     VkInstanceCreateInfo ii = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
-    const char *iext[2] = { "VK_KHR_surface", NULL };
+    const char *iext[3] = { "VK_KHR_surface", NULL, NULL };
     void *window;
     int k;
     VkPhysicalDevice devs[16];
@@ -1288,6 +1315,24 @@ int rr_open(void)
     app.apiVersion = VK_API_VERSION_1_0;
     ii.pApplicationInfo = &app;
     ii.enabledExtensionCount = windowed && iext[1] ? 2 : 0;
+#if defined(_WIN32)
+    if (windowed) {
+        /* colour spaces past sRGB, for the display filter on a display that can go above white (host_display_light: Windows') */
+        PFN_vkEnumerateInstanceExtensionProperties list =
+            (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceExtensionProperties");
+        uint32_t ne = 0;
+        VkExtensionProperties *e;
+        if (list && list(NULL, &ne, NULL) == VK_SUCCESS && ne && (e = (VkExtensionProperties *)calloc(ne, sizeof *e)) != NULL) {
+            have_spaces = 0;
+            if (list(NULL, &ne, e) >= 0)
+                for (i = 0; i < ne; i++)
+                    have_spaces |= !strcmp(e[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+            free(e);
+        }
+        if (have_spaces)
+            iext[ii.enabledExtensionCount++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+    }
+#endif
     ii.ppEnabledExtensionNames = iext;
     if (vkCreateInstance(&ii, NULL, &inst) != VK_SUCCESS)
         return 0;
@@ -1491,6 +1536,8 @@ void rr_close(void)
             image_free(&tex[k]);
     for (k = 0; k < SCREENS; k++)
         screen_free(k);
+    for (k = 0; k < RR_LIGHTS; k++)
+        image_free(&light[k]);
     sink_free();
     image_free(&picture);
     image_free(&none_colour);
@@ -1539,6 +1586,8 @@ void rr_close(void)
         vkDestroyCommandPool(dev, cmd_pool, NULL);
     vkDestroyRenderPass(dev, rp_screen, NULL);
     for (k = 0; k < 5; k++) {
+        if (k == 0 && rp_light)
+            vkDestroyRenderPass(dev, rp_light, NULL);
         if (rp_side[k])
             vkDestroyRenderPass(dev, rp_side[k], NULL);
         if (rp_own[k])
@@ -1574,12 +1623,15 @@ instance:
     depth_format = VK_FORMAT_UNDEFINED;
     have_d32 = 0;
     sc_format = VK_FORMAT_UNDEFINED;
+    sc_wide = sc_no_wide = 0;
     sc_window = NULL;
     sc_ok = sc_failed = sc_lost = sc_mirror = sc_turns = 0;
     sc_w = sc_h = sc_ew = sc_eh = sc_iw = sc_ih = 0;
     windowed = 0;
     rp_screen = rp_window = VK_NULL_HANDLE;
     memset(rp_side, 0, sizeof rp_side);
+    rp_light = VK_NULL_HANDLE;
+    memset(light_used, 0, sizeof light_used);
     memset(rp_own, 0, sizeof rp_own);
     pass_samples = samples_have = draw_all = 0;
     memset(rp_colour, 0, sizeof rp_colour);
@@ -1676,7 +1728,7 @@ static int pass_n(const rr_pass *ps)
 static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
 
 /* whether a pass draws into a window-sized target: turned with the display */
-static int window_sized(const rr_pass *ps) { return ps->target != RR_TARGET_TEXTURE && !sized(ps); }
+static int window_sized(const rr_pass *ps) { return ps->target != RR_TARGET_TEXTURE && ps->target != RR_TARGET_LIGHT && !sized(ps); }
 
 /* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
    without `window`, the others' without `others` */
@@ -1707,8 +1759,20 @@ static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
             th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (ps->target == RR_TARGET_PICTURE) {
             pic = 1;
+        } else if (ps->target == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
+            Image *l = &light[ps->layer];
+            if (!l->i || l->w != (int)ps->width || l->h != (int)ps->height) {
+                image_make(l, VK_FORMAT_R16G16B16A16_SFLOAT, (int)ps->width, (int)ps->height, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           VK_IMAGE_ASPECT_COLOR_BIT);
+                l->f = framebuffer(light_pass(), &l->v, 1, l->w, l->h);
+                l->format = RR_RGBA16F;
+            }
+            light_used[ps->layer] = frame_no;
         }
     }
+    for (k = 0; k < RR_LIGHTS; k++)
+        if (light[k].i && frame_no - light_used[k] > UNUSED_FRAMES)
+            image_free(&light[k]);
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
             screen_fit(k, tw[k], th[k], count[k], own[k]);
@@ -1919,12 +1983,20 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int turns, int wkind, 
         if (!t->target || (t->array ? ps->layer >= (uint32_t)t->layers || !t->lf || !t->lf[ps->layer] : !t->f))
             return 0;
         *to = t;
+    } else if (ps->target == RR_TARGET_LIGHT) {
+        *tw = (int)ps->width;           /* its own, made or not: with no window it is made only for a read */
+        *th = (int)ps->height;
+        *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
+        if (!*to || !(*to)->i) {
+            *to = NULL;
+            return 0;
+        }
     } else {
         *to = &picture;
         if (!picture.i)
             return 0;
     }
-    *kind = ps->target != RR_TARGET_TEXTURE ? KIND_COLOUR : (*to)->format == RR_R8U ? KIND_INDEX : (*to)->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
+    *kind = ps->target == RR_TARGET_LIGHT ? KIND_LIGHT : ps->target != RR_TARGET_TEXTURE ? KIND_COLOUR : (*to)->format == RR_R8U ? KIND_INDEX : (*to)->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
     *tw = (*to)->w;
     *th = (*to)->h;
     return 1;
@@ -1955,7 +2027,8 @@ static void turn_rect(int *x, int *y, int *w, int *h, int pw, int ph, int turns,
    run again for reading: the textures' passes are left as they are, and, of an
    interlaced picture (`only_window`), the others' too; its window's pass shows
    the picture (turned as it was drawn) as it was before it was turned */
-static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mirror, int again, int only_window, int was_turns, int was_mirror)
+static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mirror, int again, int only_window, int was_turns, int was_mirror, float aspect,
+                           rr_glow glow)
 {
     size_t p, i;
     for (p = 0; p < f->npasses; p++) {
@@ -1971,6 +2044,11 @@ static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mir
             u.f[0][1] = (float)(wsized ? oh : th);
             u.f[0][2] = (float)samples;
             u.f[0][3] = (float)(1 | (wsized ? turns << 1 | mirror << 3 : 0));
+            rr_tube(&u, &f->cmds[i], aspect, ow, oh, 1 | turns << 1 | mirror << 3, glow);
+            if (again && only_window && f->cmds[i].program == RR_TUBE_SCREEN) {
+                /* the picture it shows round the tube was drawn turned, and is not drawn again */
+                u.i[6][3] = 1 | was_turns << 1 | was_mirror << 3;
+            }
             if (again && f->cmds[i].program == RR_SHOW && ps->target == RR_TARGET_WINDOW) {
                 /* the picture as drawn is the picture mirrored and turned: mirrored, then turned t more, or turned 4 - t, gives it back */
                 u.i[0][0] = was_mirror ? was_turns : (4 - was_turns) & 3;
@@ -2047,7 +2125,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             /* kept, unless just made: then cleared */
             keep = ps->load && !to->fresh[layer];
             to->fresh[layer] = 0;
-            bi.renderPass = kind == KIND_INDEX ? rp_index[keep] : kind == KIND_INDEX32 ? rp_index32[keep] : rp_colour[keep];
+            bi.renderPass = kind == KIND_INDEX ? rp_index[keep] : kind == KIND_INDEX32 ? rp_index32[keep] : kind == KIND_LIGHT ? light_pass() : rp_colour[keep];
             bi.framebuffer = to->array ? to->lf[layer] : to->f;
             bi.clearValueCount = 1;
             if (integer_kind(kind)) {
@@ -2188,6 +2266,7 @@ int rr_draw(rr_frame *f)
 {
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, k, turns = 0, mirror = 0, iw, ih, sink, window;
     float aspect = f->aspect;
+    rr_glow glow = rr_glow_of(f, windowed, 1);
     uint32_t image = 0;
     size_t i;
     VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -2234,11 +2313,12 @@ int rr_draw(rr_frame *f)
             /* made again for a new size or when it no longer fits; until it can be made, nothing is
                shown: a size the surface has none for (minimised) is only asked, a failure not tried
                again until the size changes */
-            if (ww >= 1 && wh >= 1 && ((!sc_ok && !sc_failed) || ww != sc_w || wh != sc_h)) {
+            if (ww >= 1 && wh >= 1 && ((!sc_ok && !sc_failed) || ww != sc_w || wh != sc_h ||
+                                         (sc_ok && (glow.wide && have_spaces && !sc_no_wide) != sc_wide))) {
                 sc_w = ww;
                 sc_h = wh;
                 sc_failed = 0;
-                sc_ok = swapchain_make(ww, wh);
+                sc_ok = swapchain_make(ww, wh, glow.wide && have_spaces);
                 if (sc_lost)
                     window_drop();      /* made again from the window next frame */
                 /* a display just turned: the window already has its new size while the surface may still
@@ -2275,6 +2355,13 @@ int rr_draw(rr_frame *f)
     if (ow < 1 || oh < 1)
         ow = oh = 1;
 
+    if (windowed && !(show && sc_wide)) {
+        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0, 0 };
+        int scans = show && glow.scans;
+        glow = none;
+        glow.scans = scans;
+    }
+
     /* everything this frame makes, made before anything reads a size or a view */
     iw = image_w(ow, oh, turns);            /* the window-sized targets' own size: the display's orientation */
     ih = image_h(ow, oh, turns);
@@ -2298,7 +2385,7 @@ int rr_draw(rr_frame *f)
         sets_reset();
 
     /* the uniforms, each block given its target's size, samples and orientation */
-    patch_uniforms(f, ow, oh, turns, mirror, 0, 0, 0, 0);
+    patch_uniforms(f, ow, oh, turns, mirror, 0, 0, 0, 0, aspect, glow);
     {
         /* the smaller levels' block, past the frame's: a whole level drawn, up the right way */
         rr_uniform u;
@@ -2330,10 +2417,12 @@ int rr_draw(rr_frame *f)
     {
         /* the renderer's own textures made since the last frame, readable from the start (the frame's are
            below): the ones read where there is no texture read 0; the targets are drawn before they are read */
-        Image *own[4 + SCREENS] = { &none_colour, &none_index, &none_array, &picture };
+        Image *own[4 + SCREENS + RR_LIGHTS] = { &none_colour, &none_index, &none_array, &picture };
         for (k = 0; k < SCREENS; k++)
             own[4 + k] = &screen_res[k];
-        for (k = 0; k < 4 + SCREENS; k++)
+        for (k = 0; k < RR_LIGHTS; k++)
+            own[4 + SCREENS + k] = &light[k];
+        for (k = 0; k < 4 + SCREENS + RR_LIGHTS; k++)
             if (own[k]->i && own[k]->unready) {
                 if (k < 3)
                     clear_new(own[k]->i);
@@ -2341,7 +2430,7 @@ int rr_draw(rr_frame *f)
                     barrier(own[k]->i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, SHADER_STAGES);
             }
-        for (k = 0; k < 4 + SCREENS; k++)
+        for (k = 0; k < 4 + SCREENS + RR_LIGHTS; k++)
             own[k]->unready = 0;
     }
     record_texops(f);
@@ -2401,6 +2490,9 @@ int rr_read(uint32_t *argb, int *w, int *h)
         VkFramebuffer fb;
         VkImageView v[3];
         int pic = has_picture(last_frame), k;
+        rr_glow plain = { 0, 0, 1.0f, 1.0f, 0, 0 };       /* read, the picture is what a plain window has */
+        if (!windowed)
+            plain = rr_glow_of(last_frame, 0, 1);
         /* every frame in flight finished (and what they let go destroyed): the last frame's slot (F) is this read's */
         for (k = 0; k < FRAMES; k++) {
             wait_frame(&frames[k]);
@@ -2417,7 +2509,8 @@ int rr_read(uint32_t *argb, int *w, int *h)
            kept is the display's size, which this is not where it is turned) */
         if (!pic)
             targets_fit(last_frame, last_w, last_h, 1, 1);
-        patch_uniforms(last_frame, last_w, last_h, 0, 0, 1, pic, last_turns, last_mirror);
+        patch_uniforms(last_frame, last_w, last_h, 0, 0, 1, pic, last_turns, last_mirror, last_aspect,
+                       plain);
         memset(&ms, 0, sizeof ms);
         memset(&ds, 0, sizeof ds);
         memset(&img, 0, sizeof img);
@@ -2443,10 +2536,12 @@ int rr_read(uint32_t *argb, int *w, int *h)
         vkBeginCommandBuffer(cmd, &begin);
         {
             /* the targets made for this read: readable from the start, as in a frame */
-            Image *own[1 + SCREENS] = { &picture };
+            Image *own[1 + SCREENS + RR_LIGHTS] = { &picture };
             for (k = 0; k < SCREENS; k++)
                 own[1 + k] = &screen_res[k];
-            for (k = 0; k < 1 + SCREENS; k++)
+            for (k = 0; k < RR_LIGHTS; k++)
+                own[1 + SCREENS + k] = &light[k];
+            for (k = 0; k < 1 + SCREENS + RR_LIGHTS; k++)
                 if (own[k]->i && own[k]->unready) {
                     barrier(own[k]->i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, SHADER_STAGES);

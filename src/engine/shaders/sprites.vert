@@ -6,7 +6,7 @@
    priority << 19 | hflip << 21 | vflip << 22, and its place's fraction x, y in 256ths of a pixel (6.10): the piece is
    moved by the fraction, then kept to the rectangle drawn
    f[2]: the rectangle drawn; f[3]: alpha written by palettes 4-7, by 0-3, the texel rows to a screen row (2 under
-   OBJ interlace with screen interlace, else 1); f[4]: depth at priorities 0-3
+   OBJ interlace, else 1); f[4]: depth at priorities 0-3
    i[0]: the pieces' first word, the atlas's tiles a row, texels a pixel, the atlas's height in texels;
    i[1]: log2 of the texels a side and of the tiles a row, for the programs of power-of-two sheets (sprites_frag.glsl), then the
    frame's word where each palette version's rows of the pages past entry 255 start and the pages a version has (0: none);

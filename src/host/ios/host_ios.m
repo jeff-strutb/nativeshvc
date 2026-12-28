@@ -586,16 +586,23 @@ static void *game_thread(void *p)
    links and animations ask for; asked for none, it shows the app at 60 Hz at most (Apple,
    "Optimizing iPhone and iPad apps to support ProMotion displays"). The pictures are drawn
    and paced on the render thread, by the layer's drawables (render/metal); this display link
-   draws nothing, it only asks for Apple's range for a full-motion game, 80 to 120 Hz,
-   preferring 120. An iPhone also needs CADisableMinimumFrameDurationOnPhone in Info.plist
+   draws nothing, it asks for Apple's range for a full-motion game, 80 to 120 Hz,
+   preferring 120, and looks now and then at how bright the display can go. An iPhone also needs CADisableMinimumFrameDurationOnPhone in Info.plist
    (nshvc_game writes it). Asked only while the app is active; the system still lowers the
    rate in Low Power Mode or when the device is hot. (main thread) */
 @interface PortRate : NSObject
 - (void)tick:(CADisplayLink *)link;
 @end
 
+static void light_look(void);
 @implementation PortRate
-- (void)tick:(CADisplayLink *)link { (void)link; }
+- (void)tick:(CADisplayLink *)link
+{
+    static int n;
+    (void)link;
+    if (n++ % 30 == 0)
+        light_look();
+}
 @end
 
 static CADisplayLink *s_rate;
@@ -771,6 +778,58 @@ void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
 double host_display_hz(void) { return 0; }
+
+/* the display's light, looked at on the main thread (PortRate, a few times a second), read on any */
+static os_unfair_lock s_light_lock = OS_UNFAIR_LOCK_INIT;
+static host_light s_light = { 0, 1, 1 };
+static int s_wide;                      /* the layer is of floats (host_metal_layer_wide) */
+
+static void light_look(void)
+{
+    host_light l = { 0, 1, 1 };
+    if (@available(iOS 16.0, *)) {
+        UIScreen *on = s_view.window.windowScene.screen;
+        if (on && on.potentialEDRHeadroom > 1.05) {
+            l.hdr = 1;
+            l.headroom = (float)on.currentEDRHeadroom;
+        }
+    }
+    os_unfair_lock_lock(&s_light_lock);
+    s_light = l;
+    os_unfair_lock_unlock(&s_light_lock);
+}
+
+void host_display_light(host_light *l)
+{
+    os_unfair_lock_lock(&s_light_lock);
+    *l = s_light;
+    os_unfair_lock_unlock(&s_light_lock);
+}
+
+/* the layer made to take light above white, or as it was made, from the render thread. The wide one's colours are the plain
+   one's, on past white: its colour space, or with none sRGB, as iOS shows it */
+void host_metal_layer_wide(int on)
+{
+    if (!s_layer || on == s_wide)
+        return;
+    if (@available(iOS 16.0, *)) {
+        static CGColorSpaceRef plain;
+        CGColorSpaceRef space;
+        if (on) {
+            CGColorSpaceRelease(plain);
+            plain = CGColorSpaceRetain(s_layer.colorspace);
+        }
+        space = !on ? CGColorSpaceRetain(plain) : plain ? CGColorSpaceCreateExtended(plain) : CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+        s_wide = on;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        s_layer.pixelFormat = on ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+        s_layer.colorspace = space;
+        s_layer.wantsExtendedDynamicRangeContent = on ? YES : NO;
+        [CATransaction commit];
+        CGColorSpaceRelease(space);
+    }
+}
 
 void host_window_points(float *w, float *h)
 {

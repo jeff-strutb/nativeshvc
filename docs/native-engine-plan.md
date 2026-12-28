@@ -237,7 +237,7 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   whole game on 6.0 or later. The D3D12 shaders (`rr_dxil.h`) are regenerated only where `dxc` exists.
 - **Open:** the four KNOWN Mode 7 scenes have no pass mark (`m7check` measures them, nothing holds them to a number). The
   engine's own shaders are compiled into each backend when the engine is built, so the renderer below `rr.h` is not built
-  apart from them, and its kept picture target exists for interlace alone. Nothing in the picture is drawn blended: a
+  apart from them, and its kept picture target has had no use since interlaced screens are drawn progressive (6.37). Nothing in the picture is drawn blended: a
   see-through pixel of a draw list, of a list placed from its own pass, or of Mode 7 is so many of the pixel's samples,
   a step a sample, so a fade is stepped and two GPUs with different sample counts differ a little there. Real blended
   drawing (a blend setting for a list's draws, and a last blended phase of the same pass for see-through pixels, Mode 7's
@@ -442,8 +442,8 @@ an iPhone 15 Pro Max once a draw-list layer existed). It is gone. In its place:
    through its matrix, the plane drawn into a texture from its map; sprites as instanced quads; priorities as depth;
    windows as stencil from the window edges; per-line changes as strips of rows drawn with their own values (a draw list's
    or the sprites' strips of one state drawn once, kept to them by stencil); colour maths, brightness and blanking done where a layer's
-   colour is written, from the other screen's pixel, exactly as the SNES defines them; hires by a stencil bit; interlace by a
-   picture that keeps the other field (the only picture drawn through a kept target; any other is one pass into the window). Mode 7 is read from the plane's colours and their smaller levels where it
+   colour is written, from the other screen's pixel, exactly as the SNES defines them; hires by a stencil bit; an interlaced
+   screen drawn progressive, every row in every picture (6.37), in one pass into the window like any other. Mode 7 is read from the plane's colours and their smaller levels where it
    shrinks, by arithmetic in the fragment stage (the level whose texels the footprint is no longer than, then each texel of it by its share of the footprint's area; no GPU filter): the plane in its most-used palette, and in the four other
    palettes with the nearest rows, full size; past those, a quarter-size plane in the row's palette adds its difference,
    so only that difference's finest detail is lost. All at the window's resolution, texels sharp, edges smoothed by the picture's samples a pixel (4 where the GPU has them, else fewer; 8 before 6.20).

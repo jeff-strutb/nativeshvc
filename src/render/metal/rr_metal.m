@@ -30,8 +30,10 @@
 
 CAMetalLayer *host_metal_layer(void);
 void host_metal_layer_fit(int *w, int *h);
+void host_metal_layer_wide(int on);
 __attribute__((weak)) CAMetalLayer *host_metal_layer(void) { return nil; }
 __attribute__((weak)) void host_metal_layer_fit(int *w, int *h) { *w = *h = 0; }
+__attribute__((weak)) void host_metal_layer_wide(int on) { (void)on; }
 
 typedef struct { const void *vs; size_t vs_size; const void *fs; size_t fs_size; } Program;
 static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
@@ -49,7 +51,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 
 /* what a pass draws into: the multisampled screens (the window's too) with depth
    and stencil, an 8-bit or 32-bit integer texture, or a colour texture or the picture */
-enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KINDS };
+enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KIND_LIGHT, KINDS };   /* KIND_LIGHT: a light target */
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -70,7 +72,9 @@ static id<MTLTexture> draw_tex;
 static int pass_samples, samples_have;  /* the screens' samples a pixel; the counts the device has (a bit each) */
 static int picture_fresh, memoryless;
 static int windowed;                    /* drawn for a window's layer, not headless */
-static uint64_t screen_used[SCREENS], picture_used, frame_no;
+static id<MTLTexture> light[RR_LIGHTS];
+static uint8_t light_fresh[RR_LIGHTS];  /* not drawn into yet */
+static uint64_t screen_used[SCREENS], light_used[RR_LIGHTS], picture_used, frame_no;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
 static float last_aspect;
 static id<MTLBuffer> ubufs[FRAMES], dbufs[FRAMES], sbufs[FRAMES], rbuf;
@@ -182,6 +186,8 @@ void rr_close(void)
     }
     for (k = 0; k < SCREENS; k++)
         screen_ms[k] = screen_ds[k] = screen_res[k] = nil;
+    for (k = 0; k < RR_LIGHTS; k++)
+        light[k] = nil;
     for (k = 0; k < MAX_SHADERS; k++)
         game_fns[k] = nil;
     for (k = 0; k < RR_PROGRAMS; k++)
@@ -199,6 +205,7 @@ void rr_close(void)
     /* everything as before the first rr_open, so another opens soundly */
     memset(tex_format, 0, sizeof tex_format);
     memset(screen_used, 0, sizeof screen_used);
+    memset(light_used, 0, sizeof light_used);
     memset(screen_samples, 0, sizeof screen_samples);
     pass_samples = samples_have = draw_all = 0;
     picture_fresh = memoryless = windowed = 0;
@@ -325,7 +332,7 @@ static void apply_texops(const rr_frame *f, id<MTLCommandBuffer> cb, id<MTLBuffe
 static id<MTLTexture> target(id<MTLTexture> t, MTLPixelFormat f, int w, int h, int samples, MTLTextureUsage u, int transient)
 {
     MTLTextureDescriptor *td;
-    if (t && (int)t.width == w && (int)t.height == h)
+    if (t && (int)t.width == w && (int)t.height == h && t.pixelFormat == f)
         return t;
     td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
     td.usage = u;
@@ -344,8 +351,13 @@ static id<MTLTexture> target(id<MTLTexture> t, MTLPixelFormat f, int w, int h, i
 static int integer_kind(int kind) { return kind == KIND_INDEX || kind == KIND_INDEX32; }
 static MTLPixelFormat kind_format(int kind)
 {
-    return kind == KIND_INDEX ? MTLPixelFormatR8Uint : kind == KIND_INDEX32 ? MTLPixelFormatR32Uint : MTLPixelFormatBGRA8Unorm;
+    return kind == KIND_INDEX ? MTLPixelFormatR8Uint : kind == KIND_INDEX32 ? MTLPixelFormatR32Uint : kind == KIND_LIGHT ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
 }
+
+/* the window of the frame being encoded is of floats (rr_window.h rr_glow): the pass and the pipeline of show_tube, the one
+   program ever drawn into such a window */
+static int win_wide;
+static MTLPixelFormat window_format(void) { return win_wide ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm; }
 
 /* blending, where the target can blend: an integer target never does */
 static void blend_of(MTLRenderPipelineColorAttachmentDescriptor *a, int blend, int kind)
@@ -359,7 +371,9 @@ static void blend_of(MTLRenderPipelineColorAttachmentDescriptor *a, int blend, i
 
 static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples)
 {
-    NSNumber *key = @((uint64_t)c->program | (uint64_t)c->shader << 8 | (uint64_t)c->blend << 24 | (uint64_t)kind << 32 | (uint64_t)samples << 40);
+    int glows = win_wide && kind == KIND_SCREEN && c->program == RR_TUBE_SCREEN;
+    NSNumber *key = @((uint64_t)c->program | (uint64_t)c->shader << 8 | (uint64_t)c->blend << 24 | (uint64_t)kind << 32 | (uint64_t)glows << 39 |
+                      (uint64_t)samples << 40);
     id found = pipes[key];
     MTLRenderPipelineDescriptor *d;
     NSError *err = nil;
@@ -372,7 +386,7 @@ static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples
         d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = vfn[c->program];
         d.fragmentFunction = fs;
-        d.colorAttachments[0].pixelFormat = kind_format(kind);
+        d.colorAttachments[0].pixelFormat = glows ? window_format() : kind_format(kind);
         blend_of(d.colorAttachments[0], c->blend, kind);
         if (kind == KIND_SCREEN) {
             d.depthAttachmentPixelFormat = DEPTH_FORMAT;
@@ -453,11 +467,13 @@ static id<MTLTexture> slot_texture(int32_t t, int slot)
         r = picture;
     else if (t <= RR_TEX_SIDE0 && t > RR_TEX_SIDE0 - RR_SIDES)
         r = screen_res[4 + (RR_TEX_SIDE0 - t)];
+    else if (t <= RR_TEX_LIGHT0 && t > RR_TEX_LIGHT0 - RR_LIGHTS)
+        r = light_fresh[RR_TEX_LIGHT0 - t] ? none_colour : light[RR_TEX_LIGHT0 - t];
     else if (t > 0 && t < MAX_TEXTURES)
         r = tex[t];
     if (r) {
         int array = r.textureType == MTLTextureType2DArray;
-        int integer = r.pixelFormat != MTLPixelFormatBGRA8Unorm;
+        int integer = r.pixelFormat != MTLPixelFormatBGRA8Unorm && r.pixelFormat != MTLPixelFormatRGBA16Float;
         if (slot < 3 || slot >= 9 ? !array && !integer : slot < 6 ? !array && integer : array && !integer)
             return r;
         if (said != frame_no) {
@@ -516,8 +532,16 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
             th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
+        } else if (t == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
+            id<MTLTexture> was = light[ps->layer];
+            light[ps->layer] = target(was, MTLPixelFormatRGBA16Float, (int)ps->width, (int)ps->height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, 0);
+            light_fresh[ps->layer] |= light[ps->layer] != was;
+            light_used[ps->layer] = frame_no;
         }
     }
+    for (k = 0; k < RR_LIGHTS; k++)
+        if (light[k] && frame_no - light_used[k] > UNUSED_FRAMES)
+            light[k] = nil;
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
             int n = count[k];
@@ -526,7 +550,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
             screen_samples[k] = n;
             screen_sized[k] = tw[k] != w || th[k] != h;
             if (n > 1)
-                screen_ms[k] = target(screen_ms[k], MTLPixelFormatBGRA8Unorm, tw[k], th[k], n, MTLTextureUsageRenderTarget, 1);
+                screen_ms[k] = target(screen_ms[k], k == 3 ? window_format() : MTLPixelFormatBGRA8Unorm, tw[k], th[k], n, MTLTextureUsageRenderTarget, 1);
             else
                 screen_ms[k] = nil;
             screen_ds[k] = target(screen_ds[k], DEPTH_FORMAT, tw[k], th[k], n, MTLTextureUsageRenderTarget, 1);
@@ -568,6 +592,11 @@ static int pass_target(const rr_pass *ps, id<MTLTexture> win, int *kind, id<MTLT
         *to = t;
         *kind = tex_format[ps->texture] == RR_R8U ? KIND_INDEX : tex_format[ps->texture] == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
         return 1;
+    }
+    if (ps->target == RR_TARGET_LIGHT) {
+        *to = ps->layer < RR_LIGHTS ? light[ps->layer] : nil;
+        *kind = KIND_LIGHT;
+        return *to != nil;
     }
     *to = picture;
     *kind = KIND_COLOUR;
@@ -617,7 +646,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         if (ps->target == RR_TARGET_WINDOW && ml) {
             /* shown only when a drawable of this size is there; paced only when shown */
             id<CAMetalDrawable> dr = [ml nextDrawable];
-            if (!dr || (int)[dr texture].width != ow || (int)[dr texture].height != oh)
+            if (!dr || (int)[dr texture].width != ow || (int)[dr texture].height != oh || [dr texture].pixelFormat != window_format())
                 continue;
             *shown = dr;
             win = [dr texture];
@@ -657,6 +686,9 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
                 uint32_t layer = to.textureType == MTLTextureType2DArray ? ps->layer : 0;
                 fresh = tex_fresh[ps->texture][layer];
                 tex_fresh[ps->texture][layer] = 0;
+            } else if (ps->target == RR_TARGET_LIGHT) {
+                fresh = light_fresh[ps->layer];
+                light_fresh[ps->layer] = 0;
             } else {
                 fresh = picture_fresh;
                 picture_fresh = 0;
@@ -672,6 +704,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         e = [cb renderCommandEncoderWithDescriptor:rp];
         for (i = ps->first; i < ps->first + ps->count; i++) {
             const rr_cmd *c = &f->cmds[i];
+            size_t block = again && c->program == RR_TUBE_SCREEN ? f->nuniforms : c->uniform;    /* read, it is not wide */
             id<MTLRenderPipelineState> pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1);
             MTLViewport vp;
             MTLScissorRect scr = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
@@ -705,8 +738,8 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
                 scr = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
             }
             [e setScissorRect:scr];
-            [e setVertexBuffer:ubuf offset:(NSUInteger)c->uniform * 256 atIndex:0];
-            [e setFragmentBuffer:ubuf offset:(NSUInteger)c->uniform * 256 atIndex:0];
+            [e setVertexBuffer:ubuf offset:(NSUInteger)block * 256 atIndex:0];
+            [e setFragmentBuffer:ubuf offset:(NSUInteger)block * 256 atIndex:0];
             [e setVertexBuffer:dbuf offset:0 atIndex:1];
             [e setFragmentBuffer:dbuf offset:0 atIndex:1];
             for (k = 0; k < RR_TEX_SLOTS; k++) {
@@ -861,6 +894,7 @@ int rr_draw(rr_frame *f)
         float aspect = f->aspect;
         size_t i, p;
         int slot;
+        rr_glow glow, plain;
         /* this frame's buffers free: the frame that last had them (two before) finished */
         dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
         frame_no++;
@@ -899,8 +933,14 @@ int rr_draw(rr_frame *f)
             f->shaders[i].code = NULL;
         }
         f->nshaders = 0;
-        if (ml)
+        glow = plain = rr_glow_of(f, windowed, 0);
+        if (windowed)                   /* read, the picture is what a plain window has */
+            plain = (rr_glow){ 0, 0, 1.0f, 1.0f, 0, 0 };
+        win_wide = ml != nil && glow.wide;
+        if (ml) {
             host_metal_layer_fit(&ow, &oh);
+            host_metal_layer_wide(win_wide);
+        }
         if (ow < 1 || oh < 1) {
             if (windowed) {
                 /* no window to show in now: drawn as before (at the frame's own
@@ -948,13 +988,22 @@ int rr_draw(rr_frame *f)
                 tw = (int)to.width;
                 th = (int)to.height;
             }
+            if (ps->target == RR_TARGET_LIGHT) {
+                tw = (int)ps->width;            /* its own, made or not: with no window it is made only for a read */
+                th = (int)ps->height;
+            }
             for (i = ps->first; i < ps->first + ps->count; i++) {
                 rr_uniform u = f->uniforms[f->cmds[i].uniform];
                 u.f[0][0] = (float)tw;
                 u.f[0][1] = (float)th;
                 u.f[0][2] = (float)samples;
                 u.f[0][3] = 0.0f;               /* the orientation code (rr.h): clip y up, not turned */
+                rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
                 memcpy((char *)[ubuf contents] + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
+                if (f->cmds[i].program == RR_TUBE_SCREEN) {
+                    rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
+                    memcpy((char *)[ubuf contents] + f->nuniforms * 256, &u, sizeof u);
+                }
             }
         }
 
@@ -1013,6 +1062,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
             /* the last frame's passes again (its buffers are as it left them), the window's into a texture of the window's size */
             /* the window's pass again; the others' too, but of an interlaced picture, whose picture is already this frame's */
             pic = has_picture(last_frame);
+            win_wide = 0;
             targets_fit(last_frame, last_w, last_h, 1, !pic, 1);
             read_tex = target(read_tex, MTLPixelFormatBGRA8Unorm, last_w, last_h, 1, MTLTextureUsageRenderTarget, 0);
             cb = [queue commandBuffer];

@@ -50,13 +50,14 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define UNUSED_FRAMES 120               /* a target unused this many frames is let go */
 #define SLOTS RR_TEX_SLOTS              /* bindings 2 to 12 */
 #define COLOUR DXGI_FORMAT_B8G8R8A8_UNORM
+#define LIGHT DXGI_FORMAT_R16G16B16A16_FLOAT    /* a light target's */
 #define DEPTH DXGI_FORMAT_D32_FLOAT_S8X24_UINT   /* the screens' depth: float, with its stencil (rr_depth_float; 6.21, 24 bits before) */
 #define DEPTH_OWN DXGI_FORMAT_D32_FLOAT   /* a side target with a depth of its own (rr_pass.depth_own): float, no stencil */
 #define SC_LATENCY 1                    /* pictures queued to be shown at most (DXGI's own is 3): a refresh or two sooner */
 
 /* what a pass draws into: the multisampled screens (the window's too) with depth
    and stencil, an 8-bit or 32-bit integer texture, or a colour texture or the picture */
-enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KINDS };
+enum { KIND_SCREEN, KIND_INDEX, KIND_INDEX32, KIND_COLOUR, KIND_LIGHT, KINDS };   /* KIND_LIGHT: a light target */
 
 /* a texture: its view of every level and layer; of each level alone, layer by layer, made when a pass makes the levels
    (lsrv); its render-target views, layer by layer, each layer's levels together (a target's); a depth's view. fresh:
@@ -85,6 +86,7 @@ static ID3D11Texture2D *sc_img;         /* the back buffer: with a flip model, b
 static HANDLE sc_waitable;              /* the swap chain's frame latency object: set when it can take a picture */
 static UINT sc_flags;
 static int sc_w, sc_h;
+static int sc_wide, sc_no_wide;         /* the swap chain's buffers are of floats, in scRGB; it cannot have them so */
 
 /* NSHVC_DEV_PRESENT_LOG=FILE, the developer's: a line a picture shown, as Direct3D 12's renderer writes it */
 #define PRESENT_RING 64
@@ -149,7 +151,8 @@ static int screen_sized[SCREENS];       /* a side target made at a size of its o
 static int draw_all;                    /* RR_DRAW, read at rr_open: with no window, the window's pass is run too, into draw_tex (never read or shown) */
 static Tex draw_tex;
 static int pass_samples, samples_have;  /* the screens' samples a pixel; the counts the device has (a bit each) */
-static uint64_t screen_used[SCREENS], picture_used, frame_no;
+static Tex light[RR_LIGHTS];            /* the light targets */
+static uint64_t screen_used[SCREENS], light_used[RR_LIGHTS], picture_used, frame_no;
 static const rr_frame *last_frame;      /* the last frame run, for rr_read: its owner leaves it whole until a later one is run */
 static float last_aspect;
 static size_t mip_at;                   /* the next of this frame's blocks for the levels its mips make */
@@ -560,7 +563,12 @@ static void tex_make(Tex *t, DXGI_FORMAT f, int w, int h, int samples, UINT bind
     tex_make_layers(t, f, w, h, samples, 1, 1, 0, bind);
 }
 
-static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : COLOUR; }
+static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : COLOUR; }
+/* the window of the frame being drawn is of floats (rr_window.h rr_glow), as is the target show_tube, the one
+   program ever drawn into such a window, draws into */
+static int win_wide;
+static size_t read_block;               /* show_tube's uniforms for a read of the last frame */
+static DXGI_FORMAT window_format(void) { return win_wide ? LIGHT : COLOUR; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
 
 /* level `level` of layer `layer` of t alone, as an array of one layer if t is an array: made when first asked for */
@@ -596,6 +604,37 @@ static void swapchain_buffer(void)
     sc_img = NULL;
     if (FAILED(IDXGISwapChain1_GetBuffer(swapchain, 0, &IID_ID3D11Texture2D, (void **)&sc_img)))
         sc_img = NULL;
+}
+
+/* the swap chain's buffers made w x h, of floats taken as scRGB when `wide` (Windows 10, a flip model's), else as they ever were.
+   One that cannot be so is not asked again: sc_no_wide, and plain */
+static HRESULT swapchain_size(int w, int h, int wide)
+{
+    HRESULT hr;
+    IDXGISwapChain3 *s3 = NULL;
+    if (wide && FAILED(IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain3, (void **)&s3))) {
+        sc_no_wide = 1;
+        wide = 0;
+    }
+    hr = IDXGISwapChain1_ResizeBuffers(swapchain, 0, (UINT)w, (UINT)h, wide == sc_wide ? DXGI_FORMAT_UNKNOWN : wide ? LIGHT : COLOUR, sc_flags);
+    if (SUCCEEDED(hr) && wide != sc_wide) {
+        if (!s3)
+            IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain3, (void **)&s3);
+        if (s3 && FAILED(IDXGISwapChain3_SetColorSpace1(s3, wide ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)) && wide) {
+            hr = IDXGISwapChain1_ResizeBuffers(swapchain, 0, (UINT)w, (UINT)h, COLOUR, sc_flags);
+            sc_no_wide = 1;
+            wide = 0;
+        }
+    } else if (FAILED(hr) && wide && !sc_wide && !removed(hr)) {
+        hr = IDXGISwapChain1_ResizeBuffers(swapchain, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, sc_flags);
+        sc_no_wide = 1;
+        wide = 0;
+    }
+    if (SUCCEEDED(hr))
+        sc_wide = wide;
+    if (s3)
+        IDXGISwapChain3_Release(s3);
+    return hr;
 }
 
 /* a swap chain for the window, of the flip model where the system has it: FLIP_DISCARD (Windows 10), else
@@ -961,10 +1000,12 @@ static Tex *slot_tex(int32_t t, int slot)
         r = &picture;
     else if (t <= RR_TEX_SIDE0 && t > RR_TEX_SIDE0 - RR_SIDES)
         r = &screen_res[4 + (RR_TEX_SIDE0 - t)];
+    else if (t <= RR_TEX_LIGHT0 && t > RR_TEX_LIGHT0 - RR_LIGHTS)
+        r = light[RR_TEX_LIGHT0 - t].r && light[RR_TEX_LIGHT0 - t].fresh[0] ? &none_colour : &light[RR_TEX_LIGHT0 - t];
     else if (t > 0 && t < MAX_TEXTURES)
         r = &tex[t];
     if (r && r->r && r->srv) {
-        int integer = r->format != RR_BGRA8;
+        int integer = r->format < RR_BGRA8;
         if (slot < 3 || slot >= 9 ? !r->array && !integer : slot < 6 ? !r->array && integer : r->array && !integer)
             return r;
         if (said != frame_no) {
@@ -1165,13 +1206,14 @@ static void screen_free(int k)
 
 /* a screen target (0 the frame, 1 and 2 the extra ones, 3 the window's, 4 and on side targets) of w x h and `samples`.
    The window's is drawn into screen_ms at any samples, resolved (or, at one, copied) into the window */
+static int screen_wide;                 /* the window's target as it was made: win_wide */
 static void screen_fit(int k, int w, int h, int samples, int own)
 {
-    if (screen_w[k] == w && screen_h[k] == h && screen_samp[k] == samples && screen_own[k] == own)
+    if (screen_w[k] == w && screen_h[k] == h && screen_samp[k] == samples && screen_own[k] == own && (k != 3 || screen_wide == win_wide))
         return;
     screen_free(k);
     if (samples > 1 || k == 3)
-        tex_make(&screen_ms[k], COLOUR, w, h, samples, D3D11_BIND_RENDER_TARGET);
+        tex_make(&screen_ms[k], k == 3 ? window_format() : COLOUR, w, h, samples, D3D11_BIND_RENDER_TARGET);
     tex_make(&screen_ds[k], own ? DEPTH_OWN : DEPTH, w, h, samples, D3D11_BIND_DEPTH_STENCIL);
     if (k != 3) {
         /* at one sample the readable texture is what is drawn into */
@@ -1182,6 +1224,8 @@ static void screen_fit(int k, int w, int h, int samples, int own)
     screen_h[k] = h;
     screen_samp[k] = samples;
     screen_own[k] = own;
+    if (k == 3)
+        screen_wide = win_wide;
 }
 
 /* the window-sized targets the passes draw into, made at this size, and only
@@ -1206,8 +1250,18 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
             th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
+        } else if (t == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
+            Tex *l = &light[ps->layer];
+            if (!l->r || l->w != (int)ps->width || l->h != (int)ps->height) {
+                tex_make(l, LIGHT, (int)ps->width, (int)ps->height, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+                l->format = RR_RGBA16F;
+            }
+            light_used[ps->layer] = frame_no;
         }
     }
+    for (k = 0; k < RR_LIGHTS; k++)
+        if (light[k].r && frame_no - light_used[k] > UNUSED_FRAMES)
+            tex_free(&light[k]);
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
             screen_fit(k, tw[k], th[k], count[k], own[k]);
@@ -1316,6 +1370,15 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
             return 0;
         *to = t;
         *kind = t->format == RR_R8U ? KIND_INDEX : t->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
+    } else if (ps->target == RR_TARGET_LIGHT) {
+        *tw = (int)ps->width;           /* its own, made or not: with no window it is made only for a read */
+        *th = (int)ps->height;
+        *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
+        *kind = KIND_LIGHT;
+        if (!*to || !(*to)->r) {
+            *to = NULL;
+            return 0;
+        }
     } else {
         *to = &picture;
         *kind = KIND_COLOUR;
@@ -1477,7 +1540,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 last_ref = c->ref;
             }
             views_bind(v);
-            uniform_bind(c->uniform);
+            uniform_bind(again && c->program == RR_TUBE_SCREEN ? read_block : c->uniform);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
             ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
             ID3D11DeviceContext_DrawInstanced(ctx, c->vertices, c->instances, 0, 0);
@@ -1489,7 +1552,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             if (!screen_ms[sc].r)
                 continue;
             if (screen_samp[sc] > 1)
-                ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)dres, 0, (ID3D11Resource *)screen_ms[sc].r, 0, COLOUR);
+                ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)dres, 0, (ID3D11Resource *)screen_ms[sc].r, 0, sc == 3 ? window_format() : COLOUR);
             else
                 ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)dres, (ID3D11Resource *)screen_ms[sc].r);
             continue;
@@ -1552,6 +1615,7 @@ int rr_draw(rr_frame *f)
     size_t i, p, mips;
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, sink, window;
     float aspect = f->aspect;
+    rr_glow glow = rr_glow_of(f, swapchain != NULL, 1), plain = glow;
 
     if (!swapchain && done_ended[done_at % INFLIGHT])
         wait_gpu(done[done_at % INFLIGHT]);
@@ -1583,13 +1647,15 @@ int rr_draw(rr_frame *f)
         host_window_pixels(&ww, &wh);
         if (ww >= 1 && wh >= 1) {
             show = 1;
-            if (ww != sc_w || wh != sc_h) {
+            if (sc_no_wide)
+                glow.wide = 0;
+            if (ww != sc_w || wh != sc_h || glow.wide != sc_wide) {
                 HRESULT hr;
                 if (sc_img)
                     ID3D11Texture2D_Release(sc_img);
                 sc_img = NULL;
                 ID3D11DeviceContext_Flush(ctx);
-                hr = IDXGISwapChain1_ResizeBuffers(swapchain, 0, (UINT)ww, (UINT)wh, DXGI_FORMAT_UNKNOWN, sc_flags);
+                hr = swapchain_size(ww, wh, glow.wide);
                 if (removed(hr))
                     lost("IDXGISwapChain1_ResizeBuffers", hr);
                 /* the buffer again, made at the new size or kept at the old */
@@ -1622,6 +1688,17 @@ int rr_draw(rr_frame *f)
     }
     if (ow < 1 || oh < 1)
         ow = oh = 1;
+
+    if (swapchain) {
+        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0, 0 };
+        plain = none;                       /* read, the picture is what a plain window has */
+        if (!sc_wide) {
+            int scans = glow.scans;
+            glow = none;
+            glow.scans = scans;
+        }
+    }
+    win_wide = sc_wide;
 
     /* everything this frame makes, made before anything reads a size */
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
@@ -1661,10 +1738,17 @@ int rr_draw(rr_frame *f)
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
             u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
+            rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
             memcpy(ublocks + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
+            if (f->cmds[i].program == RR_TUBE_SCREEN) {
+                /* the frame's last block, past the mips': the same, for a read */
+                rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
+                memcpy(ublocks + (f->nuniforms + mips) * 256, &u, sizeof u);
+                read_block = f->nuniforms + mips;
+            }
         }
     }
-    mips = mip_blocks_of(f, ow, oh);
+    mip_blocks_of(f, ow, oh);           /* at most `mips` */
     mip_at = 0;
     frame_state(f->nuniforms + mips + 1);
 
@@ -1713,6 +1797,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         int y, pic = has_picture(last_frame);
         /* the last frame's passes again (its words and uniforms are as it left them), the window's into a texture of the
            window's size; of an interlaced picture only the window's, the picture being that frame's */
+        win_wide = 0;
         targets_fit(last_frame, last_w, last_h, 1, !pic, 1);
         memset(&img, 0, sizeof img);
         tex_make(&img, COLOUR, last_w, last_h, 1, 0);
@@ -1763,6 +1848,8 @@ void rr_close(void)
         tex_free(&tex[k]);
     for (k = 0; k < SCREENS; k++)
         screen_free(k);
+    for (k = 0; k < RR_LIGHTS; k++)
+        tex_free(&light[k]);
     tex_free(&picture);
     tex_free(&draw_tex);
     tex_free(&none_colour);
@@ -1842,6 +1929,8 @@ void rr_close(void)
     memset(&none_index, 0, sizeof none_index);
     memset(&none_array, 0, sizeof none_array);
     memset(screen_used, 0, sizeof screen_used);
+    memset(light, 0, sizeof light);
+    memset(light_used, 0, sizeof light_used);
     memset(screen_w, 0, sizeof screen_w);
     memset(screen_h, 0, sizeof screen_h);
     memset(screen_samp, 0, sizeof screen_samp);
@@ -1852,6 +1941,7 @@ void rr_close(void)
     memset(&draw_tex, 0, sizeof draw_tex);
     sc_w = sc_h = 0;
     sc_flags = 0;
+    sc_wide = sc_no_wide = win_wide = screen_wide = 0;
     last_w = last_h = ever = 0;
     picture_used = 0;
     last_frame = NULL;

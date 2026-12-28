@@ -283,6 +283,8 @@ static void scale_read(void)
     atomic_store(&scale_now, s);
 }
 float host_display_scale(void) { return atomic_load(&scale_now); }
+/* Linux says no display's own white to a game: never brighter than white */
+void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
 
 void host_window_close(void)

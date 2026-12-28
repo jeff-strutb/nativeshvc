@@ -40,6 +40,9 @@ void eng_input_sample(nshvc_input *in, uint64_t n, int headless);
 /* the screen last drawn (picture.c) */
 void eng_picture_size(int *w, int *h);
 float eng_picture_aspect(void);
+void eng_tube_start(unsigned hz);
+void eng_tube_time(uint64_t update, float between);     /* when the picture about to be composed is, for the display filter */
+void eng_tube_shown(uint64_t ns, int paced);    /* the render thread: a picture was handed on at ns, paced by a display or not */
 void eng_picture_undo(void);    /* what the steps ahead did to the picture's objects */
 
 /* saves (files.c) */

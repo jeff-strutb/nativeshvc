@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 36
-#define NSHVC_VERSION_PATCH 1
+#define NSHVC_VERSION_MINOR 37
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -293,8 +293,8 @@ typedef struct nshvc_screen {
     uint8_t overscan;           /* lets the console's 239 lines be shown: what the original's limits and a layer
                                    kept to its size cover; it does not change `height`, which a game that shows
                                    239 lines sets to 239 */
-    uint8_t interlace;          /* fields woven: each picture draws one field's half-rows and keeps the other's
-                                   from the picture before; modes 5 and 6 show their layers' rows twice as fine */
+    uint8_t interlace;          /* modes 5 and 6 show their layers' rows twice as fine. Drawn progressive: every picture
+                                   has the rows of both of the console's fields */
     uint8_t brightness;         /* 0-15 */
     uint8_t blank;
     float   aspect;             /* the shape the screen is shown at, width over height, whatever the window's:
@@ -308,6 +308,14 @@ typedef struct nshvc_screen {
 } nshvc_screen;
 #define NSHVC_ASPECT_FILL (-1.0f)
 void nshvc_screen_set(const nshvc_screen *s);
+
+/* Game thread, off by default. Show the finished picture, overlays included,
+   on a simulated slot-mask television, at any window size. What lies round the
+   screen's shape stays as it is. No change to the game's coordinate space. On a
+   display that can go brighter than its white (HDR) the filter uses that by itself,
+   and on one of 120 Hz or more it draws the picture as a beam does, for sharper motion. */
+typedef enum nshvc_filter { NSHVC_FILTER_NONE, NSHVC_FILTER_CRT } nshvc_filter;
+void nshvc_display_filter(nshvc_filter filter);
 
 typedef struct nshvc_limits {
     uint16_t sprites_per_line;  /* 32 the SNES's; 0 none */
@@ -393,12 +401,9 @@ void nshvc_sprites_set(const nshvc_sprite *list, uint32_t count, uint32_t first_
 /* whether the sprites are on the main and the sub screen; until set, main only */
 void nshvc_sprites_show(uint8_t main_screen, uint8_t sub_screen);
 /* the SNES's OBJ interlace (6.1), per picture like the other sprite-wide settings and off until set: each sprite is
-   half as high on screen, a sprite of `height` tiles covering height * 4 rows, and shows every other row of
-   itself, the even rows on the picture's even field and the odd rows on its odd field. With screen interlace
-   the fields are the picture's own half-rows, each at the screen's finer rows, so the sprite shows all its
-   rows, one to a screen row. Without it the field still alternates with each picture, as on the SNES: a
-   sprite shows its even rows in one picture and its odd rows in the next, each stretched to the rows it
-   covers. A flipped sprite flips before the field is taken. The SNES's sizes 6 and 7 are 16 x 16 for the small
+   half as high on screen, a sprite of `height` tiles covering height * 4 rows, two of its own to each. The SNES
+   shows the even ones in one picture and the odd ones in the next, with screen interlace or without; here every
+   picture shows them all, each half a row high. The SNES's sizes 6 and 7 are 16 x 16 for the small
    sprites under OBJ interlace (a hardware quirk): a game gives that size itself. */
 void nshvc_sprites_interlace(uint8_t on);
 

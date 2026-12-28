@@ -210,8 +210,10 @@ static int show(rr_frame *p)
 {
     uint64_t t = host_ticks_ns();
     int paced = rr_draw(p);
+    uint64_t handed = host_ticks_ns();
+    eng_tube_shown(handed, paced);
     host_mutex_lock(hs_lock);
-    render_ms = (double)(host_ticks_ns() - t) / 1e6;
+    render_ms = (double)(handed - t) / 1e6;
     host_mutex_unlock(hs_lock);
     if (shots_dir)
         write_shot();
@@ -443,6 +445,7 @@ static void one_draw(float between)
     t0 = host_ticks_ns();
     game.draw(between);
     t1 = host_ticks_ns();
+    eng_tube_time(updates, between);
     p = eng_picture_end();
     last_draw_ms = (double)(t1 - t0) / 1e6;
     last_engine_ms = (double)(host_ticks_ns() - t1) / 1e6;
@@ -665,6 +668,7 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
         return 2;
     }
     game = *g;
+    eng_tube_start(game.update_hz);
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless"))
             headless = 1;

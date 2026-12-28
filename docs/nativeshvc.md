@@ -27,8 +27,8 @@ with the black outside the part shown and the overlays in the same pass. The col
 done exactly where each layer's colour is written, from the other screen's pixel; the sub screen (and, on hires rows, the
 main alone) is drawn into a target of its own first, only on pictures whose maths need it. A draw list that asks for
 fewer samples than the picture has is drawn first into a side target of its own and placed where its layer is. An
-interlaced picture is the one that keeps state: the screen is drawn into the frame, this field's half-rows of it are
-copied into the picture kept from before, and the picture is copied into the window. A frame is kept for `rr_read`,
+interlaced screen is drawn progressive, every row of both fields in every picture, so no picture keeps anything of the
+one before. A frame is kept for `rr_read`,
 which runs its passes again into a texture, so nothing is kept or copied for a picture nobody reads. Where the display is
 turned from the picture (a phone held sideways), every window-sized target is drawn turned, in the vertex stage.
 

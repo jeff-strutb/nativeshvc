@@ -34,6 +34,8 @@ static void scale_read(void)
     atomic_store(&s_scale, d > 0 && d < ACONFIGURATION_DENSITY_ANY ? (float)d / 160.0f : 1.0f);
 }
 float host_display_scale(void) { return atomic_load(&s_scale); }
+/* not asked of Android yet: never brighter than white */
+void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
 /* the window, set and taken under w_lock: w_taken while the renderer draws a
    frame with it, w_kept the window the renderer keeps a surface on; w_gone a

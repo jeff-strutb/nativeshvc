@@ -789,10 +789,10 @@ def more_scenes():
     s.f.append(f"lines {LINE['NSHVC_LINE_TILE_SIZE'] + 1} 0 224 " + " ".join(str(8 + 8 * b) for b in big2)); yield s
     # ---- interlace ----
     s = Scene("interlace-sprites"); s.mode(5); s.bg(0); s.bg(1); s.sprites(32); s.t.w(0x2133, 1); s.interlaced = True; yield s
-    # OBJ interlace: each sprite half as high, every other row of it by field (the field alternates each picture, so
-    # the scene runs six pictures); on a screen that is not interlaced, and on one that is
+    # OBJ interlace: each sprite half as high, two of its rows to a screen row; on a screen that is not interlaced (the
+    # console shows one of the two a picture, the engine both: KNOWN), and on one that is
     s = Scene("obj-interlace"); s.mode(1); s.bg(0); s.bg(1); s.sprites(48, large=True); s.t.w(0x2133, 2)
-    s.f.append("spriteinterlace 1"); s.objint = True; yield s
+    s.f.append("spriteinterlace 1"); yield s
     s = Scene("obj-interlace-screen"); s.mode(5); s.bg(0); s.bg(1); s.sprites(48, large=True); s.t.w(0x2133, 3)
     s.f.append("spriteinterlace 1"); s.interlaced = True; yield s
     s = Scene("overscan-interlace"); s.mode(5); s.bg(0, scroll=(11, 5)); s.bg(1, scroll=(70, 33)); s.sprites(32)
@@ -842,7 +842,8 @@ AA = ("Mode 7 is anti-aliased at every window size: a pixel that straddles texel
       "where the console takes one texel; not held by any check yet")
 SCROLL_AA = ("Mode 7 whose scroll changes by two texels every line: both neighbouring rows' steps are long, "
              "so each row stays anti-aliased where the console takes one texel")
-KNOWN = {"mode7-rot": AA, "mode7-clear": AA, "mode7-tile0": AA, "mode7-line-scroll": SCROLL_AA}
+KNOWN = {"mode7-rot": AA, "mode7-clear": AA, "mode7-tile0": AA, "mode7-line-scroll": SCROLL_AA,
+         "obj-interlace": "drawn progressive: both rows of a sprite to each screen row, where the console shows one a picture"}
 
 
 def main():
@@ -868,7 +869,7 @@ def main():
             with open(scene, "w") as f:
                 f.write(text + "lines 0 0 1 5\n")
         run([a.oracle, "--core", a.core, "--rom", rom, "--frames", "6", "--shot", "6", "--out", od] + (["--overscan"] if s.overscan else []))
-        updates = 6 if getattr(s, "interlaced", False) or getattr(s, "objint", False) else 1
+        updates = 1         # an interlaced picture too: each has every row
         w, h = ppm_size(os.path.join(od, "frame_6.ppm"))
         env = dict(os.environ, RR_SIZE=f"{w}x{h}", SCENE_ASPECT="-1")
         run([a.player, "--headless", "--updates", str(updates), "--scene", scene, "--shots", od], env=env)

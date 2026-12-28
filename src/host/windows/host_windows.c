@@ -26,6 +26,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <shlobj.h>
+#include <dxgi1_6.h>
 #include <xinput.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,6 +158,7 @@ static HWND s_win;
 #define POINTER_IDLE_NS 2000000000ull
 static uint64_t s_pointer_moved;      /* when the pointer last moved or a button changed */
 static int s_pointer_hidden;
+static uint64_t s_light_seen;           /* when the display's light was last looked at; 0: look again now */
 static LPARAM s_pointer_at = -1;        /* where WM_MOUSEMOVE last put it: Windows sends one with no move too */
 static void (*s_watch)(void);  /* told when the window changes size, minimised or back (the window's thread) */
 
@@ -302,6 +304,9 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         e.type = HOST_EV_CLOSE;
         qpush(&e);
         return 0;                     /* the game decides */
+    case WM_DISPLAYCHANGE:
+        s_light_seen = 0;
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_DPICHANGED: {             /* on a monitor of another scale: a window at the size Windows suggests, full screen its monitor */
@@ -461,6 +466,124 @@ void host_window_pixels(int *w, int *h)
 }
 
 /* still long enough and over the window's picture: hidden (WM_SETCURSOR keeps it so until it moves) */
+static void pointer_idle(void);
+
+/* ---- the display's light ------------------------------------------------------------ */
+static SRWLOCK s_light_lock = SRWLOCK_INIT;
+static host_light s_light = { 0, 1, 1 };
+static HMONITOR s_light_on;             /* the monitor these are of, while s_dxgi is current */
+static IDXGIFactory1 *s_dxgi;
+static float s_light_most;              /* its brightest, in nits; 0: it shows nothing above white (HDR off, or none) */
+
+/* the white Windows gives everything that is not HDR on this monitor, in scRGB (80 nits), as the player set it; 0 unknown */
+static float white_of(HMONITOR on)
+{
+    DISPLAYCONFIG_PATH_INFO *paths;
+    DISPLAYCONFIG_MODE_INFO *modes;
+    UINT32 np = 0, nm = 0, i;
+    MONITORINFOEXW mi;
+    float white = 0;
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(on, (MONITORINFO *)&mi) || GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS)
+        return 0;
+    paths = (DISPLAYCONFIG_PATH_INFO *)calloc(np + 1, sizeof *paths);
+    modes = (DISPLAYCONFIG_MODE_INFO *)calloc(nm + 1, sizeof *modes);
+    if (paths && modes && QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, NULL) == ERROR_SUCCESS)
+        for (i = 0; i < np && !(white > 0); i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME name;
+            DISPLAYCONFIG_SDR_WHITE_LEVEL level;
+            memset(&name, 0, sizeof name);
+            name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            name.header.size = sizeof name;
+            name.header.adapterId = paths[i].sourceInfo.adapterId;
+            name.header.id = paths[i].sourceInfo.id;
+            if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || wcscmp(name.viewGdiDeviceName, mi.szDevice))
+                continue;
+            memset(&level, 0, sizeof level);
+            level.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+            level.header.size = sizeof level;
+            level.header.adapterId = paths[i].targetInfo.adapterId;
+            level.header.id = paths[i].targetInfo.id;
+            if (DisplayConfigGetDeviceInfo(&level.header) == ERROR_SUCCESS)
+                white = (float)level.SDRWhiteLevel / 1000.0f;
+        }
+    free(paths);
+    free(modes);
+    return white;
+}
+
+/* the monitor's brightest as DXGI has it, 0 unless Windows drives it in HDR now */
+static float most_of(HMONITOR on)
+{
+    IDXGIAdapter1 *a;
+    float most = 0;
+    UINT i, k;
+    for (i = 0; SUCCEEDED(IDXGIFactory1_EnumAdapters1(s_dxgi, i, &a)); i++) {
+        IDXGIOutput *o;
+        for (k = 0; SUCCEEDED(IDXGIAdapter1_EnumOutputs(a, k, &o)); k++) {
+            IDXGIOutput6 *o6 = NULL;
+            DXGI_OUTPUT_DESC1 d;
+            if (SUCCEEDED(IDXGIOutput_QueryInterface(o, &IID_IDXGIOutput6, (void **)&o6))) {
+                if (SUCCEEDED(IDXGIOutput6_GetDesc1(o6, &d)) && d.Monitor == on && d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+                    most = d.MaxLuminance;
+                IDXGIOutput6_Release(o6);
+            }
+            IDXGIOutput_Release(o);
+        }
+        IDXGIAdapter1_Release(a);
+    }
+    return most;
+}
+
+/* once a second, and when the displays change, on the window's thread: a factory goes stale when a display does (HDR switched on
+   or off among it), and only then is what it said asked again; the player's white can move at any time */
+static void light_look(void)
+{
+    static HRESULT (WINAPI *make)(REFIID, void **);
+    static int looked;
+    host_light l = { 0, 1, 1 };
+    HMONITOR on;
+    float white;
+    if (!s_win || (s_light_seen && host_ticks_ns() - s_light_seen < 1000000000ull))
+        return;
+    s_light_seen = host_ticks_ns();
+    if (!looked) {
+        HMODULE m = LoadLibraryA("dxgi.dll");
+        looked = 1;
+        if (m)
+            make = (HRESULT (WINAPI *)(REFIID, void **))(void *)GetProcAddress(m, "CreateDXGIFactory1");
+    }
+    if (!make)
+        return;
+    on = MonitorFromWindow(s_win, MONITOR_DEFAULTTONEAREST);
+    if (!s_dxgi || on != s_light_on || !IDXGIFactory1_IsCurrent(s_dxgi)) {
+        if (s_dxgi)
+            IDXGIFactory1_Release(s_dxgi);
+        s_dxgi = NULL;
+        s_light_most = 0;
+        if (SUCCEEDED(make(&IID_IDXGIFactory1, (void **)&s_dxgi)))
+            s_light_most = most_of(on);
+        s_light_on = on;
+    }
+    if (s_light_most > 0 && (white = white_of(on)) > 0) {
+        l.hdr = 1;
+        l.white = white;
+        l.headroom = s_light_most / (white * 80.0f);
+        if (l.headroom < 1)
+            l.headroom = 1;
+    }
+    AcquireSRWLockExclusive(&s_light_lock);
+    s_light = l;
+    ReleaseSRWLockExclusive(&s_light_lock);
+}
+
+void host_display_light(host_light *l)
+{
+    AcquireSRWLockShared(&s_light_lock);
+    *l = s_light;
+    ReleaseSRWLockShared(&s_light_lock);
+}
+
 static void pointer_idle(void)
 {
     POINT p;
@@ -477,6 +600,7 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
 {
     MSG m;
     pointer_idle();
+    light_look();
     while (s_qh == s_qt) {
         if (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&m);

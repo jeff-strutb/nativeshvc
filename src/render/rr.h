@@ -33,6 +33,13 @@
  * frame's textures, not the window: its pass runs on every frame, drawable or
  * not, and is not run again for a read, as a texture's. A target is made
  * when passes draw into it, and let go of after some frames in which none does.
+ * A light target (RR_TARGET_LIGHT, the pass's `layer` of RR_LIGHTS) holds
+ * linear light: four 16-bit floats a pixel, which every device here can
+ * filter and blend, one sample, no depth or stencil, of the size its pass
+ * gives (`width`, `height`) and never turned (code 0 or 1). Its pass runs as a
+ * window-sized one's does, and again for a read. It keeps what was last
+ * drawn into it, so a frame may read what one before drew; one never drawn
+ * into reads 0. Not multisampled, its pass has no draw that uses depth.
  * A texture target is one of the frame's textures made with RR_TEX_TARGET.
  * A pass into the picture or a texture clears it to the pass's colour, or
  * keeps what it held (`load`; a target just made, and neither written nor
@@ -84,6 +91,10 @@
  *   RR_DRAW=1     with no window: every frame's passes run as for a window, the window's
  *                 into a texture kept for it and never read or shown (to time the drawing
  *                 without a display); read once, at rr_open; a window ignores it
+ *   RR_HDR=N      with no window: the display filter drawn as for a display that shows N times its
+ *                 white, and dimmed N times so that a read holds all of it; a window ignores it
+ *   RR_SCAN=N     with no window: the display filter's beam takes N pictures to cross the screen, as on
+ *                 a display that shows N to one of the tube's, and a read holds each; a window ignores it
  */
 #ifndef RR_H
 #define RR_H
@@ -91,16 +102,24 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_SIDES 16             /* the most side targets a frame draws into */
-#define RR_PROGRAMS 23          /* programs compiled into the backend */
+#define RR_SIDES 20             /* the most side targets a frame draws into */
+#define RR_LIGHTS 8             /* the most light targets a frame draws into */
+#define RR_PROGRAMS 28          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
 #define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
 #define RR_MIPS_LAYER 21        /* the same for a layer of an array (binding 2, an array of one layer) */
+/* the display filter's, the television (shaders/tube.glsl), in the order the engine runs them. The backend gives each of their
+   draws the picture's place in the window (rr_window.h rr_tube) */
+#define RR_TUBE_LINES 23        /* the picture as the tube's lines, continuous along each, and turned to light */
+#define RR_TUBE_VIDEO 24        /* the video amplifiers' bandwidth, and the guns' transfer to light */
+#define RR_TUBE_GUN 25          /* each gun's spot along the line, and what the phosphor still holds */
+#define RR_TUBE_GLASS 26        /* light spread in the faceplate, one axis at a time */
+#define RR_TUBE_SCREEN 27       /* the lines, the slots and the glass at the window's own pixels */
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
 /* texture formats */
-enum { RR_R8U, RR_R32U, RR_BGRA8 };
+enum { RR_R8U, RR_R32U, RR_BGRA8, RR_RGBA16F };        /* the last a light target's alone, never a texture op's */
 #define RR_TEX_TARGET 1         /* a texture drawn into */
 #define RR_TEX_MIPS 2           /* with every smaller level, down to 1 x 1 (colour only) */
 #define RR_TEX_ARRAY 4          /* an array of layers (colour only) */
@@ -110,9 +129,10 @@ enum { RR_R8U, RR_R32U, RR_BGRA8 };
 #define RR_TEX_FRAME (-3)
 #define RR_TEX_PICTURE (-4)
 #define RR_TEX_SIDE0 (-5)       /* side target k's: RR_TEX_SIDE0 - k, k < RR_SIDES */
+#define RR_TEX_LIGHT0 (RR_TEX_SIDE0 - RR_SIDES)     /* light target k's: RR_TEX_LIGHT0 - k, k < RR_LIGHTS */
 
 /* pass targets */
-enum { RR_TARGET_FRAME, RR_TARGET_EXTRA0, RR_TARGET_EXTRA1, RR_TARGET_TEXTURE, RR_TARGET_PICTURE, RR_TARGET_WINDOW, RR_TARGET_SIDE };
+enum { RR_TARGET_FRAME, RR_TARGET_EXTRA0, RR_TARGET_EXTRA1, RR_TARGET_TEXTURE, RR_TARGET_PICTURE, RR_TARGET_WINDOW, RR_TARGET_SIDE, RR_TARGET_LIGHT };
 
 /* blend states: what a draw does to the colour there; rgba the target's, s the draw's */
 enum {
@@ -136,7 +156,10 @@ enum { RR_CULL_NONE, RR_CULL_BACK, RR_CULL_FRONT };
    MARK      drawn where (stencil & read_mask) == (ref & read_mask), and where drawn (depth passed too), stencil = ref under
              write_mask: what a draw covered, marked (6.21) */
 enum { RR_STENCIL_OFF, RR_STENCIL_EQUAL, RR_STENCIL_EQUAL_INC, RR_STENCIL_SET, RR_STENCIL_MARK, RR_STENCILS };
-enum { RR_SPACE_VIEW, RR_SPACE_TARGET };
+/* RR_SPACE_RASTER: the display filter's, an overlay (programs.h P_OVERLAY) in a target that holds the picture's view alone,
+   whatever its size: the backend turns its corners, f[4] and f[5].xy, from the window's pixels to the target's (rr_window.h
+   rr_tube) */
+enum { RR_SPACE_VIEW, RR_SPACE_TARGET, RR_SPACE_RASTER };
 
 /* a draw's uniform block: 256 bytes. f[0] is the backend's: the target's
    width, height (unturned: see below), samples a pixel, and a code, a whole
@@ -182,9 +205,9 @@ typedef struct rr_pass {
     uint8_t depth_greater;      /* with depth_own: nearer is greater or equal (else less or equal); (6.21) in a pass into the
                                    window, frame or extra targets, the same, its depth cleared to 0 (else 1) */
     float depth_clear;          /* with depth_own: the depth it is cleared to (the farthest: 1 for less, 0 for greater) */
-    uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES */
+    uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES; RR_TARGET_LIGHT's, of RR_LIGHTS */
     uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's) */
-    uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's */
+    uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's. RR_TARGET_LIGHT's size */
     float clear[4];             /* the colour it is cleared to */
     size_t first, count;        /* its draws */
 } rr_pass;

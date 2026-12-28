@@ -143,6 +143,18 @@ void host_window_sizes(int *pw, int *ph, float *tw, float *th);
 /* (6.9) the window's pixels per system point on the display it is on now, as
    the system gives it (1 where it has no such idea; any thread) */
 float host_display_scale(void);
+/* how bright the display the window is on can go, now (any thread; it follows
+   the window from screen to screen, and the player's brightness). hdr 0: no
+   brighter than the white everything else has, or not known to, and nothing
+   else is set. hdr 1: it can be given light above that white; headroom: the
+   brightest it shows now, of that white (1 and up: a Mac gives more only once
+   something asks for it); white: that white in scRGB, where 1 is 80 nits (Windows;
+   1 elsewhere) */
+typedef struct {
+    int hdr;
+    float headroom, white;
+} host_light;
+void host_display_light(host_light *l);
 /* the refreshes a second of the display the window is on now; 0 where it is not known, or changes with what is shown (any thread) */
 double host_display_hz(void);
 /* full screen: the window filling the display it is on, or a window.
