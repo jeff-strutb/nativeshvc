@@ -10,6 +10,10 @@
  * (pad_db_windows.h) lists its vendor and product; its buttons, axes and switches are then read
  * through that entry's layout (pad pad_map.h).
  *
+ * Sony's controllers are read from the HID device itself instead (6.36.1, pad_hid.c), and only through here where that
+ * cannot open them. Both kinds share the slots. What is found, and what is left out and why, is said once each on
+ * stderr (log.txt in the save folder), so that a player whose controller does nothing can say what Windows has.
+ *
  * combase.dll is loaded when first needed, so the game still runs on a Windows without
  * Windows.Gaming.Input (the XInput pads then work as before). A controller keeps its slot (0-3 here,
  * indices 4-7 to the engine) while it is connected. Windows delivers a raw controller's input only to
@@ -24,6 +28,7 @@
 #include <string.h>
 
 #include "host.h"
+#include "pad_hid.h"
 #include "pad_map.h"
 #include "pad_db_windows.h"
 
@@ -52,7 +57,8 @@ static int nxinput = -1;                /* -1: RawInput's list not read */
 static ULONGLONG next_list;
 
 static struct slot {
-    IRaw    *raw;
+    IRaw    *raw;                       /* Windows.Gaming.Input's, or */
+    int      hid;                       /* pad_hid.c's number and 1: a slot with neither is free */
     char     key[96];
     char     name[64];
     uint64_t id;
@@ -81,6 +87,25 @@ static HRESULT STDMETHODCALLTYPE h_invoke(IHandler *This, IInspectable *sender, 
 }
 static __FIEventHandler_1_Windows__CGaming__CInput__CRawGameControllerVtbl handler_vtbl = { h_query, h_ref, h_ref, h_invoke };
 static IHandler handler = { &handler_vtbl };
+
+/* whether this is the first time that `what` is to be said of a device: the same devices are listed every second */
+static int first_time(UINT16 vid, UINT16 pid, const char *what)
+{
+    static uint64_t said[64];
+    static int nsaid;
+    char text[96];
+    uint64_t h;
+    int i;
+    snprintf(text, sizeof text, "%04x:%04x:%s", vid, pid, what);
+    h = pad_hash(text);
+    for (i = 0; i < nsaid; i++)
+        if (said[i] == h)
+            return 0;
+    if (nsaid == (int)(sizeof said / sizeof *said))
+        return 0;
+    said[nsaid++] = h;
+    return 1;
+}
 
 static HSTRING make_string(const WCHAR *s, HSTRING_HEADER *h)
 {
@@ -223,10 +248,18 @@ static int acceptable(IRaw *raw, int ordinal, struct slot *s)
     int ok = 0;
     raw->lpVtbl->get_HardwareVendorId(raw, &vid);
     raw->lpVtbl->get_HardwareProductId(raw, &pid);
-    if (is_xinput(raw, vid, pid))       /* an XInput pad: host_windows.c has it */
+    if (pad_hid_has(vid, pid))          /* read directly: pad_hid.c has it */
         return 0;
-    if (!pad_map_find(pad_db_windows, sizeof pad_db_windows / sizeof *pad_db_windows, vid, pid, -1, &s->map))
+    if (is_xinput(raw, vid, pid)) {     /* an XInput pad: host_windows.c has it */
+        if (first_time(vid, pid, "xinput"))
+            fprintf(stderr, "pad: %04x:%04x is XInput's\n", vid, pid);
         return 0;
+    }
+    if (!pad_map_find(pad_db_windows, sizeof pad_db_windows / sizeof *pad_db_windows, vid, pid, -1, &s->map)) {
+        if (first_time(vid, pid, "unlisted"))
+            fprintf(stderr, "pad: %04x:%04x left out: its layout is not known (no entry in SDL_GameControllerDB)\n", vid, pid);
+        return 0;
+    }
     if (SUCCEEDED(raw->lpVtbl->QueryInterface(raw, &IID___x_ABI_CWindows_CGaming_CInput_CIRawGameController2, (void **)&raw2)) && raw2) {
         HSTRING hs = NULL;
         if (SUCCEEDED(raw2->lpVtbl->get_NonRoamableId(raw2, &hs)))
@@ -246,8 +279,31 @@ static int acceptable(IRaw *raw, int ordinal, struct slot *s)
     n = 0; raw->lpVtbl->get_ButtonCount(raw, &n); s->nbuttons = n < 0 ? 0 : n > MAX_BUTTONS ? MAX_BUTTONS : (UINT32)n;
     n = 0; raw->lpVtbl->get_AxisCount(raw, &n); s->naxes = n < 0 ? 0 : n > MAX_AXES ? MAX_AXES : (UINT32)n;
     n = 0; raw->lpVtbl->get_SwitchCount(raw, &n); s->nswitches = n < 0 ? 0 : n > MAX_SWITCHES ? MAX_SWITCHES : (UINT32)n;
+    if (first_time(vid, pid, "taken"))
+        fprintf(stderr, "pad: %04x:%04x, %s, through Windows.Gaming.Input: %u buttons, %u axes, %u switches\n", vid, pid, s->name,
+                (unsigned)s->nbuttons, (unsigned)s->naxes, (unsigned)s->nswitches);
     ok = 1;
     return ok;
+}
+
+/* pad_hid.c's controllers as slots. Before Windows.Gaming.Input's, whose own reading of the same device gives way */
+static void refresh_hid(void)
+{
+    int n, k;
+    pad_hid_look();
+    for (n = 0; n < PAD_HID_MOST; n++) {
+        int have = 0, spare = -1;
+        if (!pad_hid_path(n))
+            continue;
+        for (k = 0; k < SLOTS; k++) {
+            if (slots[k].hid == n + 1)
+                have = 1;
+            else if (!slots[k].raw && !slots[k].hid && spare < 0)
+                spare = k;
+        }
+        if (!have && spare >= 0)
+            slots[spare].hid = n + 1;
+    }
 }
 
 /* the system's controllers as slots: a connected one keeps its slot, a new one takes a free slot,
@@ -288,7 +344,7 @@ static void refresh(void)
         for (k = 0; k < SLOTS; k++) {
             if (slots[k].raw && !strcmp(slots[k].key, cand.key))
                 found = k;
-            else if (!slots[k].raw && free_k < 0)
+            else if (!slots[k].raw && !slots[k].hid && free_k < 0)
                 free_k = k;
         }
         if (found >= 0) {
@@ -319,20 +375,29 @@ int pad_wgi_read(int index, host_pad *o)
     UINT64 stamp;
     pad_raw r;
     UINT32 i;
-    if (state < 0 || index < 0 || index >= SLOTS)
+    if (index < 0 || index >= SLOTS)
         return 0;
-    if (state == 0)
+    if (state == 0) {
         state = start();
-    if (state < 0)
-        return 0;
+        if (state < 0)
+            fprintf(stderr, "pad: no Windows.Gaming.Input here: XInput's controllers and Sony's alone\n");
+    }
     if (index == 0 || next_list == 0) {
         ULONGLONG now = GetTickCount64();
         if (now >= next_list) {
-            refresh();
+            refresh_hid();
+            if (state > 0)
+                refresh();
             next_list = now + 1000;
         }
     }
     s = &slots[index];
+    if (s->hid) {
+        if (pad_hid_read(s->hid - 1, o))
+            return 1;
+        slot_free(s);                   /* it has gone */
+        return 0;
+    }
     if (!s->raw)
         return 0;
     memset(buttons, 0, sizeof buttons);

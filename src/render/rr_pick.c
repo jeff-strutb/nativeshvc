@@ -1,7 +1,8 @@
 /*
  * rr_pick.c: the renderer on Windows with Direct3D 12 and Direct3D 11 both built
  * in (rr_pick.h). rr_open opens Direct3D 12, and where it cannot (no Direct3D 12
- * on this system, or no device of feature level 11_0 for it) Direct3D 11; every
+ * on this system, no device of feature level 11_0 for it, or one that does not
+ * run shader model 6.0, which the programs are in) Direct3D 11; every
  * other call goes to the one that opened. NSHVC_D3D=11 opens Direct3D 11 alone,
  * NSHVC_D3D=12 Direct3D 12 alone (to try either on a computer that has both).
  */

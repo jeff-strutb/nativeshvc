@@ -105,7 +105,7 @@ tools/nshvc-build macos path/to/game
 ```
 
 Platforms: `headless`, `macos`, `ios`, `android`, `windows` (Direct3D 12, and Direct3D 11 where 12 cannot open: a GPU or
-system without it; `NSHVC_D3D=11` or `12` names one), `windows-vulkan`, `linux`.
+system without it, or a driver without shader model 6.0; `NSHVC_D3D=11` or `12` names one), `windows-vulkan`, `linux`.
 
 Android needs `ANDROID_HOME` and `ANDROID_NDK_HOME` and produces a signed APK. Building a game with shaders needs
 `glslangValidator` and `spirv-cross` on the build machine, and `dxc` for D3D12 (other builds leave its shaders out).
@@ -152,6 +152,7 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
 - `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening
   makes them, up to 22 kHz, with nothing folded or mirrored, and a game's own voice the same as the engine's.
+- `tests/scenes/pad_sony.c` checks the reports of the DualShock 4 and the DualSense, over USB and Bluetooth, button by button.
 - `m7check` measures Mode 7's anti-aliasing against the exact area mean of the console's lookup, and `cost` times the
   drawing case by case.
 - `tools/nshvc-check` compares a converted game's sound with the original's.

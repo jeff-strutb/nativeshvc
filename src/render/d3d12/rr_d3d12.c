@@ -464,6 +464,31 @@ static int open_failed(void)
     return 0;
 }
 
+static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int own);
+
+/* whether this device runs the engine's programs (6.36.1). They are DXIL, shader model 6.0, which a device of feature level
+   11_0 need not have: an older GPU's driver, or a Windows 10 from before it, opens Direct3D 12 and then makes none of the
+   pipelines, so that every draw is left out and the window stays black. Asked, and then tried with the program that copies
+   the picture, as a driver can say yes and still refuse. Before the swap chain is made: a window that has had one of
+   Direct3D 12's is not sure to take Direct3D 11's */
+static int runs_programs(void)
+{
+    D3D12_FEATURE_DATA_SHADER_MODEL m;
+    HRESULT hr;
+    rr_cmd c;
+    memset(&m, 0, sizeof m);
+    m.HighestShaderModel = D3D_SHADER_MODEL_6_0;    /* the highest asked about; the answer is that or lower */
+    hr = ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_SHADER_MODEL, &m, sizeof m);
+    if (FAILED(hr) || m.HighestShaderModel < D3D_SHADER_MODEL_6_0) {
+        fprintf(stderr, "rr: d3d12: no shader model 6.0 here (0x%08lx, the highest %x)\n", (unsigned long)hr,
+                FAILED(hr) ? 0u : (unsigned)m.HighestShaderModel);
+        return 0;
+    }
+    memset(&c, 0, sizeof c);
+    c.program = RR_SHOW;
+    return pipe_of(&c, KIND_SCREEN, pass_samples, 0) != NULL;
+}
+
 int rr_open(void)
 {
     D3D12_COMMAND_QUEUE_DESC qd;
@@ -592,6 +617,8 @@ int rr_open(void)
         }
         ID3D10Blob_Release(blob);
     }
+    if (!runs_programs())
+        return open_failed();
     tex_make(&none_colour, COLOUR, 1, 1, 1, D3D12_RESOURCE_FLAG_NONE, SHADER_READ);
     tex_make(&none_index, DXGI_FORMAT_R8_UINT, 1, 1, 1, D3D12_RESOURCE_FLAG_NONE, SHADER_READ);
     tex_make_layers(&none_array, COLOUR, 1, 1, 1, 1, 1, 1, D3D12_RESOURCE_FLAG_NONE, SHADER_READ);
@@ -772,9 +799,12 @@ static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int 
             so.StencilPassOp = D3D12_STENCIL_OP_REPLACE;
         d.DepthStencilState.FrontFace = d.DepthStencilState.BackFace = so;
     }
-    if (FAILED(ID3D12Device_CreateGraphicsPipelineState(dev, &d, &IID_ID3D12PipelineState, (void **)&p))) {
-        fprintf(stderr, "rr: d3d12: pipeline %u could not be made\n", c->program);
-        p = NULL;
+    {
+        HRESULT hr = ID3D12Device_CreateGraphicsPipelineState(dev, &d, &IID_ID3D12PipelineState, (void **)&p);
+        if (FAILED(hr)) {
+            fprintf(stderr, "rr: d3d12: pipeline %u could not be made (0x%08lx): its draws are left out\n", c->program, (unsigned long)hr);
+            p = NULL;
+        }
     }
     slot->p = p;
     return p;

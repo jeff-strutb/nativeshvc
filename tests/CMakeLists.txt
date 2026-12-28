@@ -62,3 +62,6 @@ set_target_properties(ahead PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_D
 add_executable(sound_native scenes/sound_native.c)
 target_link_libraries(sound_native PRIVATE nshvc)
 set_target_properties(sound_native PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+add_executable(pad_sony scenes/pad_sony.c ../src/host/common/pad_sony.c)
+target_include_directories(pad_sony PRIVATE ../src/host ../src/host/common)
+set_target_properties(pad_sony PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)

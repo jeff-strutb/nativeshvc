@@ -94,9 +94,10 @@ elseif(NSHVC_HOST STREQUAL "linux")
   target_include_directories(nshvc PRIVATE src/host/common)
   target_link_libraries(nshvc PUBLIC dl)
 elseif(NSHVC_HOST STREQUAL "windows")
-  target_sources(nshvc PRIVATE src/host/windows/host_windows.c src/host/windows/pad_wgi.c src/host/common/pad_map.c)
+  target_sources(nshvc PRIVATE src/host/windows/host_windows.c src/host/windows/pad_wgi.c src/host/windows/pad_hid.c
+    src/host/common/pad_map.c src/host/common/pad_sony.c)
   target_include_directories(nshvc PRIVATE src/host/common)
-  target_link_libraries(nshvc PUBLIC ole32 uuid xinput9_1_0 shell32 gdi32 user32)
+  target_link_libraries(nshvc PUBLIC ole32 uuid xinput9_1_0 hid shell32 gdi32 user32)
   # the game's exe carries the compiler's runtime: nothing beside it to install
   if(MINGW)
     target_link_options(nshvc PUBLIC -static)
