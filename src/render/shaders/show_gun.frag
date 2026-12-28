@@ -10,7 +10,6 @@ layout(binding = 11) uniform sampler2D before;      /* how the phosphor glowed a
    line within the brightness the window has; along it nothing asks that, and a
    well focused gun's is about half as wide as a 256-dot line's dot, so the dark
    between two strokes of a letter stays dark. */
-const float ALONG = 0.55;           /* the spot along the line, to what it is across it */
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(drive, 0);

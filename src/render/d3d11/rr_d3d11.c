@@ -1371,7 +1371,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
         *to = t;
         *kind = t->format == RR_R8U ? KIND_INDEX : t->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
     } else if (ps->target == RR_TARGET_LIGHT) {
-        *tw = (int)ps->width;           /* its own, made or not: with no window it is made only for a read */
+        *tw = (int)ps->width;           /* its own, made or not, or still of another size: with no window it is made only for a read */
         *th = (int)ps->height;
         *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
         *kind = KIND_LIGHT;
@@ -1379,6 +1379,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
             *to = NULL;
             return 0;
         }
+        return 1;
     } else {
         *to = &picture;
         *kind = KIND_COLOUR;

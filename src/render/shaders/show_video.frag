@@ -32,10 +32,7 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
 
    Both run on the light the voltages make, where a set has them on the
    voltages: there each edge of a strong colour would lose light. */
-const float WIDE = 0.00074;
 const float TRAPS = 0.95;               /* how much of the alternation is taken */
-const float RINGS = 0.016;              /* how far along the line the trap looks, a standard deviation: longer is narrower */
-const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-dot line's at 4:3 */
 
 /* the first filter, `off` samples from here */
 vec3 passed(float off, float apart, vec2 size)

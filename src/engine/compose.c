@@ -256,6 +256,7 @@ enum {
     V_MAIN,     /* the main screen, into the frame (odd half-columns on a hires row) */
     V_SUBM,     /* the sub screen, into the frame's even half-columns on a hires row */
     V_SUB,      /* the sub screen, into extra target 0, for the colour maths */
+    V_WHO,      /* the main screen, for the display filter: its colours without the maths, and as its alpha the layer each dot shows, from 1, in eighths */
     V_AUX       /* the main screen, into extra target 1: on a hires row an even half-column's partner and flag (alpha: whether its layer takes part in the maths) */
 };
 
@@ -272,6 +273,7 @@ static int view_on(int v, const eng_state *s)
     case V_MAIN: return 1;
     case V_SUBM: return hires_of(s);
     case V_SUB: return need_sub(s);
+    case V_WHO: return 1;
     default: return need_aux(s);
     }
 }
@@ -286,6 +288,8 @@ static float flag_of(int v, const eng_state *s, int bit)
 {
     if (v == V_SUB)
         return 1.0f;
+    if (v == V_WHO)
+        return (float)(bit + 1) / 8.0f;
     return (s->b.layers >> bit) & 1 ? 1.0f : 0.0f;
 }
 
@@ -373,12 +377,17 @@ static void pal_set(rr_uniform *u, int x0, int y0, int x1, int y1)
     u->i[7][0] = p >= 0 ? p + 1 : 0;
 }
 
+static int peeling;     /* the scene is being drawn without the layer each dot shows: the stencil keeps every layer from its own dots */
+
 /* whether layer L (0-4) is hidden inside its window on this view's screen */
-static int masked(const eng_state *s, int L, int v)
+static int windowed(const eng_state *s, int L, int v)
 {
     int on = sub_screen(v) ? s->w.mask_sub[L] : s->w.mask_main[L];
     return on && (s->w.layer_use[L] & (NSHVC_WIN1 | NSHVC_WIN2));
 }
+
+/* whether some of layer L is kept from a view by the stencil */
+static int masked(const eng_state *s, int L, int v) { return peeling || windowed(s, L, v); }
 
 /* the stencil test for a draw of layer L (-1 none) on a view */
 static void stencil_of(rr_cmd *c, int v, const eng_state *s, int L)
@@ -612,7 +621,7 @@ static void window_rects(int L)
                 int x0 = pt->x0, x1 = i + 1 < row->count ? P->parts[row->first + i + 1].x0 : P->w, b[6], nb = 0, j;
                 if (x0 < 0) x0 = 0;
                 if (x1 > P->w) x1 = P->w;
-                if (x1 <= x0 || !(s->w.layer_use[L] & (NSHVC_WIN1 | NSHVC_WIN2)))
+                if (x1 <= x0 || !(s->w.layer_use[L] & (NSHVC_WIN1 | NSHVC_WIN2)) || (peeling && !windowed(s, L, V_MAIN)))
                     continue;
                 /* where the windows' edges fall in this part, then each run between */
                 b[nb++] = x0;
@@ -1793,7 +1802,7 @@ static void spr_group(const Ctx *c, const eng_state *s, const float *box)
         d = draw(runs[k].solid ? (p2 ? P_SPRITES_SOLID_P2 : P_SPRITES_SOLID) : (p2 ? P_SPRITES_P2 : P_SPRITES), &u);
         rect_of(u, box[0], box[1], box[2], box[3]);
         u->f[3][0] = flag_of(v, s, 4);
-        u->f[3][1] = v == V_SUB ? 1.0f : 0.0f;
+        u->f[3][1] = v == V_SUB ? 1.0f : v == V_WHO ? u->f[3][0] : 0.0f;
         u->f[3][2] = P->obj_interlace ? 2.0f : 1.0f;    /* texel rows to a screen row */
         for (p = 0; p < 4; p++)
             u->f[4][p] = depth_of(zobj(s->m, p));
@@ -1972,6 +1981,8 @@ static void emit_first(const Ctx *c, const eng_state *s, int x0, int y0, int x1,
         rect_add(0.0f, (float)y0, 0.5f, (float)y1);
 }
 
+static int32_t peel_from;       /* peeling: the texture that says which layer each dot shows */
+
 /* a pass for a target's screens: the windows' bits, then the screen: the main
    (V_MAIN and V_SUBM) or one view of the other two */
 static void target_pass(int target, int v)
@@ -1984,6 +1995,17 @@ static void target_pass(int target, int v)
     for (L = 0; L < 5; L++)
         if (any_state(masks_of[L]))
             window_bits(L, SB_LAYER0 << L);
+    for (L = 0; peeling && L < 5; L++) {
+        rr_uniform *u;
+        rr_cmd *d = draw(RR_TUBE_PEEL, &u);
+        d->tex[0] = peel_from;
+        d->space = RR_SPACE_TARGET;
+        d->blend = RR_BLEND_NOCOLOUR;
+        d->stencil = RR_STENCIL_SET;
+        d->write_mask = (uint8_t)(SB_LAYER0 << L);
+        d->ref = 0xFF;
+        u->i[0][0] = L + 1;
+    }
     if (in_frame(v)) {
         Ctx c = { V_MAIN, 0 };
         rr_uniform *u;
@@ -2875,7 +2897,8 @@ static void lists_picture(void)
 /* ---- a picture of whole dots ---- */
 
 /* the side targets it is drawn into: the lists' first two, as a picture of whole dots shows no list */
-enum { DOTS_SUB, DOTS_MAIN };
+enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND };     /* the last three the display filter's: the layer each dot shows, the one behind it, and its colour */
+static int dots_only;       /* the display filter's: this picture is DOTS_MAIN and no more */
 
 /* whether state s shows anything that is not on whole dots, or finer than one: that is drawn at the window's resolution */
 static int finer(const eng_state *s)
@@ -2923,17 +2946,19 @@ static int whole_dots(void)
     return 1;
 }
 
-/* one screen, a pixel a dot, into side target k */
-static void dots_pass(uint32_t k, int v)
+/* one screen, `fine` pixels a dot along each row, into side target k */
+static void dots_pass(uint32_t k, int v, int fine)
 {
     rr_pass *ps;
     size_t i;
     target_pass(RR_TARGET_SIDE, v);
+    if (k > DOTS_MAIN || (k == DOTS_MAIN && dots_only))
+        show_rects();
     pass_end();
     ps = &F->passes[F->npasses - 1];
     ps->layer = k;
     ps->samples = 1;
-    ps->width = (uint32_t)P->w;
+    ps->width = (uint32_t)(P->w * fine);
     ps->height = (uint32_t)P->h;
     /* the whole target, whatever shape the picture is shown at */
     for (i = ps->first; i < ps->first + ps->count; i++)
@@ -2949,9 +2974,9 @@ static void dots_picture(void)
     rr_cmd *d;
     if (any_state(need_sub)) {
         sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
-        dots_pass(DOTS_SUB, V_SUB);
+        dots_pass(DOTS_SUB, V_SUB, 1);
     }
-    dots_pass(DOTS_MAIN, V_MAIN);
+    dots_pass(DOTS_MAIN, V_MAIN, 1);
     pass_begin(RR_TARGET_WINDOW, 0);
     F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
     d = draw(P_IMAGE_DOTS, &u);
@@ -3034,11 +3059,60 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
 }
 
 /* ---- the display filter: the finished picture shown on a television (render/shaders/tube.glsl) ---- */
-/* its light targets: the lines, the guns' drive, what the phosphor holds after this picture and the one before (they
+/* its light targets: the lines, the same with a layer on every other dot evened out, the guns' drive, what the phosphor holds after this picture and the one before (they
    change places), the glass's near spread and its far one */
-enum { TUBE_LINES, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_ACROSS = TUBE_PHOSPHOR + 2, TUBE_NEAR, TUBE_FAR, TUBE_FINE = TUBE_FAR + 2 };    /* the far one two also */
+enum { TUBE_LINES, TUBE_VEIL, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_ACROSS = TUBE_PHOSPHOR + 2, TUBE_NEAR, TUBE_FAR, TUBE_FINE = TUBE_FAR + 2 };    /* the far one two also */
 enum { TUBE_SAMPLES = 1920, TUBE_LINES_MOST = 576 };    /* along a line, to a picture height; the most lines a set is given */
 static int tube_on;
+
+/* Whether the beam can draw this picture straight from its dots: every layer is on whole ones, and nothing finer lies over it.
+   Else it is drawn on the raster, as fine as it is. A scene that scrolls between dots stands on them now and then: it stays on
+   the raster until it has rested. */
+static int tube_dots(void)
+{
+    static int finer_for;
+    int k, dots = !P->plain && P->h <= TUBE_LINES_MOST;
+    nany_seen = 0;
+    dots = dots && whole_dots();
+    for (k = 0; k < NSHVC_OVERLAYS; k++)
+        dots &= !(P->overlays[k].image && P->overlays[k].alpha > 0);
+    if (!dots)
+        finer_for = 30;
+    else if (finer_for)
+        finer_for--;
+    return dots && !finer_for;
+}
+
+/* What lies behind each dot, for the display filter: the main screen drawn again without the layer each dot shows. `fine` pixels
+   to a dot along each row: 1, or more where layers sit between dots. 0 where the scene is not one of rows of tiles. */
+static int hires_or_list(const eng_state *s)
+{
+    int n;
+    if (s->blank)
+        return 0;
+    for (n = 0; n < 4; n++)
+        if ((s->l[n].enabled_main || s->l[n].enabled_sub) && kind_of(s, n) == K_LIST)
+            return 1;
+    return hires_of(s) != 0;
+}
+static int dots_behind(int fine)
+{
+    int32_t sub = sub_tex;
+    if (P->plain || P->interlace || P->obj_interlace || any_state(hires_or_list))
+        return 0;
+    if (fine > 1 && any_state(need_sub)) {
+        sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
+        dots_pass(DOTS_SUB, V_SUB, fine);
+    }
+    dots_pass(DOTS_WHO, V_WHO, fine);
+    peeling = 1;
+    peel_from = RR_TEX_SIDE0 - DOTS_WHO;
+    dots_pass(DOTS_UNDER, V_WHO, fine);
+    dots_pass(DOTS_BEHIND, V_MAIN, fine);
+    peeling = 0;
+    sub_tex = sub;
+    return 1;
+}
 static int tube_turn;           /* which of the two phosphor targets this picture draws */
 static int tube_first;          /* the picture on the tube is the first at its size */
 static int tube_shape[2];       /* the size the other was drawn at in the picture before; 0 none was */
@@ -3283,6 +3357,7 @@ static rr_uniform *tube_pass(const Tube *t, int program, int slot, int w, int h,
     u->f[1][2] = (float)t->lines;
     u->f[2][0] = t->seconds;
     u->f[2][1] = (float)t->kept;
+    u->f[4][0] = (float)(dots_only != 0);
     pass_end();
     return u;
 }
@@ -3291,7 +3366,7 @@ static rr_uniform *tube_pass(const Tube *t, int program, int slot, int w, int h,
 static void tube_glass(const Tube *t, int slot, int32_t from, int32_t near, float wide, int down)
 {
     const int32_t tex[3] = { from };
-    rr_uniform *u = tube_pass(t, RR_TUBE_GLASS, slot, t->wide / 8, t->lines, tex, near);
+    rr_uniform *u = tube_pass(t, RR_TUBE_GLASS, slot, dots_only ? t->wide : t->wide / 8, t->lines, tex, near);
     u->f[3][0] = wide;
     u->f[3][1] = (float)down;
     u->f[3][2] = (float)(near != 0);
@@ -3330,6 +3405,10 @@ static void tube_size(Tube *t)
         t->units[0] = (float)P->w;
         t->units[1] = (float)P->h;
     }
+    if (dots_only) {
+        t->wide = P->w;     /* a texel a dot */
+        return;
+    }
     t->wide = (int)(shape * (float)TUBE_SAMPLES / 64.0f + 0.5f) * 64;
     t->wide = t->wide < 512 ? 512 : t->wide > 4096 ? 4096 : t->wide;
 }
@@ -3347,6 +3426,10 @@ static void tube_raster(int fresh)
     int k;
     for (p = 0; p < F->npasses; p++) {
         rr_pass *ps = &F->passes[p];
+        if (!fresh && ps->target == RR_TARGET_SIDE && ps->layer <= DOTS_BEHIND && ps->width)
+            continue;
+        if (dots_only && ps->target == RR_TARGET_WINDOW)
+            continue;       /* the dots enlarged: the beam draws them itself */
         int side = ps->target == RR_TARGET_WINDOW ? RASTER_MAIN : ps->target == RR_TARGET_EXTRA0 ? RASTER_SUB : ps->target == RR_TARGET_EXTRA1 ? RASTER_AUX : -1;
         if (side >= 0 || (ps->target == RR_TARGET_SIDE && !ps->width)) {
             if (!fresh)
@@ -3455,8 +3538,26 @@ static void tube_picture(void)
 
     tube_raster(fresh);
     if (fresh) {
-        const int32_t picture[3] = { RR_TEX_SIDE0 - RASTER_MAIN }, lines[3] = { LIGHT_OF(TUBE_LINES), LIGHT_OF(TUBE_LINES), tube_fine(&t) }, drive[3] = { LIGHT_OF(TUBE_DRIVE) };
+        const int32_t picture[3] = { RR_TEX_SIDE0 - (dots_only ? DOTS_MAIN : RASTER_MAIN) }, drive[3] = { LIGHT_OF(TUBE_DRIVE) };
+        const int32_t veil[3] = { LIGHT_OF(TUBE_LINES), RR_TEX_SIDE0 - DOTS_WHO, RR_TEX_SIDE0 - DOTS_UNDER };
+        int even = t.lines == P->h && dots_behind(dots_only ? 1 : 4);
+        const int32_t finer = dots_only ? 0 : tube_fine(&t);
+        int32_t lines[3];
         tube_pass(&t, RR_TUBE_LINES, TUBE_LINES, t.wide, t.lines, picture, 0);
+        if (even) {
+            u = tube_pass(&t, RR_TUBE_VEIL, TUBE_VEIL, t.wide, t.lines, veil, RR_TEX_SIDE0 - DOTS_BEHIND);
+            u->f[3][0] = (float)(finer != 0);
+            F->cmds[F->ncmds - 1].tex[10] = finer;
+        }
+        lines[0] = lines[1] = LIGHT_OF(even ? TUBE_VEIL : TUBE_LINES);
+        lines[2] = finer;
+        if (dots_only) {
+            tube_pass(&t, RR_TUBE_DOTS, TUBE_PHOSPHOR + now, t.wide, t.lines, lines, LIGHT_OF(TUBE_PHOSPHOR + before));
+            tube_glass(&t, TUBE_ACROSS, LIGHT_OF(TUBE_PHOSPHOR + now), 0, 0.0165f, 0);
+            tube_glass(&t, TUBE_FAR + now, LIGHT_OF(TUBE_ACROSS), 0, 0.0165f, 1);
+            F->uniforms[F->nuniforms - 1].f[3][2] = 2.0f;
+            goto shown;
+        }
         u = tube_pass(&t, RR_TUBE_VIDEO, TUBE_DRIVE, t.wide, t.lines, lines, 0);
         u->f[3][0] = (float)(lines[2] != 0);
         tube_pass(&t, RR_TUBE_GUN, TUBE_PHOSPHOR + now, t.wide, t.lines, drive, LIGHT_OF(TUBE_PHOSPHOR + before));
@@ -3465,6 +3566,7 @@ static void tube_picture(void)
         tube_glass(&t, TUBE_ACROSS, LIGHT_OF(TUBE_NEAR), 0, 0.0165f, 0);
         tube_glass(&t, TUBE_FAR + now, LIGHT_OF(TUBE_ACROSS), LIGHT_OF(TUBE_NEAR), 0.0165f, 1);
     }
+shown:
     {
         const int32_t shown[3] = { RR_TEX_SIDE0 - RASTER_ROUND, LIGHT_OF(TUBE_PHOSPHOR + now), LIGHT_OF(TUBE_FAR + now) };
         int was = tube_first ? now : before;    /* none before it at this size: as if it had been there already */
@@ -3483,9 +3585,10 @@ void eng_compose(rr_frame *f, const eng_picture *p)
 {
     F = f;
     P = p;
-    raster_w = raster_h = 0;
+    raster_w = raster_h = dots_only = 0;
     if (tube_on) {
         Tube t;
+        dots_only = tube_dots();
         tube_size(&t);
         raster_w = t.wide;
         raster_h = t.lines * (t.lines > 300 ? 2 : 4);

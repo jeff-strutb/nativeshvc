@@ -102,7 +102,7 @@ static inline void rr_tube(rr_uniform *u, const rr_cmd *c, float aspect, int ow,
         }
         return;
     }
-    if (c->program < RR_TUBE_LINES || c->program > RR_TUBE_SCREEN)
+    if (c->program < RR_TUBE_LINES || c->program > RR_TUBE_DOTS)
         return;
     rr_view(aspect, ow, oh, &x, &y, &w, &h);
     u->f[7][0] = (float)x;

@@ -855,6 +855,10 @@ static size_t peak_distinct, prev_distinct;
 static uint64_t peak_frame;
 static UINT failed_need;                /* the need a heap could not be grown to: not tried again until it changes */
 
+/* the light targets drawn by the passes gone through so far, a bit each, while the tables are made (tables_prepare): one made
+   this frame is empty to the passes before the one that draws it, and not to those after */
+static unsigned light_drawn;
+
 /* the texture binding `slot` reads: one of another kind than the binding's
    (colour, integer, array of colour) reads as none, said once a frame */
 static const Tex *slot_tex(int32_t t, int slot)
@@ -870,7 +874,7 @@ static const Tex *slot_tex(int32_t t, int slot)
     else if (t <= RR_TEX_SIDE0 && t > RR_TEX_SIDE0 - RR_SIDES)
         r = &screen_res[4 + (RR_TEX_SIDE0 - t)];
     else if (t <= RR_TEX_LIGHT0 && t > RR_TEX_LIGHT0 - RR_LIGHTS)
-        r = light[RR_TEX_LIGHT0 - t].r && light[RR_TEX_LIGHT0 - t].fresh[0] ? &none_colour : &light[RR_TEX_LIGHT0 - t];
+        r = light[RR_TEX_LIGHT0 - t].r && light[RR_TEX_LIGHT0 - t].fresh[0] && !(light_drawn >> (RR_TEX_LIGHT0 - t) & 1) ? &none_colour : &light[RR_TEX_LIGHT0 - t];
     else if (t > 0 && t < MAX_TEXTURES)
         r = &tex[t];
     if (r && r->r) {
@@ -991,7 +995,10 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
             slot_texes(f->cmds[i].tex, t);
             table_slot(t);
         }
+        if (ps->target == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS)
+            light_drawn |= 1u << ps->layer;
     }
+    light_drawn = 0;
     need = (UINT)(ndistinct + mip_blocks + 1 < MAX_TABLES ? ndistinct + mip_blocks + 1 : MAX_TABLES);
     if (ndistinct + mip_blocks + 1 > MAX_TABLES)
         fprintf(stderr, "rr: d3d12: %zu sets of textures in a frame, past the %u a heap holds: the rest left out\n", ndistinct + mip_blocks + 1,
@@ -1363,7 +1370,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
         *to = t;
         *kind = t->format == RR_R8U ? KIND_INDEX : t->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
     } else if (ps->target == RR_TARGET_LIGHT) {
-        *tw = (int)ps->width;           /* its own, made or not: with no window it is made only for a read */
+        *tw = (int)ps->width;           /* its own, made or not, or still of another size: with no window it is made only for a read */
         *th = (int)ps->height;
         *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
         *kind = KIND_LIGHT;
@@ -1371,6 +1378,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
             *to = NULL;
             return 0;
         }
+        return 1;
     } else {
         *to = &picture;
         *kind = KIND_COLOUR;

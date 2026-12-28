@@ -61,8 +61,9 @@ on each platform.
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
   for a see-through surface a step a sample (a quarter with 4 samples, an eighth with 8). There is no blended drawing.
 - **A television, when a game asks (6.37).** `nshvc_display_filter` shows the picture on a simulated consumer CRT: scanlines
-  whose width follows their brightness, a slot mask, phosphor and glass. The scene is drawn on the tube's own lines, so it
-  is the same at any window size, and flat colours keep their light and hue.
+  whose width follows their brightness, a slot mask, phosphor and glass. The beam draws the scene's own dots, layer by layer,
+  so it is the same at any window size, a layer drawn on every other dot is see-through over a sharp background, and flat
+  colours keep their light and hue.
 - **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules and in its time, with the game's music
   code on the audio thread; or (6.24) the game's own sound as plain PCM, made on the audio thread and mixed in. As the
   picture is drawn at the window's size, so (6.36) the sound is made at 96,120 Hz: a note has all that is in its sample,

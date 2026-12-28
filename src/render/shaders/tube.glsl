@@ -11,8 +11,17 @@
  *   show_glass   light spread inside the faceplate, one axis at a time
  *   show_tube    the lines, the slots and the glass at the window's own pixels
  *
- * The first four work on the signal: their size is the raster's, never the
- * window's, so the set is the same set in any window. Only the last knows the
+ * That is for a scene with anything finer than the picture's dots. One of
+ * whole dots is not enlarged at all: show_lines then has a texel a dot,
+ * show_dots takes the place of show_video and show_gun, and show_tube works
+ * the beam out from the dots. Either way a scene of tiles goes through
+ *
+ *   show_peel    marks the dots that show a layer, so that the scene can be
+ *                drawn again for what lies behind them
+ *   show_veil    evens out a layer drawn on every other dot over that
+ *
+ * All but show_tube work on the signal: their size is the raster's or the
+ * dots', never the window's, so the set is the same set in any window. Only the last knows the
  * window's pixels, and each of its patterns fades out as it nears what those
  * pixels can hold.
  *
@@ -25,7 +34,7 @@
  *
  * Uniforms: f[1].xy the picture's units, f[1].z its scanlines; f[2].x
  * seconds since the picture before, f[2].y 1 when that one's phosphor is
- * there to read; f[3] the glass pass's own; f[5] this refresh's part of the
+ * there to read; f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
  * beam's crossing and f[6] what the window can show, on show_tube alone, and
  * f[7] and i[6] the picture's place (rr_window.h rr_tube). */
 layout(std140, binding = 0) uniform D { vec4 f[8]; ivec4 i[8]; } u;
@@ -72,11 +81,12 @@ vec2 as_drawn(vec2 at, int code)
    to give a narrow line back what its gap takes. */
 const float SPOT_LEAST = 0.00085;   /* 0.19 of a line of 224 */
 const float SPOT_GROWS = 0.00118;
-const float SPOT_OPENS = 0.92;
+/* current to the power 0.92, near enough, at a third of the cost */
+vec3 opens(vec3 c) { return c * (1.0305 + -0.0589 * c + 0.03069 / (c + 0.06)); }
 vec3 spot(vec3 drive)
 {
     vec3 current = drive + 0.22 * max(vec3(luminance(drive)) - drive, 0.0);     /* wider for the others, never narrower */
-    return vec3(1.02, 0.97, 1.03) * (SPOT_LEAST + SPOT_GROWS * pow(clamp(current, 0.0, 1.2), vec3(SPOT_OPENS)));
+    return vec3(1.02, 0.97, 1.03) * (SPOT_LEAST + SPOT_GROWS * opens(clamp(current, 0.0, 1.2)));
 }
 
 /* The phosphor. Its glow, n, falls as dn/dt = -n/t - k n n: europium's
@@ -90,3 +100,15 @@ vec3 left_after(vec3 n, float seconds)
     vec3 r = exp(-seconds / HOLDS);
     return n * r / (1.0 + n * PAIRS * (1.0 - r));
 }
+
+const float WIDE = 0.00074;             /* the video amplifiers' band, as a standard deviation along the line (show_video) */
+const float ALONG = 0.55;               /* the spot along the line, to what it is across it (show_gun) */
+
+/* What of a point's light the glass puts elsewhere (show_glass) */
+const vec3 NEAR = vec3(0.070, 0.066, 0.074), FAR = vec3(0.040, 0.037, 0.043);
+
+/* The trap (show_video, show_dots, show_veil): how far along the line it looks, a standard deviation: longer is narrower.
+   A picture stretched wider is the same signal: it is as much wider on the screen. */
+const float RINGS = 0.016;
+const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-dot line's at 4:3 */
+float trap_stretch() { return clamp(u.f[7].z / (u.f[7].w * u.f[1].x * DOT), 1.0, 1.5); }

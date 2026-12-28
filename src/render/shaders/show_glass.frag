@@ -6,11 +6,10 @@ layout(binding = 11) uniform sampler2D near;
 
 /* One axis of a Gaussian, f[3].x its width. f[3].y: 0 along the lines, 1 down
    them; f[3].z 1 on the last pass, which adds the near spread to the
-   far.
+   far, or 2 where the near one comes from the dots themselves (show_tube).
    Near: light scattered in the phosphor powder and its aluminium backing.
    Far: light the faceplate's front reflects back at the phosphor, out to
    about 1.75 thicknesses of glass (a 12 mm face on a 480 mm picture: 0.04). */
-const vec3 NEAR = vec3(0.030, 0.028, 0.032), FAR = vec3(0.012, 0.011, 0.013);
 
 void main()
 {
@@ -32,7 +31,9 @@ void main()
         weight += w;
     }
     sum /= weight;
-    if (u.f[3].z > 0.5)
+    if (u.f[3].z > 1.5)
+        sum = FAR * sum;
+    else if (u.f[3].z > 0.5)
         sum = FAR * sum + NEAR * texelFetch(near, ivec2(gl_FragCoord.xy), 0).rgb;
     result = vec4(sum, 1.0);
 }

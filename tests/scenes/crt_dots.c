@@ -1,0 +1,169 @@
+/* Run with --headless --updates 70, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
+   drawn on every other dot is see-through and what lies behind it stays as sharp as with nothing before it, whether the layer is
+   of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
+   RR_SAY=1 prints every number. */
+#include "nshvc/nshvc.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, BETWEEN, CARDS };
+static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "between" };
+enum { HELD = 6 };
+static nshvc_tiles tiles;
+static nshvc_map behind, veil, columns, letters, plain;
+static int drawn, read_so_far, w, h, say, failed;
+
+static void require(int ok, const char *card, const char *what, double got)
+{
+    if (say)
+        printf("%-9s %-40s %.4f\n", card, what, got);
+    if (!ok) {
+        fprintf(stderr, "crt_dots: %dx%d: %s: %s (%.4f)\n", w, h, card, what, got);
+        failed = 1;
+    }
+}
+
+static nshvc_map all_of(uint16_t tile)
+{
+    static nshvc_map_entry e[32 * 32];
+    nshvc_map m = nshvc_map_create(32, 32);
+    for (int k = 0; k < 32 * 32; ++k)
+        e[k].tile = tile;
+    nshvc_map_write(m, 0, 0, 32, 32, e);
+    return m;
+}
+
+static void init(void)
+{
+    static uint8_t t[5][64];
+    const uint16_t colours[4] = { 0, 0x7fff, 0, 0x294a };
+    say = getenv("RR_SAY") != NULL;
+    for (int k = 0; k < 64; ++k) {
+        int x = k & 7, y = k >> 3;
+        t[1][k] = x < 4 ? 1 : 2;            /* bars four dots wide, white and black */
+        t[2][k] = (x + y) & 1 ? 2 : 0;      /* a black shadow on every other dot */
+        t[3][k] = x & 1 ? 2 : 0;            /* and in columns */
+        t[4][k] = x == 3 ? 1 : 0;           /* a letter's stroke */
+    }
+    tiles = nshvc_tiles_create(4, 5, 1);
+    nshvc_tiles_write(tiles, 0, t, 5, NSHVC_TILES_PACKED);
+    behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), plain = all_of(0);
+    nshvc_palette_write(0, 4, colours);
+    nshvc_palette_write(128, 4, colours);
+}
+
+static void draw(float between)
+{
+    int c = drawn / HELD, n = 0;
+    nshvc_screen screen = { .width = 256, .height = 224, .aspect = NSHVC_ASPECT_FILL, .brightness = 15 };
+    nshvc_layer l = { .enabled_main = 1, .tile_size = 8, .mosaic = 1, .wrap = 1, .tiles = tiles };
+    nshvc_windows win = { 0 };
+    nshvc_blend blend = { 0 };
+    static nshvc_sprite s[128];
+    (void)between;
+    if (c >= CARDS)
+        return;
+    nshvc_display_filter(NSHVC_FILTER_CRT);
+    if (c == CROPPED)
+        screen.show_left = 32, screen.show_right = 224;
+    nshvc_screen_set(&screen);
+    nshvc_mode_set(1, 0, 0);
+    l.map = c == LETTERS ? plain : behind;
+    nshvc_layer_set(1, &l);
+    l.map = c == BARE || c == BARE_MATHS || c == SPRITES ? plain : c == COLUMNS ? columns : c == LETTERS ? letters : veil;
+    if (c == BETWEEN)
+        l.scroll_x_sub = 1;
+    nshvc_layer_set(0, &l);
+    if (c == WINDOW) {
+        win.w[0] = (nshvc_window){ 0, 127 };        /* no veil on the left */
+        win.layer_use[0] = NSHVC_WIN1;
+        win.mask_main[0] = 1;
+        win.layer_use[1] = NSHVC_WIN1;              /* a window of the other layer's that keeps nothing from it */
+    }
+    nshvc_windows_set(&win);
+    if (c == MATHS || c == BARE_MATHS)
+        blend = (nshvc_blend){ .half = 1, .use_fixed = 1, .layers = 2, .fixed_bgr15 = 0x294a };
+    nshvc_blend_set(&blend);
+    for (int k = 0; c == SPRITES && k < 128; ++k, ++n)
+        s[k] = (nshvc_sprite){ .x = 64 + k % 16 * 8, .y = 80 + k / 16 * 8, .width = 1, .height = 1, .tiles = tiles, .tile = 2, .priority = 3 };
+    nshvc_limits_set(&(nshvc_limits){ 0 });
+    nshvc_sprites_set(s, (uint32_t)n, 0);
+    ++drawn;
+}
+
+/* green light in a part of the picture, in dots: its mean, all of it, and how strong its wave of `every` dots is along the
+   middles of the lines, of the mean there. shift: how far on each next line's wave starts */
+static double wave(const uint32_t *p, int x0, int x1, double every, double shift, double *mean)
+{
+    double sum = 0, a = 0, b = 0;
+    int n;
+    for (int line = 88; line < 136; ++line) {
+        int y = (int)((line + 0.5) * h / 224);
+        for (int x = x0 * w / 256; x < x1 * w / 256; ++x) {
+            double t = 6.28318530717959 * ((x + 0.5) * 256 / w + (line & 1) * shift) / every;
+            double v = pow((p[y * w + x] >> 8 & 255) / 255.0, 2.2);
+            sum += v, a += v * cos(t), b += v * sin(t);
+        }
+    }
+    *mean = 0, n = 0;
+    for (int y = 88 * h / 224; y < 136 * h / 224; ++y)
+        for (int x = x0 * w / 256; x < x1 * w / 256; ++x, ++n)
+            *mean += pow((p[y * w + x] >> 8 & 255) / 255.0, 2.2);
+    *mean /= n;
+    return 2 * sqrt(a * a + b * b) / sum;
+}
+
+static void update(const nshvc_input *in)
+{
+    static double bare[2][2], own;       /* own: what the bars, dimmed by half, have of a wave of two dots themselves */
+    int c = read_so_far / HELD, last = read_so_far % HELD == HELD - 1;
+    const uint32_t *p;
+    double bars, left, mean, unused;
+    (void)in;
+    if (drawn == read_so_far)
+        return;
+    ++read_so_far;
+    if (!last)
+        return;
+    p = nshvc_picture_read(&w, &h);
+    if (!p || w < 512 || h < 448) {
+        fprintf(stderr, "crt_dots: no picture, or one too small\n");
+        exit(1);
+    }
+    bars = wave(p, c == WINDOW ? 136 : 72, c == WINDOW ? 184 : 184, 8, 0, &mean);
+    left = wave(p, c == WINDOW ? 136 : 72, 184, 2, c == COLUMNS ? 0 : 1, &unused);
+    if (c <= BARE_MATHS) {
+        bare[c][0] = bars, bare[c][1] = mean;
+        require(mean > 0.05, names[c], "its light", mean);
+    } else if (c == LETTERS) {
+        double most = 0;
+        for (int x = w / 4; x < w * 3 / 4; ++x)
+            most = fmax(most, pow((p[(int)(112.5 * h / 224) * w + x] >> 8 & 255) / 255.0, 2.2));
+        require(most > 0.55, names[c], "a letter's stroke, of white", most);
+    } else {
+        const double *b = bare[c == MATHS];
+        if (c == TILES)
+            own = wave(p, 72, 184, 2, 0, &unused);
+        require(left < (c == COLUMNS ? own : 0) + 0.02, names[c], "the veil's own dots left", left);
+        require(bars / b[0] > 0.97 && bars / b[0] < 1.03, names[c], "sharpness of what lies behind, kept", bars / b[0]);
+        require(fabs(mean / b[1] - 0.5) < 0.04, names[c], "light let through", mean / b[1]);
+        if (c == WINDOW) {
+            wave(p, 72, 120, 8, 0, &mean);
+            require(fabs(mean / b[1] - 1) < 0.02, names[c], "light where a window keeps the veil out", mean / b[1]);
+        }
+        if (c == CROPPED)
+            require((p[h / 2 * w + w / 16] & 0xffffff) == 0, names[c], "black outside the part shown", p[h / 2 * w + w / 16] & 0xff);
+    }
+    if (c == CARDS - 1) {
+        if (!failed)
+            printf("crt_dots: %dx%d ok\n", w, h);
+        exit(failed);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    nshvc_game game = { .id = "crt-dots", .update_hz = 60, .init = init, .update = update, .draw = draw };
+    return nshvc_run(&game, argc, argv);
+}
