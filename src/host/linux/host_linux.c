@@ -283,6 +283,7 @@ static void scale_read(void)
     atomic_store(&scale_now, s);
 }
 float host_display_scale(void) { return atomic_load(&scale_now); }
+double host_display_hz(void) { return 0; }
 
 void host_window_close(void)
 {

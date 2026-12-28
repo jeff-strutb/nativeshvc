@@ -7,7 +7,7 @@
  * (rr_msl.h), compiled at start-up; a game's shaders are MSL too, compiled
  * when loaded. The multisampled targets are never kept past their pass, so
  * they take no memory where the GPU can do without (memoryless). The window
- * pass resolves straight into the drawable. Two frames are in flight (6.23):
+ * pass resolves straight into the drawable. Two frames are in flight (6.23), three on macOS:
  * each has its own buffers (FRAMES), and a texture write is a blit from the
  * frame's own upload buffer, in order on the GPU, never a write from the CPU
  * into a texture the frame before may still be reading. A frame read back
@@ -40,7 +40,12 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define MAX_SHADERS 256
 #define DEPTH_FORMAT MTLPixelFormatDepth32Float_Stencil8
 #define UNUSED_FRAMES 120               /* an extra target unused this many frames is let go */
-#define FRAMES 2                        /* frames in flight, each with its own buffers (6.23) */
+/* frames in flight, each with its own buffers (6.23): on macOS as many as the layer has drawables at most (drawables_now) */
+#if TARGET_OS_IPHONE
+#define FRAMES 2
+#else
+#define FRAMES 3
+#endif
 
 /* what a pass draws into: the multisampled screens (the window's too) with depth
    and stencil, an 8-bit or 32-bit integer texture, or a colour texture or the picture */
@@ -778,6 +783,31 @@ static _Atomic unsigned unseen;
    seen), in nanoseconds */
 static FILE *present_log;
 
+#if !TARGET_OS_IPHONE
+/* The cushion (6.34). With two drawables a picture is on screen a refresh sooner, but any that is late leaves the one before
+   on screen for another refresh. So a third is taken as soon as one is late, or the GPU is nearly a refresh with one (another
+   program has it), and given back when none has been for CALM_NS: the lag of a third is there only while it is needed. */
+#define CALM_NS 60000000000ull
+static _Atomic uint64_t late_ns;        /* the last sign of lateness, the host clock's; 0 none */
+static uint64_t taken_ns;               /* when the last drawable was had */
+
+static uint64_t refresh_ns(void)
+{
+    double hz = host_display_hz();
+    return hz > 0 ? (uint64_t)(1e9 / hz) : 0;
+}
+
+static NSUInteger drawables_now(void)
+{
+    uint64_t late = atomic_load(&late_ns);
+    if (atomic_load(&unseen) >= UNSEEN_UNPACED)
+        return DRAWABLES;       /* the window is covered: two hold the pictures to the display's rate, three do not */
+    return late && host_ticks_ns() - late < CALM_NS ? 3 : DRAWABLES;
+}
+#else
+static NSUInteger drawables_now(void) { return DRAWABLES; }
+#endif
+
 static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
 {
     static int known;
@@ -823,8 +853,8 @@ int rr_draw(rr_frame *f)
     @autoreleasepool {
         /* the layer, held until the frame is committed (iOS lets none be drawn while the app is away) */
         CAMetalLayer *ml = windowed ? (__bridge CAMetalLayer *)host_window_take(NULL, NULL) : nil;
-        if (ml && ml.maximumDrawableCount != DRAWABLES)
-            ml.maximumDrawableCount = DRAWABLES;    /* macOS two, not three: a picture is on screen a refresh sooner */
+        if (ml && ml.maximumDrawableCount != drawables_now())
+            ml.maximumDrawableCount = drawables_now();
         id<CAMetalDrawable> dr = nil;
         id<MTLCommandBuffer> cb;
         int ow = 0, oh = 0, show, window, others;
@@ -930,6 +960,22 @@ int rr_draw(rr_frame *f)
 
         encode(cb, f, ow, oh, aspect, window, others, 0, show ? ml : nil, draw_tex, &dr);
         if (dr) {
+#if !TARGET_OS_IPHONE
+            {
+                uint64_t now = host_ticks_ns(), each = atomic_load(&unseen) < UNSEEN_UNPACED ? refresh_ns() : 0;
+                /* half a refresh late or more; a pause (a window hidden, a display changed) is no lateness */
+                if (each && taken_ns && now - taken_ns > each + each / 2 && now - taken_ns < 20 * each)
+                    atomic_store(&late_ns, now);
+                taken_ns = now;
+                if (each)
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+                        uint64_t done = host_ticks_ns();
+                        (void)b;
+                        if (done - now > each - each / 4)
+                            atomic_store(&late_ns, done);
+                    }];
+            }
+#endif
             present_watch(dr, f);
             [cb presentDrawable:dr];
             /* paced by the display, but not while it shows none of them (the loop then asks once an update) */

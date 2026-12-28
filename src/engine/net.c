@@ -45,6 +45,8 @@ void eng_net_stop(void)
 /* a step ahead is taken back, and a packet cannot be */
 static int may(const char *call) { return eng_on(call, ENG_GAME) && !eng_ahead; }
 
+int eng_net_is_open(void) { return sock >= 0; }
+
 int nshvc_net_open(uint16_t port)
 {
     if (!may("nshvc_net_open"))

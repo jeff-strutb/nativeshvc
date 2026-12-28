@@ -45,6 +45,12 @@ at the window's resolution, and nothing of the earlier per-pixel renderer remain
   5760 x 3240, unpaced, the whole picture: 1,000 instances of 100 triangles 1.3 ms; 1,000 of 1,000 4.5 ms; 3,000 of 1,000
   10.3 ms. Not run: a mesh with an image or a game shader as its material; its speed on Vulkan or D3D12; a GPU without
   clip distances, where the mesh program is left out and the engine says so.
+- **6.34's one update a picture, what has been run.** An M4 Pro, a 60 Hz display of 5760 x 3240, full screen, a converted game played
+  while another program trained on the GPU: of 1,534 pictures 3 were not one update on from the one before and 7 were on screen a
+  refresh or more too long; with 6.33.1, 90 and 86 of 1,582. With its window covered the game draws 60 pictures a second, as before.
+  `tests/scenes/pace.c`: the rule on made-up displays, with late pictures, long stalls, 59.94 Hz and 60.06 Hz. Headless: 5,400
+  pictures of that game and its sound the same byte for byte as 6.33.1's; the 121 feature scenes on Metal 117 match, 0 fail, 4 KNOWN,
+  as before; `ahead.py`, `net`, `depth`, `palettes`, `subpixel`, `whole_map`, `brightness_sub` and `sprite_y_sub` pass.
 - **6.33.1's picture of whole dots, what has been run.** On an M4 Pro, 5760 x 3240, a converted game's map with a sub screen: the GPU's
   time a picture from 4.75 ms to 0.47 at the least, and from 22.4 ms to 3.6 in the median with another program keeping the GPU busy.
   The 121 feature scenes on Metal: 117 match, 0 fail, 4 KNOWN, as before; `subpixel`, `depth`, `palettes`, `brightness_sub`,

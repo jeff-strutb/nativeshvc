@@ -758,6 +758,7 @@ void host_window_give(void *kept)
 void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
+double host_display_hz(void) { return 0; }
 
 void host_window_points(float *w, float *h)
 {

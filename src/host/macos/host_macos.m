@@ -206,6 +206,7 @@ static void watch_tell(void)
 static _Atomic uint32_t s_seq;
 static _Atomic int s_pw, s_ph;
 static _Atomic float s_ptw, s_pth;
+static _Atomic double s_hz;           /* the refreshes a second of the display the window is on (0: not known, or not one rate) */
 static _Atomic float s_scale = 1;     /* the window's backingScaleFactor, published with the sizes */
 
 static void sizes_publish(int pw, int ph, float tw, float th)
@@ -238,6 +239,19 @@ static void sizes_read(int *pw, int *ph, float *tw, float *th)
     }
 }
 
+/* on the main thread, when the window may be on another display */
+static void rate_publish(void)
+{
+    double hz = 0;
+    if (@available(macOS 12.0, *)) {
+        NSScreen *on = [s_win screen];
+        /* one rate only: a display that varies it shows a picture when it comes */
+        if (on && on.minimumRefreshInterval == on.maximumRefreshInterval)
+            hz = (double)on.maximumFramesPerSecond;
+    }
+    atomic_store_explicit(&s_hz, hz, memory_order_relaxed);
+}
+
 /* on the main thread, when the view's size or scale changes: the drawable
    kept at the view's size in pixels (one pixel per window pixel), and the
    sizes published for the other threads */
@@ -255,6 +269,7 @@ static void layer_publish(void)
     if (want.width >= 1 && want.height >= 1 && !CGSizeEqualToSize([s_layer drawableSize], want))
         [s_layer setDrawableSize:want];
     atomic_store_explicit(&s_scale, sc > 0 ? (float)sc : 1.0f, memory_order_relaxed);
+    rate_publish();
     sizes_publish((int)want.width, (int)want.height, (float)b.width, (float)b.height);
     watch_tell();
 }
@@ -441,6 +456,7 @@ static void full_screen_moved(int failed, int now)
     e.down = 1;
     qpush(&e);
 }
+- (void)windowDidChangeScreen:(NSNotification *)n { (void)n; rate_publish(); }
 - (void)windowDidResignKey:(NSNotification *)n
 {
     host_event e;
@@ -543,6 +559,7 @@ void host_window_watch(void (*changed)(void)) { atomic_store(&s_watch, changed);
 void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
+double host_display_hz(void) { return atomic_load_explicit(&s_hz, memory_order_relaxed); }
 
 void host_window_points(float *w, float *h)
 {

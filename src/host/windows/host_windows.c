@@ -433,6 +433,8 @@ void host_window_sizes(int *pw, int *ph, float *tw, float *th)
     *th = (float)*ph * 96.0f / (float)dpi;
 }
 
+double host_display_hz(void) { return 0; }
+
 /* (6.9) the dots per inch of the monitor the window is on, over 96 */
 float host_display_scale(void)
 {

@@ -49,6 +49,7 @@ void eng_files_stop(void);
 /* the network (net.c) */
 void eng_net_start(const char *lag);    /* --net-lag's, or NULL */
 void eng_net_stop(void);
+int eng_net_is_open(void);              /* the game's socket is (its machines each keep to the clock) */
 
 /* the sound (sound.c) */
 void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path);

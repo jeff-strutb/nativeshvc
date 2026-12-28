@@ -34,6 +34,7 @@ static void scale_read(void)
     atomic_store(&s_scale, d > 0 && d < ACONFIGURATION_DENSITY_ANY ? (float)d / 160.0f : 1.0f);
 }
 float host_display_scale(void) { return atomic_load(&s_scale); }
+double host_display_hz(void) { return 0; }
 /* the window, set and taken under w_lock: w_taken while the renderer draws a
    frame with it, w_kept the window the renderer keeps a surface on; w_gone a
    window that went while the renderer still kept a surface on it (it did not
