@@ -52,7 +52,7 @@ void eng_net_stop(void);
 int eng_net_is_open(void);              /* the game's socket is (its machines each keep to the clock) */
 
 /* the sound (sound.c) */
-void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path);
+void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path, const char *heard_path);
 void eng_sound_stop(void);
 void eng_sound_advance(uint64_t updates, uint32_t update_hz);
 double eng_sound_cost_ms(void);

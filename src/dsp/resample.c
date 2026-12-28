@@ -3,7 +3,7 @@
  * the input around its time, weighted by a sinc low-passed at the input's
  * Nyquist (raising the rate: the images above it go) or 95% of the output's
  * (lowering it), shaped by a Kaiser window (beta 8.6),
- * 32 taps; the taps come from a table of 512 phases, interpolated
+ * 32 taps, or when lowering the rate 48 for each time the input's is the output's; the taps come from a table of 512 phases, interpolated
  * linearly between the two nearest. The output's time is kept in input
  * frames as a whole and a 32-bit fraction (an integer: no double's
  * arithmetic per frame).
@@ -15,17 +15,20 @@
 
 #include "resample.h"
 
-#define TAPS 32
+#define TAPS_UP 32
+#define TAPS_DOWN 48
 #define PHASES 512
 #define PHASE_BITS 9              /* (PHASES = 1 << PHASE_BITS) */
-#define QUEUE 16384               /* input frames held (a power of 2) */
+#define QUEUE_UP 16384            /* input frames held (a power of 2), raising the rate */
+#define QUEUE_DOWN 65536
 
 struct Resampler {
     double base_step;              /* input frames per output frame */
     uint64_t step;                 /* the same, as adjusted, in 2^-32 frames */
     uint64_t pos;                  /* the next output's time, in 2^-32 input frames past q[at] */
-    float table[(PHASES + 1) * TAPS];
-    float q[QUEUE * 2];             /* input, left and right */
+    int taps, queue;
+    float *table;                  /* (PHASES + 1) * taps */
+    float *q;                      /* input, left and right */
     int at, n;                     /* the oldest frame kept; frames kept */
 };
 
@@ -45,9 +48,17 @@ Resampler *resample_new(double in_rate, double out_rate)
     Resampler *r = (Resampler *)calloc(1, sizeof *r);
     double cut = in_rate < out_rate ? 0.5 : 0.475 * out_rate / in_rate;   /* cycles per input frame */
     const double beta = 8.6, i0b = bessel_i0(beta);
-    int p, k;
+    int p, k, TAPS = in_rate <= out_rate ? TAPS_UP : TAPS_DOWN * (int)(in_rate / out_rate + 0.5);
     if (!r)
         return NULL;
+    r->taps = TAPS;
+    r->queue = in_rate <= out_rate ? QUEUE_UP : QUEUE_DOWN;
+    r->table = (float *)malloc((size_t)(PHASES + 1) * (size_t)TAPS * sizeof *r->table);
+    r->q = (float *)calloc((size_t)r->queue * 2, sizeof *r->q);
+    if (!r->table || !r->q) {
+        resample_free(r);
+        return NULL;
+    }
     r->base_step = in_rate / out_rate;
     r->step = (uint64_t)llround(r->base_step * 4294967296.0);
     for (p = 0; p <= PHASES; p++) {
@@ -68,7 +79,14 @@ Resampler *resample_new(double in_rate, double out_rate)
     return r;
 }
 
-void resample_free(Resampler *r) { free(r); }
+void resample_free(Resampler *r)
+{
+    if (r) {
+        free(r->table);
+        free(r->q);
+    }
+    free(r);
+}
 
 void resample_adjust(Resampler *r, double adjust)
 {
@@ -77,9 +95,25 @@ void resample_adjust(Resampler *r, double adjust)
 
 int resample_queued(const Resampler *r) { return r->n; }
 
+int resample_push_float(Resampler *r, const float *lr, int n)
+{
+    int i;
+    const int QUEUE = r->queue;
+    if (n > QUEUE - r->n)
+        n = QUEUE - r->n;
+    for (i = 0; i < n; i++) {
+        int j = (r->at + r->n + i) & (QUEUE - 1);
+        r->q[2 * j] = lr[2 * i];
+        r->q[2 * j + 1] = lr[2 * i + 1];
+    }
+    r->n += n;
+    return n;
+}
+
 int resample_push(Resampler *r, const int16_t *lr, int n)
 {
     int i;
+    const int QUEUE = r->queue;
     if (n > QUEUE - r->n)
         n = QUEUE - r->n;
     for (i = 0; i < n; i++) {
@@ -94,6 +128,7 @@ int resample_push(Resampler *r, const int16_t *lr, int n)
 int resample_pull(Resampler *r, float *lr, int n)
 {
     int o;
+    const int TAPS = r->taps, QUEUE = r->queue;
     for (o = 0; o < n; o++) {
         int whole = (int)(r->pos >> 32), p, k;
         uint32_t frac = (uint32_t)r->pos;

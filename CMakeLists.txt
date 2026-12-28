@@ -47,7 +47,7 @@ add_library(nshvc STATIC
   src/engine/files.c
   src/engine/inspect.c
   src/engine/net.c
-  src/dsp/resample.c)
+  src/dsp/resample.c src/dsp/curve.c)
 
 target_include_directories(nshvc
   PUBLIC include

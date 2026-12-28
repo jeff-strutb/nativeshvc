@@ -60,8 +60,10 @@ on each platform.
 
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
   for a see-through surface a step a sample (a quarter with 4 samples, an eighth with 8). There is no blended drawing.
-- **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules at 32,040 Hz, with the game's music code
-  on the audio thread; or (6.24) the game's own sound as plain PCM, made on the audio thread and mixed in.
+- **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules and in its time, with the game's music
+  code on the audio thread; or (6.24) the game's own sound as plain PCM, made on the audio thread and mixed in. As the
+  picture is drawn at the window's size, so (6.36) the sound is made at 96,120 Hz: a note has all that is in its sample,
+  where the console's 32,040 Hz lost what lay above 16 kHz or folded it back as false tones.
 - **Input.** Every keyboard key, controller button, stick and trigger, the pointer and every finger on a touch screen,
   each as the device has it. The game decides what each one does.
 - **Saves and game data.** Native files, written off the game's thread, in the system's save folder or, when the game asks, in its own folder so a copied game carries its records; and packaged assets.
@@ -117,7 +119,8 @@ game --headless --updates N           N updates, one picture each, no real time
      --updates N                      end after N updates
      --input FILE                     the devices by update number (docs/api.md section 7)
      --shots DIR                      each picture, as DIR/NNNNNN.ppm
-     --sound FILE                     16-bit stereo at 32,040 Hz (headless)
+     --sound FILE                     16-bit stereo at 32,040 Hz, the voices as the console makes them (headless)
+     --sound-heard FILE               what a player hears: 16-bit stereo at 48,000 Hz (headless)
      --ahead N                        N updates run ahead, no more than the game allows (docs/api.md section 1.1)
      --state FILE                     a hash of the game's kept memory after each real update
      --ahead-check                    each real update held against the one run ahead; exits 1 if any differ
@@ -147,6 +150,8 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   the first row's palette, and a mesh.
 - `tests/scenes/sprite_y_sub.c` checks that pieces of one sprite stacked in y, each at a fraction of a row, draw with no line between
   them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
+- `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening
+  makes them, up to 22 kHz, with nothing folded or mirrored, and a game's own voice the same as the engine's.
 - `m7check` measures Mode 7's anti-aliasing against the exact area mean of the console's lookup, and `cost` times the
   drawing case by case.
 - `tools/nshvc-check` compares a converted game's sound with the original's.

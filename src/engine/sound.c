@@ -1,7 +1,10 @@
 /* sound.c: the engine's sound on the audio thread: voices, envelopes, noise,
  * pitch modulation, echo and its filter by the SNES's rules, a sample at a
- * time at 32,040 Hz, resampled to the device. The game's music code runs here
- * at its own rate. Nothing on this thread waits on the game: samples are
+ * time at 32,040 Hz. The game's music code runs here
+ * at its own rate. What a player hears is the same voices with three frames
+ * to each of those (6.36, "the native sound" below), resampled to the device;
+ * the whole numbers of the console's own mix go on beside it, as a voice's
+ * output bends the next and is read by drivers, and for --sound. Nothing on this thread waits on the game: samples are
  * published once made, and messages cross in a one-way queue. */
 #include <math.h>
 #include <stdatomic.h>
@@ -9,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "curve.h"
 #include "engine.h"
 #include "host.h"
 #include "inspect.h"
@@ -19,6 +23,7 @@
 #define MAX_VOICES 1024     /* (6.32; 64 before) more than a game can sound: only those up to the highest ever keyed on cost time */
 #define MAX_SAMPLES 4096
 #define ECHO_BYTES (15 * 2048)
+#define FINE NSHVC_SOUND_FINE
 
 typedef struct {
     const uint8_t *data;
@@ -41,7 +46,7 @@ typedef struct {
     int byte;
     int step_pitch;
     uint8_t header, data, second;
-    int looped;
+    int looped, over;
     int16_t hist[24];
     int hist_next, pos;
     int kon_delay, stage, level, bent, out;
@@ -74,8 +79,9 @@ static uint32_t queue_size;
 static atomic_uint queue_head, queue_tail;
 
 static _Atomic uint64_t cost_ns, cost_frames;
-static Resampler *rs;
-static FILE *sound_file;
+static Resampler *rs, *rs_fine;          /* mix()'s to the device; the native sound to the device */
+static Resampler *rs_console;           /* headless: mix_fine()'s to --sound's rate */
+static FILE *sound_file, *heard_file;
 
 static const int16_t gauss[512] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -200,6 +206,169 @@ static int interpolate(const Voice *vc)
     return clamp16(out) >> 1;
 }
 
+/* the next four values decoded, and the block moved on at its end; `over` when that was the sample's last */
+static void go_on(Voice *vc)
+{
+    const Sample *s = vc->sample;
+    vc->over = 0;
+    /* the block's two bytes this decode takes: read where they were at the sample's start, as nothing moves them
+       in between but the key-on's restart (kon_delay 5), which sets no position that decodes */
+    vc->data = brr_byte(s, vc->block + (uint32_t)vc->byte);
+    vc->second = brr_byte(s, vc->block + (uint32_t)vc->byte + 1);
+    decode(vc);
+    if (s && s->pcm) {
+        vc->block += 8;
+        if (vc->block + 8 > s->size) {
+            const Sample *n = vc->source ? vc->source : s;
+            if (n->loop < n->size) {
+                vc->sample = n;
+                vc->block = n->loop;
+                vc->looped = 1;
+            } else {
+                vc->stage = RELEASE;
+                vc->level = 0;
+                vc->over = 1;
+            }
+        }
+    } else {
+        vc->byte += 2;
+        if (vc->byte >= 9) {
+            vc->block += 9;
+            if (vc->header & 1) {
+                if (vc->source)
+                    vc->sample = vc->source;
+                vc->block = vc->next_block;
+                vc->looped = 1;
+            }
+            vc->byte = 1;
+        }
+    }
+}
+
+/* ---- the native sound (6.36) ----------------------------------------------------
+ * A voice's place in its sample moves on evenly from one of the DSP's samples to the next, so it is known in between
+ * too: the voice is read there as well, three times for each, by the curves of dsp/curve.c, which need more values
+ * round the place than the DSP's four. All else (envelope, pitch, volumes, key-on) is the voice's as the DSP has it, at
+ * the DSP's own times. The echo is a line of three frames for each of the console's, its filter's taps as far apart in
+ * time as ever: below 16 kHz it is the console's filter. In floats, held within 16 bits where the DSP holds it. */
+#define PAST 32
+#define COMING 24
+static float around[MAX_VOICES][PAST + COMING]; /* a voice's values: hist's twelve end at PAST, with twenty older before
+                                                   them; then those it will decode next */
+static const Sample *coming_from[MAX_VOICES];   /* the source they were worked out with; NULL: none yet */
+static Voice ahead[MAX_VOICES];                 /* the voice as it will be after them */
+static uint8_t ahead_over[MAX_VOICES];          /* ... past its sample's end */
+static float noise_past[64];                    /* the noise's values, twice over, the oldest from noise_at on */
+static int noise_at;
+static float noise_fine[FINE];
+static float main_fine[FINE][2], echo_fine[FINE][2];
+static float echo_line[ECHO_BYTES / 4][FINE][2], echo_past[8][FINE][2];
+
+static float within(float v) { return v < -32768.0f ? -32768.0f : v > 32767.0f ? 32767.0f : v; }
+
+/* the next four of the values after those decoded, into `to`: a copy of the voice goes on ahead of it */
+static void go_ahead(int v, float *to)
+{
+    Voice *t = &ahead[v];
+    const Sample *s = t->sample;
+    int k = t->hist_next, i;
+    t->next_block = t->source ? t->source->loop : 0;
+    t->header = brr_byte(s, t->block);
+    /* what comes after a sample's end is never heard */
+    if (ahead_over[v] || !s || (!s->pcm && (t->header & 3) == 1) || (s->pcm && t->block + 1 >= s->size)) {
+        ahead_over[v] = 1;
+        memset(to, 0, 4 * sizeof *to);
+        return;
+    }
+    go_on(t);
+    ahead_over[v] = (uint8_t)t->over;
+    for (i = 0; i < 4; i++)
+        to[i] = t->hist[k + i];
+}
+
+/* all of them anew: at a key-on, or when the voice has another source to go into */
+static void look_ahead(int v)
+{
+    int i;
+    ahead[v] = voice[v];
+    ahead_over[v] = 0;
+    coming_from[v] = voice[v].source;
+    for (i = 0; i < COMING; i += 4)
+        go_ahead(v, &around[v][PAST + i]);
+}
+
+/* the four values just decoded, at k in hist */
+static void decoded(int v, int k)
+{
+    float *a = around[v];
+    int i;
+    memmove(a, a + 4, (PAST + COMING - 4) * sizeof *a);
+    for (i = 0; i < 4; i++)
+        a[PAST - 4 + i] = voice[v].hist[k + i];
+    if (coming_from[v] != voice[v].source)
+        look_ahead(v);
+    else
+        go_ahead(v, a + PAST + COMING - 4);
+}
+
+/* the voice between this sample's place and the next's, before it moves on */
+static void output_fine(int v)
+{
+    const Voice *vc = &voice[v];
+    float level = (float)vc->level * (1.0f / 2048.0f), rate = (float)vc->step_pitch * (1.0f / 4096.0f);
+    int k, ch;
+    if (!vc->noise && coming_from[v] != vc->source)
+        look_ahead(v);
+    for (k = 0; k < FINE; k++) {
+        float d;
+        if (vc->noise) {
+            d = noise_fine[k];
+        } else {
+            float place = (float)vc->pos * (1.0f / 4096.0f) + rate * (float)k * (1.0f / FINE);
+            int whole = (int)place;
+            /* the DSP's four values are hist's from `whole` on, its place between the second and the third */
+            d = curve_sum(curve_soft(rate, place - (float)whole), &around[v][PAST - 12 + 1 + whole - CURVE_BEFORE]);
+        }
+        d *= level;
+        for (ch = 0; ch < 2; ch++) {
+            float amp = d * (float)(ch ? vc->vol_r : vc->vol_l) * (1.0f / 64.0f);
+            main_fine[k][ch] = within(main_fine[k][ch] + amp);
+            if (vc->echo)
+                echo_fine[k][ch] = within(echo_fine[k][ch] + amp);
+        }
+    }
+}
+
+/* the noise has nothing between its steps to find: a wave through them, sixteen samples late */
+static void noise_step(void)
+{
+    int k;
+    noise_past[noise_at] = noise_past[noise_at + 32] = (float)((int16_t)(noise_bits << 1) >> 1);
+    noise_at = (noise_at + 1) & 31;
+    for (k = 0; k < FINE; k++)
+        noise_fine[k] = curve_sum(curve_flat((float)k * (1.0f / FINE)), &noise_past[noise_at]);
+}
+
+/* the echo and the whole, once the voices are in; to -1 to 1 */
+static void finish_fine(float *out)
+{
+    int k, ch, i;
+    for (k = 0; k < FINE; k++) {
+        for (ch = 0; ch < 2; ch++) {
+            float *line = &echo_line[echo_ptr / 4][k][ch], heard = 0, sum;
+            echo_past[echo_at][k][ch] = *line;
+            for (i = 0; i < 8; i++)
+                heard += echo_past[(echo_at + 1 + i) & 7][k][ch] * (float)fir[i];
+            heard = within(heard * (1.0f / 128.0f));
+            sum = main_fine[k][ch] * (float)(ch ? mvol_r : mvol_l) + heard * (float)(ch ? evol_r : evol_l);
+            *out++ = muted ? 0 : within(sum * (1.0f / 128.0f)) * (1.0f / 32768.0f);
+            if (!echo_writes_off)
+                *line = within(echo_fine[k][ch] + heard * (float)efb * (1.0f / 128.0f));
+            main_fine[k][ch] = echo_fine[k][ch] = 0;
+        }
+    }
+}
+
 static void envelope(Voice *vc)
 {
     int level = vc->level, rate, top;
@@ -286,6 +455,8 @@ static void voice_sample(int v, int nvoices)
             vc->byte = 1;
             vc->hist_next = 0;
             vc->header = 0;
+            memset(around[v], 0, sizeof around[v]);
+            coming_from[v] = NULL;
         }
         vc->level = vc->bent = 0;
         vc->pos = --vc->kon_delay & 3 ? 0x4000 : 0;
@@ -296,6 +467,8 @@ static void voice_sample(int v, int nvoices)
     else
         d = vc->noise ? (int16_t)(noise_bits << 1) >> 1 : interpolate(vc);
     vc->out = (d * vc->level) >> 11;
+    if (vc->level)
+        output_fine(v);
     if (s && !s->pcm && (vc->header & 3) == 1) {
         vc->stage = RELEASE;
         vc->level = 0;
@@ -313,37 +486,9 @@ static void voice_sample(int v, int nvoices)
     /* the decode, the block moved on at its end, the pitch added */
     vc->looped = 0;
     if (vc->pos >= 0x4000) {
-        /* the block's two bytes this decode takes: read where they were at the sample's start, as nothing moves them
-           in between but the key-on's restart (kon_delay 5), which sets no position that decodes */
-        vc->data = brr_byte(s, vc->block + (uint32_t)vc->byte);
-        vc->second = brr_byte(s, vc->block + (uint32_t)vc->byte + 1);
-        decode(vc);
-        if (s && s->pcm) {
-            vc->block += 8;
-            if (vc->block + 8 > s->size) {
-                const Sample *n = vc->source ? vc->source : s;
-                if (n->loop < n->size) {
-                    vc->sample = n;
-                    vc->block = n->loop;
-                    vc->looped = 1;
-                } else {
-                    vc->stage = RELEASE;
-                    vc->level = 0;
-                }
-            }
-        } else {
-            vc->byte += 2;
-            if (vc->byte >= 9) {
-                vc->block += 9;
-                if (vc->header & 1) {
-                    if (vc->source)
-                        vc->sample = vc->source;
-                    vc->block = vc->next_block;
-                    vc->looped = 1;
-                }
-                vc->byte = 1;
-            }
-        }
+        int k = vc->hist_next;
+        go_on(vc);
+        decoded(v, k);
     }
     vc->pos = (vc->pos & 0x3FFF) + vc->step_pitch;
     if (vc->pos > 0x7FFF)
@@ -377,7 +522,7 @@ static int final_out(int ch)
     return clamp16(m + e);
 }
 
-static void one_sample(int16_t *l, int16_t *r)
+static void one_sample(int16_t *l, int16_t *r, float *fine)
 {
     int v, ch, nvoices = limit_voices ? (int)limit_voices : MAX_VOICES;
     if (nvoices > MAX_VOICES)
@@ -405,6 +550,7 @@ static void one_sample(int16_t *l, int16_t *r)
     c5 = c5 ? c5 - 1 : 4;
     if (rate_due(noise_rate))
         noise_bits = ((noise_bits >> 1) & 0x3FFF) | (((noise_bits ^ (noise_bits >> 1)) & 1) << 14);
+    noise_step();
     echo_write(1);
     for (v = 0; v < nvoices; v++)
         voice_sample(v, nvoices);
@@ -417,6 +563,7 @@ static void one_sample(int16_t *l, int16_t *r)
         s = (int16_t)(echo_in[ch] + tap(6, ch));
         echo_in[ch] = clamp16(s + (int16_t)tap(7, ch)) & ~1;
     }
+    finish_fine(fine);
     *l = (int16_t)final_out(0);
     for (ch = 0; ch < 2; ch++)
         echo_sum[ch] = clamp16(echo_sum[ch] + (int16_t)((echo_in[ch] * efb) >> 7)) & ~1;
@@ -426,8 +573,8 @@ static void one_sample(int16_t *l, int16_t *r)
         *l = *r = 0;
 }
 
-/* a sample's time: the music code when it is due, then the sample */
-static void step(int16_t *lr)
+/* a sample's time: the music code when it is due, then the sample, and its frames of the native sound */
+static void step(int16_t *lr, float *fine)
 {
     if (music.tick && music.hz) {
         uint64_t due = samples_done * music.hz / DSP_RATE;
@@ -436,41 +583,95 @@ static void step(int16_t *lr)
             ticks_done++;
         }
     }
-    if (dsp_used)
-        one_sample(&lr[0], &lr[1]);
-    else
+    if (dsp_used) {
+        one_sample(&lr[0], &lr[1], fine);
+    } else {
         lr[0] = lr[1] = 0;
+        memset(fine, 0, FINE * 2 * sizeof *fine);
+    }
     samples_done++;
 }
 
-/* n samples (at most 128): the voices', then the game's own PCM mixed in (6.24) */
-static void block(int16_t *lr, int n)
+#define BLOCK 128
+
+typedef struct {
+    int16_t lr[BLOCK * 2];              /* the console's mix, with the game's */
+    int16_t own[BLOCK * 2];             /* mix()'s alone */
+    float fine[BLOCK * FINE * 2];       /* the voices' native sound and mix_fine()'s */
+} Block;
+
+/* n samples (at most BLOCK): the voices', then the game's own PCM mixed in (6.24, 6.36) */
+static void block(Block *b, int n)
 {
-    float add[128 * 2];
     int k;
     for (k = 0; k < n; k++)
-        step(lr + 2 * k);
-    if (!music.mix)
-        return;
-    memset(add, 0, (size_t)n * 2 * sizeof *add);
-    music.mix(add, (uint32_t)n);
-    for (k = 0; k < 2 * n; k++)
-        lr[k] = muted ? 0 : (int16_t)clamp16(lr[k] + (int)lrintf(add[k] * 32767.0f));
+        step(b->lr + 2 * k, b->fine + 2 * FINE * k);
+    if (music.mix) {
+        float add[BLOCK * 2];
+        memset(add, 0, (size_t)n * 2 * sizeof *add);
+        music.mix(add, (uint32_t)n);
+        for (k = 0; k < 2 * n; k++) {
+            int own = (int)lrintf(add[k] * 32767.0f);
+            b->own[k] = muted ? 0 : (int16_t)clamp16(own);
+            b->lr[k] = muted ? 0 : (int16_t)clamp16(b->lr[k] + own);
+        }
+    }
+    if (music.mix_fine) {
+        float add[BLOCK * FINE * 2];
+        memset(add, 0, (size_t)n * FINE * 2 * sizeof *add);
+        music.mix_fine(add, (uint32_t)n * FINE);
+        if (rs_console) {
+            float lr[BLOCK * 2];
+            if (muted)
+                memset(add, 0, (size_t)n * FINE * 2 * sizeof *add);
+            resample_push_float(rs_console, add, n * FINE);
+            resample_pull(rs_console, lr, n);   /* there are always as many: it began with some silence */
+            for (k = 0; k < 2 * n; k++)
+                b->lr[k] = (int16_t)clamp16(b->lr[k] + (int)lrintf(lr[k] * 32767.0f));
+        }
+        for (k = 0; k < 2 * FINE * n; k++)
+            b->fine[k] = muted ? 0 : b->fine[k] + add[k];
+    }
+}
+
+static void to_device(const Block *b, int n)
+{
+    if (rs)
+        resample_push(rs, b->own, n);
+    resample_push_float(rs_fine, b->fine, n * FINE);
+}
+
+/* the frames there are for the device, at most n */
+static int for_device(float *lr, int n)
+{
+    int made = resample_pull(rs_fine, lr, n), at, k;
+    for (at = 0; rs && at < made;) {
+        float own[BLOCK * 2];
+        int got = resample_pull(rs, own, made - at < BLOCK ? made - at : BLOCK);
+        if (!got)
+            break;
+        for (k = 0; k < 2 * got; k++)
+            lr[2 * at + k] += own[k];
+        at += got;
+    }
+    for (k = 0; k < 2 * made; k++)
+        lr[k] = lr[k] < -1.0f ? -1.0f : lr[k] > 1.0f ? 1.0f : lr[k];
+    return made;
 }
 
 /* ---- on the host's audio thread ---- */
 static void audio_cb(float *lr, int frames, void *user)
 {
-    int16_t in[128 * 2];
+    static Block b;
     int made;
     uint64_t t0 = host_ticks_ns();
     (void)user;
     eng_role = ENG_AUDIO;
-    while (resample_queued(rs) < frames * 2 + 64) {
-        block(in, 128);
-        resample_push(rs, in, 128);
+    while (resample_queued(rs_fine) < (frames * 2 + 64) * FINE) {
+        block(&b, BLOCK);
+        to_device(&b, BLOCK);
     }
-    made = resample_pull(rs, lr, frames);
+    made = for_device(lr, frames);
     if (made < frames)
         memset(lr + 2 * made, 0, (size_t)(frames - made) * 2 * sizeof *lr);
     atomic_fetch_add(&cost_ns, host_ticks_ns() - t0);
@@ -496,19 +697,20 @@ static void silent_thread(void *arg)
     eng_role = ENG_AUDIO;
     while (!stop_flag) {
         uint64_t due = (host_ticks_ns() - start) * DSP_RATE / 1000000000u;
-        int16_t lr[128 * 2];
+        static Block b;
         while (samples_done < due)
-            block(lr, due - samples_done < 128 ? (int)(due - samples_done) : 128);
+            block(&b, due - samples_done < BLOCK ? (int)(due - samples_done) : BLOCK);
         host_sleep_ms(4);
     }
 }
 
-void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path)
+void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path, const char *heard_path)
 {
     int v;
     music = *m;
-    dsp_used = !music.mix;
+    dsp_used = !music.mix && !music.mix_fine;
     rates_make();
+    curve_make(gauss);
     for (v = 0; v < MAX_VOICES; v++)
         voice[v].byte = 1;
     if (music.queue_bytes) {
@@ -519,9 +721,24 @@ void eng_sound_start(const nshvc_music *m, int headless, const char *sound_path)
     }
     if (sound_path && !(sound_file = fopen(sound_path, "wb")))
         fprintf(stderr, "nativeshvc: cannot write %s\n", sound_path);
+    if (headless && heard_path && !(heard_file = fopen(heard_path, "wb")))
+        fprintf(stderr, "nativeshvc: cannot write %s\n", heard_path);
+    if (headless && sound_file && music.mix_fine) {
+        /* as much as it looks round a frame, so that it always has as many to give as it was given */
+        static const float silence[48 * FINE * 2];
+        rs_console = resample_new(DSP_RATE * FINE, DSP_RATE);
+        if (!rs_console)
+            exit(70);
+        resample_push_float(rs_console, silence, 48 * FINE);
+    }
+    if (headless && !heard_file)
+        return;
+    rs = music.mix ? resample_new(DSP_RATE, OUT_RATE) : NULL;
+    rs_fine = resample_new(DSP_RATE * FINE, OUT_RATE);
+    if (!rs_fine || (music.mix && !rs))
+        exit(70);
     if (headless)
         return;
-    rs = resample_new(DSP_RATE, OUT_RATE);
     have_device = host_audio_open(OUT_RATE, audio_cb, NULL);
     if (!have_device)
         silent = host_thread_start(silent_thread, NULL, "nshvc audio");
@@ -537,6 +754,8 @@ void eng_sound_stop(void)
     }
     if (sound_file)
         fclose(sound_file);
+    if (heard_file)
+        fclose(heard_file);
 }
 
 /* headless: the sound up to `updates` updates, in order on the game thread */
@@ -546,11 +765,22 @@ void eng_sound_advance(uint64_t updates, uint32_t update_hz)
     uint64_t due = updates * DSP_RATE / update_hz;
     eng_role = ENG_AUDIO;
     while (samples_done < due) {
-        int16_t lr[128 * 2];
-        int n = due - samples_done < 128 ? (int)(due - samples_done) : 128;
-        block(lr, n);
+        static Block b;
+        int n = due - samples_done < BLOCK ? (int)(due - samples_done) : BLOCK;
+        block(&b, n);
         if (sound_file)
-            fwrite(lr, 2, (size_t)n * 2, sound_file);
+            fwrite(b.lr, 2, (size_t)n * 2, sound_file);
+        if (heard_file) {
+            float lr[BLOCK * 2];
+            int16_t out[BLOCK * 2];
+            int made, k;
+            to_device(&b, n);
+            while ((made = for_device(lr, BLOCK)) > 0) {
+                for (k = 0; k < 2 * made; k++)
+                    out[k] = (int16_t)lrintf(lr[k] * 32767.0f);
+                fwrite(out, 2, (size_t)made * 2, heard_file);
+            }
+        }
     }
     eng_role = role;
 }
@@ -761,3 +991,6 @@ void nshvc_echo(uint8_t delay, int8_t feedback, int8_t l, int8_t r, const int8_t
     if (f)
         memcpy(fir, f, 8);
 }
+
+const float *nshvc_sound_curve(float rate, float between) { return curve_soft(rate, between); }
+const float *nshvc_sound_curve_flat(float between) { return curve_flat(between); }

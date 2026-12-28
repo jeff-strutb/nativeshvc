@@ -41,7 +41,7 @@
 static nshvc_game game;
 static int headless;
 static uint64_t max_updates = UINT64_MAX;
-static const char *sound_path, *input_path, *inspect_path, *shots_dir, *state_path;
+static const char *sound_path, *heard_path, *input_path, *inspect_path, *shots_dir, *state_path;
 static int ahead_asked = -1, ahead_check, real_time;
 static const char *net_lag;
 
@@ -624,7 +624,7 @@ static void game_thread(void *arg)
             host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
         host_mutex_unlock(hs_lock);
     }
-    eng_sound_start(&game.music, headless, sound_path);
+    eng_sound_start(&game.music, headless, sound_path, heard_path);
     if (headless)
         run_headless();
     else
@@ -672,6 +672,8 @@ int nshvc_run(const nshvc_game *g, int argc, char **argv)
             max_updates = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--sound") && i + 1 < argc)
             sound_path = argv[++i];
+        else if (!strcmp(argv[i], "--sound-heard") && i + 1 < argc)
+            heard_path = argv[++i];
         else if (!strcmp(argv[i], "--input") && i + 1 < argc)
             input_path = argv[++i];
         else if (!strcmp(argv[i], "--inspect") && i + 1 < argc)

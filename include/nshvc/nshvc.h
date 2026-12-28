@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 35
-#define NSHVC_VERSION_PATCH 1
+#define NSHVC_VERSION_MINOR 36
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -120,8 +120,24 @@ typedef struct nshvc_music {
     /* (6.24) the game's own sound, plain PCM: called on the audio thread to fill `frames` frames of stereo
        (left, right, left...) in -1 to 1 at NSHVC_SOUND_HZ, mixed with the voices' output; NULL for none */
     void (*mix)(float *lr, uint32_t frames);
+    /* (6.36) the same at NSHVC_SOUND_FINE_HZ, for sound that has more to it than NSHVC_SOUND_HZ can hold: `frames` is
+       always a multiple of NSHVC_SOUND_FINE, so that a game can keep its time in frames of NSHVC_SOUND_HZ. Either,
+       both or neither */
+    void (*mix_fine)(float *lr, uint32_t frames);
 } nshvc_music;
-#define NSHVC_SOUND_HZ 32040    /* (6.24) the rate the engine mixes at: the voices' and mix()'s; resampled to the device */
+#define NSHVC_SOUND_HZ 32040    /* (6.24) the console's rate: the time the voices' envelopes and pitches go by, and mix()'s frames */
+#define NSHVC_SOUND_FINE 3      /* (6.36) the frames heard in each of those */
+#define NSHVC_SOUND_FINE_HZ (NSHVC_SOUND_HZ * NSHVC_SOUND_FINE)
+
+/* (6.36) a sample read at a place between two of its values, for a game's own voices in mix_fine: the weights of
+   NSHVC_SOUND_CURVE values, the first that of the value NSHVC_SOUND_CURVE_BEFORE before the place. `between`, 0 to 1,
+   is how far on the place is from its value to the next. They add up to 1. From the audio thread */
+#define NSHVC_SOUND_CURVE 32
+#define NSHVC_SOUND_CURVE_BEFORE 15
+/* as the engine's voices: with the console's soft tone, and nothing mirrored or folded. `rate` is how many values the
+   voice goes on in a frame of NSHVC_SOUND_HZ */
+const float *nshvc_sound_curve(float rate, float between);
+const float *nshvc_sound_curve_flat(float between);     /* with nothing taken off: a recording, or noise */
 
 /* ---- the game and the loop ---------------------------------------------------- */
 
@@ -148,7 +164,8 @@ typedef struct nshvc_game {
  *   --updates N      end after N updates
  *   --input FILE     the devices by update number (docs/api.md section 4)
  *   --shots DIR      each picture, as DIR/NNNNNN.ppm
- *   --sound FILE     the sound: 16-bit stereo at 32,040 Hz (headless)
+ *   --sound FILE     the sound: 16-bit stereo at 32,040 Hz, the voices as the console makes them (headless)
+ *   --sound-heard FILE   (6.36) the sound as a player hears it: 16-bit stereo at 48,000 Hz (headless)
  *   --ahead N        (6.28) N steps ahead to start with, no more than the game's run_ahead
  *   --state FILE     (6.28) a hash of the kept memory after each real update
  *   --ahead-check    (6.28) each real update held against the step ahead that guessed it; exits 1 if any differ
