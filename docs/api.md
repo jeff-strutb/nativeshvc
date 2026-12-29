@@ -1120,7 +1120,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.1.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.2.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1135,6 +1135,8 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.41.2: On phones with a PowerVR GPU (Pixel 10 and 11), tile layers, mosaic and Mode 7's plane are drawn as rectangles in
+  place of an instance a tile, which their driver lost or hung on. No API change.
 - 6.41.1: Cathode blends a dither all the way, to the edges of its patches and in thin slivers. Those used to keep their
   checkerboard.
 - 6.41.0: Picture shaders, any number of them. You pick one with `nshvc_picture_shader_set`, and

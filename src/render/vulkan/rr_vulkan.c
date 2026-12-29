@@ -18,6 +18,9 @@
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,7 @@
 #include "rr_window.h"
 #include "rr_spv.h"
 #include "host.h"
+#include "../../engine/shaders/programs.h"
 
 void *host_vulkan_loader(void);
 
@@ -57,6 +61,11 @@ VK_FUNCS(X)
 
 typedef struct { const void *vs; size_t vs_size; const void *fs; size_t fs_size; } Program;
 static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
+static const Program flat_programs[] = {        /* powervr's own: PROGRAMS */
+    { k_tiles_flat_vs, sizeof k_tiles_flat_vs, k_tiles_flat_fs, sizeof k_tiles_flat_fs },
+    { k_blocks_flat_vs, sizeof k_blocks_flat_vs, k_blocks_flat_fs, sizeof k_blocks_flat_fs },
+    { k_plane_flat_vs, sizeof k_plane_flat_vs, k_plane_flat_fs, sizeof k_plane_flat_fs },
+};
 
 #define MAX_TEXTURES 16384
 #define MAX_SHADERS 256
@@ -113,6 +122,14 @@ static VkQueue queue;
 static uint32_t family;
 static VkFormat depth_format;
 static int have_d32;                    /* a 32-bit float depth attachment (rr_depth_own) */
+/* an Imagination (PowerVR) GPU. On Pixel 10 and 11 phones (driver 6967606) passes with an instance a tile, most of them put
+   nowhere by the vertex stage, lost runs of their tiles and hung the GPU for seconds: window-sized ones of 65,000 to 94,000
+   vertices on all three phones measured, smaller ones on two. A window-sized pass of 1,400 ran at full speed. So what has an
+   instance a tile is drawn there as rectangles whose fragment stage finds the tiles (flat_of), the same picture for a hundredth of the
+   vertices. The rest is as it was where those phones drew right: no image is in lazily allocated memory or, drawn and read,
+   compressed (image_make_layers), and no program writes a sample mask where there is one sample to a pixel (shader_unmasked) */
+static int powervr;
+#define VENDOR_IMAGINATION 0x1010
 /* an NVIDIA GPU. On a GTX 1080 Ti (driver 582.28) a pass that cleared a one-sample depth and stencil, drew nothing and let
    them go wrote past the end of their memory, and the GPU was lost: Cathode's surround, every picture. That pass
    has no depth now (flat_pass). In those that need one it is kept after the pass, with which that GPU ran on too */
@@ -151,7 +168,9 @@ static VkCommandPool cmd_pool;
 static Frame frames[FRAMES];
 static Frame *F = &frames[0];           /* the frame being recorded, or read: the last one run */
 static VkCommandBuffer cmd;             /* its commands */
-static VkShaderModule vert_mod[RR_PROGRAMS], frag_mod[RR_PROGRAMS], game_mods[MAX_SHADERS];
+enum { TILES_FLAT = RR_PROGRAMS, BLOCKS_FLAT, PLANE_FLAT, PROGRAMS };     /* powervr's own, after every backend's (flat_of) */
+static VkShaderModule vert_mod[PROGRAMS], frag_mod[PROGRAMS], game_mods[MAX_SHADERS];
+static VkShaderModule frag_unmasked[PROGRAMS], game_unmasked[MAX_SHADERS];   /* powervr: those that write a sample mask, without it */
 static Image tex[MAX_TEXTURES];
 static Image none_colour, none_index, none_array;
 /* the screens by index: 0 the frame, 1 and 2 the extra targets, 3 and on the side targets (RR_SIDES); each resolved
@@ -181,6 +200,10 @@ static uint64_t views_gen = 1;          /* changes whenever a view or buffer a s
 static void fail(const char *what, VkResult r)
 {
     fprintf(stderr, "rr: vulkan: %s failed (VkResult %d)\n", what, (int)r);
+#if defined(__ANDROID__)
+    /* an app's stderr goes nowhere there */
+    __android_log_print(ANDROID_LOG_ERROR, "nativeshvc", "rr: vulkan: %s failed (VkResult %d)", what, (int)r);
+#endif
     exit(70);
 }
 
@@ -258,6 +281,72 @@ static VkShaderModule shader(const void *code, size_t bytes)
     ci.codeSize = bytes;
     ci.pCode = (const uint32_t *)code;
     return vkCreateShaderModule(dev, &ci, NULL, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+}
+
+/* a fragment program's module without its writes to gl_SampleMask, for a target of one sample: there a program that
+   covers less than half a pixel has discarded it, and any other covers the one sample, so the mask says nothing.
+   None where the program writes no mask, or does anything with it but write it */
+static VkShaderModule shader_unmasked(const void *code, size_t bytes)
+{
+    enum { NAME = 5, ENTRY = 15, VARIABLE = 59, LOAD = 61, STORE = 62, CHAIN = 65, DECORATE = 71, BUILTIN = 11, SAMPLE_MASK = 20, OUTPUT = 3 };
+    const uint32_t *in = (const uint32_t *)code;
+    size_t n = bytes / 4, i, k, len, at = 5;
+    uint32_t mask = 0, *out;
+    uint8_t *gone;                      /* by id: the mask, and the pointers into it */
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (n < 5)
+        return m;
+    for (i = 5; i < n; i += len) {
+        if (!(len = in[i] >> 16) || i + len > n)
+            return m;
+        if ((in[i] & 0xFFFF) == DECORATE && len == 4 && in[i + 2] == BUILTIN && in[i + 3] == SAMPLE_MASK)
+            mask = in[i + 1];
+    }
+    if (!mask || mask >= in[3])
+        return m;
+    out = (uint32_t *)malloc(bytes);
+    gone = (uint8_t *)calloc(in[3], 1);
+    if (!out || !gone)
+        exit(70);
+    gone[mask] = 1;
+    memcpy(out, in, 5 * sizeof *out);
+    for (i = 5; i < n; i += len) {
+        uint32_t op = in[i] & 0xFFFF;
+        len = in[i] >> 16;
+        if ((op == NAME || op == DECORATE || op == STORE) && gone[in[i + 1]])
+            continue;
+        if (op == VARIABLE && gone[in[i + 2]]) {
+            if (in[i + 3] != OUTPUT)
+                goto done;
+            continue;
+        }
+        if (op == CHAIN && gone[in[i + 3]]) {
+            gone[in[i + 2]] = 1;
+            continue;
+        }
+        if (op == LOAD && gone[in[i + 3]])
+            goto done;
+        if (op == ENTRY) {
+            /* its name, to the word with the 0 that ends it, then the variables it uses */
+            size_t start = at;
+            for (k = 3; k < len && (in[i + k] >> 24); k++)
+                ;
+            memcpy(out + at, in + i, (k + 1) * sizeof *out);
+            at += k + 1;
+            for (k++; k < len; k++)
+                if (in[i + k] != mask)
+                    out[at++] = in[i + k];
+            out[start] = (uint32_t)(at - start) << 16 | ENTRY;
+            continue;
+        }
+        memcpy(out + at, in + i, len * sizeof *out);
+        at += len;
+    }
+    m = shader(out, at * 4);
+done:
+    free(out);
+    free(gone);
+    return m;
 }
 
 /* an image destroyed now, with its views and framebuffers */
@@ -347,7 +436,7 @@ static int levels_of(int w, int h)
     return n;
 }
 
-/* an image; transient ones (never kept past their pass) in lazily allocated memory where the GPU has it */
+/* an image; transient ones (never kept past their pass) in lazily allocated memory where the GPU has it (but powervr) */
 static void image_make_layers(Image *t, VkFormat f, int w, int h, int samples, int levels, int layers, int array, VkImageUsageFlags usage,
                               VkImageAspectFlags aspect)
 {
@@ -356,6 +445,10 @@ static void image_make_layers(Image *t, VkFormat f, int w, int h, int samples, i
     VkMemoryRequirements r;
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     VkResult e;
+    if (powervr)
+        usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
+    if (powervr && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && (usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;      /* that driver keeps such an image uncompressed */
     image_free(t);
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = f;
@@ -744,6 +837,8 @@ static VkPipeline pipe_of(int program, int fshader, int blend, int depth, int st
     rs.depthBiasEnable = (rast & 8) != 0;
     rs.lineWidth = 1;
     ms.rasterizationSamples = kind == KIND_SCREEN || kind == KIND_OWN ? (VkSampleCountFlagBits)samples : kind == KIND_WINDOW ? (VkSampleCountFlagBits)pass_samples : VK_SAMPLE_COUNT_1_BIT;
+    if (ms.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT && (fshader ? game_unmasked[fshader] : frag_unmasked[program]))
+        st[1].module = fshader ? game_unmasked[fshader] : frag_unmasked[program];
     memset(&so, 0, sizeof so);
     so.failOp = so.passOp = so.depthFailOp = VK_STENCIL_OP_KEEP;
     so.compareOp = VK_COMPARE_OP_EQUAL;
@@ -1415,6 +1510,7 @@ int rr_open(void)
         VkImageFormatProperties fp;
         VkSampleCountFlags have;
         vkGetPhysicalDeviceProperties(phys, &pp);
+        powervr = pp.vendorID == VENDOR_IMAGINATION;
         nvidia = pp.vendorID == VENDOR_NVIDIA;
         have = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts & pp.limits.framebufferStencilSampleCounts;
         if (vkGetPhysicalDeviceImageFormatProperties(phys, COLOUR, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &fp) ==
@@ -1485,6 +1581,16 @@ int rr_open(void)
         }
         vert_mod[k] = shader(programs[k].vs, programs[k].vs_size);
         frag_mod[k] = shader(programs[k].fs, programs[k].fs_size);
+        if (!vert_mod[k] || !frag_mod[k])
+            return open_failed();
+        if (powervr)
+            frag_unmasked[k] = shader_unmasked(programs[k].fs, programs[k].fs_size);
+    }
+    for (k = RR_PROGRAMS; powervr && k < PROGRAMS; k++) {
+        const Program *g = &flat_programs[k - RR_PROGRAMS];
+        vert_mod[k] = shader(g->vs, g->vs_size);
+        frag_mod[k] = shader(g->fs, g->fs_size);
+        frag_unmasked[k] = shader_unmasked(g->fs, g->fs_size);
         if (!vert_mod[k] || !frag_mod[k])
             return open_failed();
     }
@@ -1571,15 +1677,20 @@ void rr_close(void)
             vkDestroyFence(dev, fr->fence, NULL);
     }
     buf_free(&readback);
-    for (k = 0; k < RR_PROGRAMS; k++) {
+    for (k = 0; k < PROGRAMS; k++) {
         if (vert_mod[k])
             vkDestroyShaderModule(dev, vert_mod[k], NULL);
         if (frag_mod[k])
             vkDestroyShaderModule(dev, frag_mod[k], NULL);
+        if (frag_unmasked[k])
+            vkDestroyShaderModule(dev, frag_unmasked[k], NULL);
     }
-    for (k = 0; k < MAX_SHADERS; k++)
+    for (k = 0; k < MAX_SHADERS; k++) {
         if (game_mods[k])
             vkDestroyShaderModule(dev, game_mods[k], NULL);
+        if (game_unmasked[k])
+            vkDestroyShaderModule(dev, game_unmasked[k], NULL);
+    }
     for (i = 0; i < sc_cap; i++)
         vkDestroySemaphore(dev, sc_done[i], NULL);
     free(sc_done);
@@ -1657,6 +1768,8 @@ instance:
     memset(vert_mod, 0, sizeof vert_mod);
     memset(frag_mod, 0, sizeof frag_mod);
     memset(game_mods, 0, sizeof game_mods);
+    memset(frag_unmasked, 0, sizeof frag_unmasked);
+    memset(game_unmasked, 0, sizeof game_unmasked);
     memset(screen_fb, 0, sizeof screen_fb);
     memset(screen_flat, 0, sizeof screen_flat);
     memset(screen_used, 0, sizeof screen_used);
@@ -2114,6 +2227,16 @@ static int has_picture(const rr_frame *f)
     return 0;
 }
 
+/* the program that draws a draw of an instance a tile (or a block) as rectangles, and how many of them; -1 for any other draw */
+static int flat_of(const rr_cmd *c, uint32_t *rectangles)
+{
+    int flat = c->program == P_TILES || c->program == P_TILES_SOLID ? TILES_FLAT : c->program == P_BLOCKS ? BLOCKS_FLAT : c->program == P_PLANE ? PLANE_FLAT : -1;
+    if (!powervr || c->shader || !c->instances || flat < 0)
+        return -1;
+    *rectangles = flat == BLOCKS_FLAT ? 2 : 1;          /* blocks_flat.vert: one a priority */
+    return flat;
+}
+
 /* the frame's passes recorded: the textures' (not when `again`, a frame being
    run again for reading: they are what they were), the window's when `window`
    (into framebuffer wfb of render pass wrp, its pipelines of kind wkind), and
@@ -2188,7 +2311,9 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             int ccw = (c->front_ccw != 0) ^ (wsized && mirror != 0);
             int rast = (c->cull ? 1 + (c->cull == RR_CULL_FRONT ? 2 : 0) + (ccw ? 1 : 0) : 0) | (c->bias != 0.0f || c->slope != 0.0f ? 8 : 0) |
                        (ps->depth_greater ? 16 : 0);
-            VkPipeline pl = pipe_of(c->program, c->shader < MAX_SHADERS ? c->shader : 0, c->blend, screen ? c->depth : 0, screen ? c->stencil : 0, kind,
+            uint32_t instances = c->instances;
+            int flat = flat_of(c, &instances);
+            VkPipeline pl = pipe_of(flat >= 0 ? flat : c->program, c->shader < MAX_SHADERS ? c->shader : 0, c->blend, screen ? c->depth : 0, screen ? c->stencil : 0, kind,
                                     screen ? pass_n(ps) : 1, screen ? rast : 0);
             VkViewport vp;
             VkRect2D sc;
@@ -2237,7 +2362,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             if (screen && rast & 8)
                 /* positive is nearer: added where nearer is greater, taken where less */
                 vkCmdSetDepthBias(cmd, rast & 16 ? c->bias : -c->bias, 0.0f, rast & 16 ? c->slope : -c->slope);
-            vkCmdDraw(cmd, c->vertices, c->instances, 0, 0);
+            vkCmdDraw(cmd, c->vertices, instances, 0, 0);
         }
         vkCmdEndRenderPass(cmd);
         if (to && ps->mips && to->levels > 1 && to->mv) {
@@ -2329,6 +2454,9 @@ int rr_draw(rr_frame *f)
                 if (game_mods[id])
                     vkDestroyShaderModule(dev, game_mods[id], NULL);
                 game_mods[id] = m;
+                if (game_unmasked[id])
+                    vkDestroyShaderModule(dev, game_unmasked[id], NULL);
+                game_unmasked[id] = powervr ? shader_unmasked(f->shaders[i].code, f->shaders[i].size) : VK_NULL_HANDLE;
             } else {
                 fprintf(stderr, "rr: vulkan: shader %u could not be made\n", id);
             }
