@@ -520,8 +520,10 @@ static void clear_new(VkImage i)
 #define ALL_WRITES (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
 #define ALL_READS (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | \
                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT)
-#define ALL_STAGES (VK_PIPELINE_STAGE_TRANSFER_BIT | SHADER_STAGES | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | \
-                    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+/* a pass's own: a subpass's side of a dependency has the graphics stages and their accesses only, no transfer */
+#define PASS_STAGES (SHADER_STAGES | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | \
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+#define ALL_STAGES (VK_PIPELINE_STAGE_TRANSFER_BIT | PASS_STAGES)
 
 /* a render pass of colour (samples), with depth and stencil and a resolve
    if `screen` is 1, with depth and stencil and no resolve if 2 (one sample,
@@ -575,14 +577,14 @@ static VkRenderPass render_pass_d(VkFormat f, int samples, int screen, VkAttachm
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     deps[0].dstSubpass = 0;
     deps[0].srcStageMask = ALL_STAGES;
-    deps[0].dstStageMask = ALL_STAGES;
+    deps[0].dstStageMask = PASS_STAGES;
     deps[0].srcAccessMask = ALL_WRITES;
-    deps[0].dstAccessMask = ALL_READS;
+    deps[0].dstAccessMask = ALL_READS & ~VK_ACCESS_TRANSFER_READ_BIT;
     deps[1].srcSubpass = 0;
     deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    deps[1].srcStageMask = ALL_STAGES;
+    deps[1].srcStageMask = PASS_STAGES;
     deps[1].dstStageMask = ALL_STAGES;
-    deps[1].srcAccessMask = ALL_WRITES;
+    deps[1].srcAccessMask = ALL_WRITES & ~VK_ACCESS_TRANSFER_WRITE_BIT;
     deps[1].dstAccessMask = ALL_READS;
     ci.attachmentCount = screen == 1 ? 3 : screen == 2 ? 2 : 1;
     ci.pAttachments = a;
@@ -2257,7 +2259,7 @@ static void sink_fit(int w, int h)
                VK_IMAGE_ASPECT_COLOR_BIT);
     image_make(&draw_ds, depth_format, w, h, pass_samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
-    image_make(&draw_img, COLOUR, w, h, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    image_make(&draw_img, COLOUR, w, h, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     v[0] = draw_ms.v;
     v[1] = draw_ds.v;
     v[2] = draw_img.v;
@@ -2520,7 +2522,8 @@ int rr_read(uint32_t *argb, int *w, int *h)
                    VK_IMAGE_ASPECT_COLOR_BIT);
         image_make(&ds, depth_format, last_w, last_h, pass_samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                    VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
-        image_make(&img, COLOUR, last_w, last_h, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        image_make(&img, COLOUR, last_w, last_h, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                   VK_IMAGE_ASPECT_COLOR_BIT);
         v[0] = ms.v;
         v[1] = ds.v;
         v[2] = img.v;
