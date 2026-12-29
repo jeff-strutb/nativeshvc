@@ -457,7 +457,8 @@ static int levels_of(int w, int h)
     return n;
 }
 
-static int bytes_of_dxgi(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8_UINT ? 1 : 4; }
+/* of the formats a texture that starts with every texel 0 has: COLOUR, LIGHT, R8_UINT and R32_UINT */
+static int bytes_of_dxgi(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8_UINT ? 1 : f == LIGHT ? 8 : 4; }
 
 /* a texture of `levels` levels and `layers` layers. bind: D3D11_BIND_*: one that is read is given a view of every level
    and layer; a render target a view of each layer's each level; a depth one view. One that is not multisampled nor a
