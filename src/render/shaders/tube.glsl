@@ -138,4 +138,13 @@ vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and wh
    A picture stretched wider is the same signal: it is as much wider on the screen. */
 const float RINGS = 0.016;
 const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-dot line's at 4:3 */
+/* What the trap may take of dots that alternate. A trap by itself takes every other dot wherever it is, and small writing with
+   its strokes that close is run together. A good set has a comb as well, which holds each line against those beside it: what
+   changes places from line to line, as a dither's dots do, is taken, however small it is; what stands in columns stays.
+   opposed: how much of the wave of every other dot has turned over on a line one or two away, of this line's own. Of two rows
+   of small letters it can be half.
+   tall: how many lines the column goes on for. A set with a comb shows a waterfall or lamplight drawn in columns as columns;
+   here those run together, as they were meant to, being taller than a letter's strokes. */
+float combed(float opposed, float tall) { return max(smoothstep(0.55, 0.85, opposed), smoothstep(8.0, 16.0, tall)); }
+const int TALLEST_LOOKED = 15;
 float trap_stretch() { return clamp(u.f[7].z / (u.f[7].w * u.f[1].x * DOT), 1.0, 1.5); }

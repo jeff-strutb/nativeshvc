@@ -1,4 +1,4 @@
-/* Run with --headless --updates 80, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
+/* Run with --headless --updates 110, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
    drawn on every other dot is see-through and what lies behind it stays as sharp as with nothing before it, whether the layer is
    of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
    RR_SAY=1 prints every number. */
@@ -8,11 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, SHADOWED, SHADOWED_BETWEEN, BETWEEN, CARDS };
-static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "shadowed", "shadowed, between", "between" };
+enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, SHADOWED, SHADOWED_BETWEEN, BETWEEN,
+       ZEROS, ZEROS_CLEAR, ZEROS_BETWEEN, ZEROS_CLEAR_BETWEEN, PATCH, PATCH_CLEAR, CARDS };
+static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "shadowed", "shadowed, between", "between",
+    "zeros", "zeros, clear", "zeros, between", "zeros, clear, between", "patch", "patch, clear" };
 enum { HELD = 6 };
 static nshvc_tiles tiles;
-static nshvc_map behind, veil, columns, letters, shadowed, plain;
+static nshvc_map behind, veil, columns, letters, shadowed, plain, zeros[2], plate, patch[2];
 static int drawn, read_so_far, w, h, say, failed;
 
 static void require(int ok, const char *card, const char *what, double got)
@@ -37,8 +39,8 @@ static nshvc_map all_of(uint16_t tile)
 
 static void init(void)
 {
-    static uint8_t t[6][64];
-    const uint16_t colours[4] = { 0, 0x7fff, 0, 0x294a };
+    static uint8_t t[12][64];
+    const uint16_t colours[5] = { 0, 0x7fff, 0, 0x294a, 0x56b5 };
     say = getenv("RR_SAY") != NULL;
     for (int k = 0; k < 64; ++k) {
         int x = k & 7, y = k >> 3;
@@ -46,12 +48,33 @@ static void init(void)
         t[2][k] = (x + y) & 1 ? 2 : 0;      /* a black shadow on every other dot */
         t[3][k] = x & 1 ? 2 : 0;            /* and in columns */
         t[4][k] = x == 3 ? 1 : 0;           /* a letter's stroke */
+        t[10][k] = (x + y) & 1 ? 2 : 4;     /* a dither of one layer's own two colours */
+        t[11][k] = 4;
         t[5][k] = (x & 3) < 2 ? 1 : (x & 3) == 2 ? 2 : 0;       /* strokes two dots wide, each with its shadow, and a clear dot */
+        /* noughts three dots wide and four apart, square and round: their strokes are on every other dot, along a whole row
+           of them. Dark on their own layer's plate, or white on a clear one */
+        for (int round_ = 0; round_ < 2; ++round_) {
+            int ends = y == 1 || y == 6, on = (x & 3) == 3 || y == 0 || y == 7 ? 0 : ends ? !round_ || (x & 3) == 1 : (x & 1) == 0;
+            t[6 + round_][k] = on ? 2 : 4;
+            t[8 + round_][k] = on ? 1 : 0;
+        }
     }
-    tiles = nshvc_tiles_create(4, 6, 1);
-    nshvc_tiles_write(tiles, 0, t, 6, NSHVC_TILES_PACKED);
-    behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), shadowed = all_of(5), plain = all_of(0);
-    nshvc_palette_write(0, 4, colours);
+    tiles = nshvc_tiles_create(4, 12, 1);
+    nshvc_tiles_write(tiles, 0, t, 12, NSHVC_TILES_PACKED);
+    behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), shadowed = all_of(5), plain = all_of(0), plate = all_of(11);
+    for (int clear = 0; clear < 2; ++clear) {
+        static nshvc_map_entry e[32 * 32];
+        for (int k = 0; k < 32 * 32; ++k)
+            e[k].tile = (uint16_t)(6 + 2 * clear + (k % 32 >= 16));
+        zeros[clear] = nshvc_map_create(32, 32);
+        nshvc_map_write(zeros[clear], 0, 0, 32, 32, e);
+        /* a dither as small as a shadow under somebody: 16 dots by 8 lines */
+        for (int k = 0; k < 32 * 32; ++k)
+            e[k].tile = (uint16_t)(k == 14 * 32 + 15 || k == 14 * 32 + 16 ? (clear ? 2 : 10) : clear ? 0 : 11);
+        patch[clear] = nshvc_map_create(32, 32);
+        nshvc_map_write(patch[clear], 0, 0, 32, 32, e);
+    }
+    nshvc_palette_write(0, 5, colours);
     nshvc_palette_write(128, 4, colours);
 }
 
@@ -71,11 +94,12 @@ static void draw(float between)
         screen.show_left = 32, screen.show_right = 224;
     nshvc_screen_set(&screen);
     nshvc_mode_set(1, 0, 0);
-    l.map = c >= LETTERS && c <= SHADOWED_BETWEEN ? plain : behind;
+    l.map = (c >= LETTERS && c <= SHADOWED_BETWEEN) || c >= ZEROS ? c == PATCH_CLEAR ? plate : plain : behind;
     nshvc_layer_set(1, &l);
     l.map = c == BARE || c == BARE_MATHS || c == SPRITES ? plain : c == COLUMNS ? columns : c == LETTERS ? letters :
-            c == SHADOWED || c == SHADOWED_BETWEEN ? shadowed : veil;
-    if (c == BETWEEN || c == SHADOWED_BETWEEN)
+            c == SHADOWED || c == SHADOWED_BETWEEN ? shadowed : c >= PATCH ? patch[c - PATCH] :
+            c >= ZEROS ? zeros[(c - ZEROS) & 1] : veil;
+    if (c == BETWEEN || c == SHADOWED_BETWEEN || c == ZEROS_BETWEEN || c == ZEROS_CLEAR_BETWEEN)
         l.scroll_x_sub = 1;
     nshvc_layer_set(0, &l);
     if (c == WINDOW) {
@@ -153,6 +177,24 @@ static void update(const nshvc_input *in)
                 at[k & 3] += pow((p[(int)(112.5 * h / 224) * w + (int)((k + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2) / 64;
         require(fabs(at[3] - at[2]) < 0.05, names[c], "light of a clear dot, less its shadow's", at[3] - at[2]);
         require(at[3] < 0.21, names[c], "light of a clear dot between strokes", at[3]);
+    } else if (c >= PATCH) {
+        double at[2] = { 0 };
+        for (int x = 124; x < 132; ++x)
+            for (int line = 112; line < 120; ++line)
+                for (int side = -1; side < 2; side += 2)
+                    at[(x + line) & 1] += pow((p[(int)((line + 0.5) * h / 224) * w + (int)((x + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2);
+        require(fabs(at[0] - at[1]) / (at[0] + at[1]) < 0.12, names[c], "a small dither's own dots left", fabs(at[0] - at[1]) / (at[0] + at[1]));
+    } else if (c >= ZEROS) {
+        /* the two rows in the middle of a nought: its strokes, and the hole between them */
+        for (int round_ = 0; round_ < 2; ++round_) {
+            double at[4] = { 0 };
+            for (int k = 0; k < 40; ++k)
+                for (int line = 0; line < 2; ++line)
+                    for (int side = -1; side < 2; side += 2)
+                        at[k & 3] += pow((p[(int)((107.5 + line) * h / 224) * w + (int)((k + 40 + 128 * round_ + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2);
+            double stroke = at[0] + at[2], hole = 2 * at[1];
+            require(fabs(hole - stroke) / (hole + stroke) > 0.15, names[c], round_ ? "round, the hole from the strokes" : "square, the hole from the strokes", fabs(hole - stroke) / (hole + stroke));
+        }
     } else {
         const double *b = bare[c == MATHS];
         if (c == TILES)

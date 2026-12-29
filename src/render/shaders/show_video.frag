@@ -17,7 +17,8 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
    for that: a narrow one, set to every other dot of the picture's own lines
    (2.7 MHz for 256 dots, 3.4 for 320) where a set's stands at the colour
    signal, and on all three guns alike so it mixes colours and never tints them.
-   It is the same everywhere on the screen, whatever is drawn there. A letter's
+   A set's comb then says how much of that it may take (tube.glsl combed), and it
+   is the same everywhere on the screen, whatever is drawn there. A letter's
    strokes are spread over many frequencies, so a narrow trap leaves them most
    of themselves: the narrower, the more, and the further into a striped area
    before its columns are gone. A narrow trap also rings: beside a strong edge
@@ -33,6 +34,32 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
 
    It runs on the light the voltages make, where a set has it on the
    voltages: there each edge of a strong colour would lose light. */
+vec3 sample_(int x, int y)
+{
+    return texelFetch(lines, clamp(ivec2(x, y), ivec2(0), textureSize(lines, 0) - 1), 0).rgb;
+}
+/* what stands out at a sample from what lies a dot to both its sides, halved */
+vec3 stands(int x, int y, int step_)
+{
+    vec3 here = sample_(x, y), left = here - sample_(x - step_, y), right = here - sample_(x + step_, y);
+    return 0.5 * (max(min(left, right), 0.0) + min(max(left, right), 0.0));
+}
+/* the wave of every other dot about a sample, by one sample a dot (show_dots) */
+vec3 wave_of(int x, int y, float dot_wide, float apart)
+{
+    vec3 band = vec3(0.0), about = vec3(0.0);
+    float sum = 0.0, skew = 0.0;
+    for (int k = -9; k <= 9; k++) {
+        vec3 e = sample_(x + int(floor(float(k) * dot_wide + 0.5)), y);
+        float w = exp(-0.5 * float(k * k) * apart * apart), turn = (k & 1) == 0 ? w : -w;
+        sum += w;
+        skew += turn;
+        band += turn * e;
+        about += w * e;
+    }
+    return (band - about * (skew / sum)) / sum;
+}
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(lines, 0);
@@ -78,5 +105,16 @@ void main()
     odd = (odd - about * (skew.y / about_)) / about_;
     /* half the step between two colours that alternate: their wave's first harmonic is 4 / pi of it, seen here halved */
     vec3 stripes = sqrt(even * even + odd * odd) * (0.5 * PI / cos(PI * every_other * apart));
-    result.rgb = here - min(stripes, out_) * sign(most + least);
+    vec3 mine = wave_of(p.x, p.y, dot_wide, dot_wide * apart / wide), stand = most + least;
+    float opposed = 0.0, tall = 1.0, own = max(dot(mine, mine), 0.00000001), much = dot(stand, stand);
+    for (int k = -2; k <= 2; k++)
+        if (k != 0)
+            opposed = max(opposed, -dot(mine, wave_of(p.x, p.y + k, dot_wide, dot_wide * apart / wide)) / own);
+    if (opposed < 0.85) {
+        int by = dot(stands(p.x, p.y - 1, step_), stand) > 0.25 * much || dot(stands(p.x, p.y + 1, step_), stand) > 0.25 * much ? 1 : 2;
+        for (int way = -by; way <= by; way += 2 * by)
+            for (int k = way; abs(k) <= TALLEST_LOOKED && dot(stands(p.x, p.y + k, step_), stand) > 0.25 * much; k += way)
+                tall += float(by);
+    }
+    result.rgb = here - combed(opposed, tall) * min(stripes, out_) * sign(stand);
 }
