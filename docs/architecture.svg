@@ -26,7 +26,7 @@
 
   <!-- The API -->
   <rect x="30" y="242" width="940" height="40" rx="10" fill="#fdf0d5" stroke="#b7791f"/>
-  <text x="500" y="267" font-weight="bold" font-size="14" text-anchor="middle" fill="#1b2a41">The API  ·  nshvc/nshvc.h  ·  version 6.5  ·  docs/api.md  ·  the SNES's units, without its limits</text>
+  <text x="500" y="267" font-weight="bold" font-size="14" text-anchor="middle" fill="#1b2a41">The API  ·  nshvc/nshvc.h  ·  version 6.41  ·  docs/api.md  ·  the SNES's units, without its limits</text>
 
   <!-- The engine -->
   <rect x="30" y="298" width="940" height="152" rx="10" fill="#edf7ed" stroke="#2f855a"/>
@@ -49,7 +49,7 @@
     <text x="518" y="356" font-weight="bold">Sound</text>
     <text x="518" y="378">sound.c, src/dsp</text>
     <text x="518" y="396">voices, envelopes, echo,</text>
-    <text x="518" y="414">32,040 Hz, game's music code</text>
+    <text x="518" y="414">96,120 Hz, game's music code</text>
     <text x="746" y="356" font-weight="bold">Input, files, inspection</text>
     <text x="746" y="378">input.c: devices as they are</text>
     <text x="746" y="396">files.c: saves, packaged data</text>
@@ -87,7 +87,7 @@
     <text x="50" y="887">changes by line as strips of rows</text>
     <text x="50" y="904">colour maths against the sub screen, then brightness</text>
     <text x="50" y="921">mosaic, hires, interlace, direct colour, offset-per-tile</text>
-    <text x="50" y="938">texels sharp; edges smoothed by 8 samples a pixel, else 4</text>
+    <text x="50" y="938">texels sharp; edges smoothed by 4 samples a pixel, else fewer</text>
   </g>
 
   <!-- Pipeline flow -->
@@ -116,7 +116,7 @@
     <text x="592" y="738">main: multisampled, depth and stencil, window size,</text>
     <text x="592" y="756">resolved into the window with margins and overlays</text>
     <text x="592" y="817" font-weight="bold">Renderer  ·  src/render  ·  rr.h</text>
-    <text x="592" y="835">Metal · Vulkan · Direct3D 12; knows no console</text>
+    <text x="592" y="835">Metal · Vulkan · Direct3D 12 and 11; knows no console</text>
     <text x="592" y="885" font-weight="bold">The window</text>
     <text x="592" y="903">the picture's shape: 4:3 by default, or the</text>
     <text x="592" y="921">game's (8:7, fill), centred in black margins</text>
@@ -127,7 +127,7 @@
   <text x="50" y="990" font-size="15" font-weight="bold" fill="#1b2a41">Hosts  ·  src/host  ·  host.h</text>
   <g fill="#1b2a41">
     <text x="50" y="1014">window, events, input devices, audio out, files and threads, for each platform</text>
-    <text x="50" y="1034">macOS, iOS, Android, Windows (Vulkan or Direct3D 12), Linux, headless</text>
+    <text x="50" y="1034">macOS, iOS, Android, Windows (Direct3D 12 or 11, or Vulkan), Linux, headless</text>
     <text x="50" y="1054">A new platform implements host.h, and rr.h if it needs a new GPU API. Nothing else changes.</text>
   </g>
 
