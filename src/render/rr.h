@@ -14,8 +14,8 @@
  * begins and resolved straight into the window's drawable when it ends.
  * With no drawable (a window that is gone or hidden, or none: headless, but
  * for RR_DRAW) the window's pass does not run; and when the frame has no pass into the picture
- * target, no pass but a texture's does (what only the window's pass reads is
- * left out with it). A frame that has one is an interlaced picture, state
+ * target, no pass but a texture's and a light target's does (what only the
+ * window's pass reads is left out with it). A frame that has one is an interlaced picture, state
  * that builds up from one picture to the next: all its passes but the
  * window's run on every picture, drawable or not. The frame target and the two extra targets
  * are made the same way, multisampled with depth and stencil, but resolved
@@ -36,10 +36,10 @@
  * A light target (RR_TARGET_LIGHT, the pass's `layer` of RR_LIGHTS) holds
  * linear light: four 16-bit floats a pixel, which every device here can
  * filter and blend, one sample, no depth or stencil, of the size its pass
- * gives (`width`, `height`) and never turned (code 0 or 1). Its pass runs as a
- * window-sized one's does, and again for a read. It keeps what was last
- * drawn into it, so a frame may read what one before drew; one never drawn
- * into reads 0. Not multisampled, its pass has no draw that uses depth.
+ * gives (`width`, `height`) and never turned (code 0 or 1). It keeps what was
+ * last drawn into it, so a frame may read what one before drew: its pass runs
+ * on every frame, drawable or not, and is not run again for a read. One never
+ * drawn into reads 0. Not multisampled, its pass has no draw that uses depth.
  * A texture target is one of the frame's textures made with RR_TEX_TARGET.
  * A pass into the picture or a texture clears it to the pass's colour, or
  * keeps what it held (`load`; a target just made, and neither written nor

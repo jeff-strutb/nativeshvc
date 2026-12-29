@@ -1110,11 +1110,11 @@ static int pass_n(const rr_pass *ps)
 /* a side target with a size of its own: it feeds textures, and runs as a texture's pass does (rr.h) */
 static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
 
-/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+/* whether a pass is left out: a texture's (and a light's, and a sized side target's) when the frame is run again for a read, the window's
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
-    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+    return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
 static void screen_free(int k)
@@ -1171,7 +1171,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
         int t = ps->target, sc = screen_at(ps);
         if (t == RR_TARGET_TEXTURE || pass_out(ps, window, others, again))
             continue;
-        if (sc >= 0) {
+        if (ps->target != RR_TARGET_LIGHT && sc >= 0) {
             used[sc] = 1;
             count[sc] = pass_n(ps);
             own[sc] = t == RR_TARGET_SIDE && ps->depth_own;
@@ -1371,7 +1371,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, in
         *to = t;
         *kind = t->format == RR_R8U ? KIND_INDEX : t->format == RR_R32U ? KIND_INDEX32 : KIND_COLOUR;
     } else if (ps->target == RR_TARGET_LIGHT) {
-        *tw = (int)ps->width;           /* its own, made or not, or still of another size: with no window it is made only for a read */
+        *tw = (int)ps->width;           /* its own, made or not, or still of another size */
         *th = (int)ps->height;
         *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
         *kind = KIND_LIGHT;

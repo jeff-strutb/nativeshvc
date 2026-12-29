@@ -3,7 +3,8 @@
      RR_SIZE=1191x893 crt_still --headless --updates 460
      RR_SIZE=1191x893 RR_SCAN=2 RR_DRAWS=2 crt_still --headless --updates 460
    The same pictures twice over. In the first round each new one stands for a few updates, and one for longer than the scene is
-   kept; in the second a tile nothing shows is written anew every update, so that every one is drawn whole. Tiles, tiles
+   kept; in the second something that is not seen is drawn elsewhere every update, a sprite of no colour or an image past the
+   window's edge, so that every one is drawn whole whatever the engine makes of its textures. Tiles, tiles
    between dots, a sprite, what is written into textures as it stands, and a list with an image that fills the window, as a
    movie is. */
 #include "nshvc/nshvc.h"
@@ -82,7 +83,8 @@ static void draw(float between)
     /* the picture that stands: a new one every 4 updates, then one for 130, then every 3 */
     const int n = at < 0 ? 0 : at < 60 ? at / 4 : at < 190 ? 15 : 16 + (at - 190) / 3, movie = n % 5 > 2 || n == 15;
     const uint32_t p[4] = { 0, 0x101820u + 0x030201u * (unsigned)(n % 9), 0x203018, n % 4 < 2 ? 0xffffff : 0xf0c040 };
-    nshvc_sprite one = { .x = 40 + 9 * n, .y = 60 + 5 * n, .width = 2, .height = 2, .tiles = tiles, .tile = 3, .priority = 3, .x_sub = (int16_t)(n % 3 == 1 ? 77 : 0) };
+    nshvc_sprite one[2] = { { .x = 40 + 9 * n, .y = 60 + 5 * n, .width = 2, .height = 2, .tiles = tiles, .tile = 3, .priority = 3, .x_sub = (int16_t)(n % 3 == 1 ? 77 : 0) },
+                            { .x = updates % 200, .y = 20, .width = 1, .height = 1, .tiles = tiles, .tile = 4, .priority = 3 } };
     uint8_t t[64];
     int k;
     (void)between;
@@ -102,11 +104,6 @@ static void draw(float between)
     }
     nshvc_palette_write_rgb(0, 4, p);
     nshvc_palette_write_rgb(128, 4, p);
-    if (which) {
-        memset(t, updates % 4, 64);
-        t[0] = (uint8_t)(updates % 3);
-        nshvc_tiles_write(tiles, 5, t, 1, NSHVC_TILES_PACKED);
-    }
     /* a tile that is seen, written while all else stands */
     memset(t, 3, 64);
     if (at % 8 == 5 && n != 15)
@@ -124,6 +121,11 @@ static void draw(float between)
         nshvc_screen_set(&s);
         nshvc_draw_list_clear(list, 1191, 893);
         nshvc_draw_image(list, film, &all, NULL);
+        if (which) {
+            const float x = (float)(1300 + updates % 50);
+            const nshvc_rect past = { x, 0, x + 8, 8 };
+            nshvc_draw_image(list, film, &past, NULL);
+        }
         nshvc_picture_lists(&list, 1, (uint32_t)(at > 200 ? 4 * (at - 200) : 0) << 24);
         return;
     }
@@ -134,7 +136,7 @@ static void draw(float between)
     nshvc_mode_set(1, 0, 0);
     nshvc_layer_set(0, &block);
     nshvc_layer_set(1, &ground);
-    nshvc_sprites_set(&one, 1, 0);
+    nshvc_sprites_set(one, which ? 2 : 1, 0);
 }
 
 static void update(const nshvc_input *input)

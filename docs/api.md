@@ -198,7 +198,7 @@ Every pass but the last two works on the signal, in 16-bit float targets. Their 
 
 If the display wants another picture of the same update, and nothing in the scene moved, the signal isn't worked out again. Only `screen` runs. Your `draw` can write the same tiles, colors and images again and it still counts as the same picture (6.41.4).
 
-A scene that stands still from one update to the next isn't worked out again either. The phosphor's glow and the glass still move on in time, so a held picture settles the way it should. A movie at 15 frames a second is the best case, because three of every four updates show the same frame (6.41.4).
+A scene that stands still from one update to the next isn't worked out again either. The phosphor's glow and the glass still move on in time, so a held picture settles the way it should. A movie at 15 frames a second is the best case, because three of every four updates show the same frame (6.41.4). A paused game keeps its picture for as long as it's paused (6.41.5).
 
 | Pass | What it does |
 |---|---|
@@ -292,6 +292,8 @@ RR_SIZE=1371x893 tests/crt_surge --headless --updates 130
 RR_SIZE=1371x893 tests/crt_twice --headless --updates 60
 RR_SIZE=1371x893 tests/crt_still --headless --updates 460
 RR_SIZE=1371x893 RR_SCAN=2 RR_DRAWS=2 tests/crt_still --headless --updates 460
+RR_SIZE=1371x893 tests/crt_seldom --headless --updates 120
+RR_SIZE=1371x893 tests/crt_paused --headless --updates 30
 ```
 
 - `crt_check` checks the energy, the edges, the interlaced path and the unfiltered one. It doesn't know about `RR_HDR`.
@@ -301,6 +303,8 @@ RR_SIZE=1371x893 RR_SCAN=2 RR_DRAWS=2 tests/crt_still --headless --updates 460
 - `crt_surge` checks that a picture that's suddenly brighter swells by the right amount, and that a held or settled picture doesn't swell at all. The others run without the surge (`RR_STEADY=1`, for tests).
 - `crt_twice` draws every update three times and checks that the picture stays the same to the bit, however much moves from one update to the next, and that a draw that does change something still shows it. `RR_DRAWS=N` draws each update N times with no window.
 - `crt_still` shows scenes that stand still for a while, once as the engine draws them and once with every update forced to be worked out whole. The two have to match to the bit.
+- `crt_seldom` reads two pictures with none before them read, and holds them to the same ones with every picture read.
+- `crt_paused` draws one update 300 times, as a paused game does. The picture has to stay, and settle.
 
 `RR_HDR=N` draws as if for a display that shows N times its white, dimmed N times so it can be read. On a Mac the Vulkan renderer runs these too, through MoltenVK (`-DNSHVC_HOST=null -DNSHVC_RENDER=vulkan`).
 
@@ -1132,7 +1136,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.4.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.5.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1147,6 +1151,11 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.41.5: Fixes two faults 6.41.4 brought to Cathode. A game that stayed paused went black after about 120 pictures, a second or
+  two, because nothing drew into the tube's light and the renderer let it go. Now the picture stays, and after 60 pictures the tube
+  goes on in time, so whatever was moving settles. And with no window, a scene that stood still came out wrong or black
+  unless every picture before it had been read, because its light was never drawn. Light targets are now drawn for
+  every picture, window or not. No API change.
 - 6.41.4: Fixes a flicker in Cathode on displays that refresh faster than the game updates, a 120 Hz phone for one. Whatever
   moved left its trail on the first refresh of an update and not on the second, so the light jumped up and down 60 times a
   second. You'd see it whenever the beam wasn't scanning, such as for the first second after you turn Cathode on. 6.41.3

@@ -1859,11 +1859,11 @@ static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps-
 /* whether a pass draws into a window-sized target: turned with the display */
 static int window_sized(const rr_pass *ps) { return ps->target != RR_TARGET_TEXTURE && ps->target != RR_TARGET_LIGHT && !sized(ps); }
 
-/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+/* whether a pass is left out: a texture's (and a light's, and a sized side target's) when the frame is run again for a read, the window's
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
-    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+    return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
 /* the window-sized targets the passes draw into, made at this size, and only
@@ -1895,7 +1895,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
         int sc = screen_at(ps);
         if (ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_WINDOW || pass_out(ps, 0, others, again))
             continue;
-        if (sc >= 0) {
+        if (ps->target != RR_TARGET_LIGHT && sc >= 0) {
             used[sc] = 1;
             count[sc] = pass_n(ps);
             own[sc] = ps->target == RR_TARGET_SIDE && ps->depth_own;
@@ -2130,7 +2130,7 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int turns, int wkind, 
             return 0;
         *to = t;
     } else if (ps->target == RR_TARGET_LIGHT) {
-        *tw = (int)ps->width;           /* its own, made or not, or still of another size: with no window it is made only for a read */
+        *tw = (int)ps->width;           /* its own, made or not, or still of another size */
         *th = (int)ps->height;
         *to = ps->layer < RR_LIGHTS ? &light[ps->layer] : NULL;
         if (!*to || !(*to)->i) {

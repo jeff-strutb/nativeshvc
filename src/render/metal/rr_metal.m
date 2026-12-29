@@ -498,11 +498,11 @@ static int screen_at(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE ? 
 
 /* a side target with a size of its own: it feeds textures, and runs as a texture's pass does (rr.h) */
 static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps->width && ps->height; }
-/* whether a pass is left out: a texture's (and a sized side target's) when the frame is run again for a read, the window's
+/* whether a pass is left out: a texture's (and a light's, and a sized side target's) when the frame is run again for a read, the window's
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
-    return ps->target == RR_TARGET_TEXTURE || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
+    return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
 /* the samples a pixel of what a pass draws into has: the screens', a side target's own, a colour texture's 1 */
@@ -993,7 +993,7 @@ int rr_draw(rr_frame *f)
                 th = (int)to.height;
             }
             if (ps->target == RR_TARGET_LIGHT) {
-                tw = (int)ps->width;            /* its own, made or not: with no window it is made only for a read */
+                tw = (int)ps->width;            /* its own */
                 th = (int)ps->height;
             }
             for (i = ps->first; i < ps->first + ps->count; i++) {

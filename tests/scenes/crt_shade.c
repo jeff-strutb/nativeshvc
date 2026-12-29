@@ -1,7 +1,7 @@
 /* crt_shade.c: shading that goes down the picture in steps of the console's 32, as a menu's windows have it, under the display
  * filter (picture.c shades_smooth). Headless, at any size with about four rows or more to a line:
  *
- *   RR_SIZE=1300x1300 crt_shade --headless --updates 40
+ *   RR_SIZE=1300x1300 crt_shade --headless --updates 41
  *
  * The backdrop has the fixed colour added or taken away, line by line: a step each ten lines at the left; right of column 128
  * two boxes, a step each two lines in one and each four in the other, from 7 steps lighter to 7 darker. Under the filter no

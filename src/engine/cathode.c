@@ -56,7 +56,7 @@ static struct {
 } scan;
 
 
-static struct { int there; uint64_t update, hash; } held;       /* the picture before (same_picture) */
+static struct { int there, times; uint64_t update, hash; } held;    /* the picture before (same_picture); times: how often it has been asked for again */
 
 /* the scene as the beam last had it drawn (scene_still): what its passes drew, whether any texture was written since with
    something else, or drawn into, and the pictures since. draws: this picture draws into one */
@@ -185,12 +185,14 @@ static void scan_watch(void)
 }
 
 /* Whether the picture is the very one before it: the same update's, drawn the same way, with nothing new in any texture. It is
-   on the tube already, and a set would not draw it twice either. */
+   on the tube already, and a set would not draw it twice either. But not for good: a game that is paused has one update for as long as
+   it likes, and the tube goes on in time after a second or less of it, so its light stays drawn and what was moving settles. */
 static int same_picture(void)
 {
     const uint64_t update = eng_shader_time()->update, h = scene_hash();
     const int drawn = held.there && update == held.update && h == held.hash, same = textures_same() && !F->nshaders;
     size_t i;
+    held.times = same && drawn ? held.times + 1 : 0;
     held.there = 1;
     held.update = update;
     held.hash = h;
@@ -198,7 +200,7 @@ static int same_picture(void)
         scene.draws |= F->passes[i].target == RR_TARGET_TEXTURE;
     scene.changed |= !same || scene.draws;
     scene.since++;
-    return same && drawn;
+    return held.times > 0 && held.times < KEPT_FOR;
 }
 
 /* The scene's passes, all there are so far, are in the frame. If they draw what the last ones drawn did, to the bit, what those
