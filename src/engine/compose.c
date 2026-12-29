@@ -323,10 +323,11 @@ static int32_t colour_word(int v, const eng_state *s)
            ((s->bright & 15) < 15 ? s->bright_sub & 255 : 0) << 16;
 }
 
-/* the fixed colour a draw's maths reads, 15-bit BGR; 0x8000 where it fades from row to row (fade_table) */
+/* the fixed colour a draw's maths reads, 15-bit BGR; 0x8000 where it fades from row to row (fade_table), and 0x10000 times the
+   set of rows it is in */
 static int32_t colour_fixed(int v, const eng_state *s)
 {
-    return !in_frame(v) || s->blank || !maths_of(s) ? 0 : s->fade ? 0x8000 : (int32_t)(s->b.fixed_bgr15 & 0x7FFF);
+    return !in_frame(v) || s->blank || !maths_of(s) ? 0 : s->fade ? 0x8000 + (s->fade - 1) * 0x10000 : (int32_t)(s->b.fixed_bgr15 & 0x7FFF);
 }
 
 /* whether two states have the same colour settings on view v */
@@ -1908,9 +1909,9 @@ static void fade_table(void)
     F->data[rows_at - 2] = 0;
     if (!P->fade)
         return;
-    at = words((size_t)P->h);
+    at = words((size_t)P->h * (size_t)P->fade_sets);
     F->data[rows_at - 2] = at;
-    memcpy(&F->data[at], P->fade, (size_t)P->h * 4);
+    memcpy(&F->data[at], P->fade, (size_t)P->h * (size_t)P->fade_sets * 4);
 }
 
 /* ---- the colour window: a bit a picture pixel, set inside it ---- */
@@ -3085,6 +3086,7 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
 enum { TUBE_LINES, TUBE_VEIL, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_NEAR = TUBE_PHOSPHOR + 2, TUBE_ACROSS, TUBE_SPREAD, TUBE_GLASS, TUBE_FINE = TUBE_GLASS + 2 };
 enum { TUBE_SAMPLES = 1920, TUBE_LINES_MOST = 576 };    /* along a line, to a picture height; the most lines a set is given */
 static int tube_on;
+int eng_tube_on(void) { return tube_on; }
 
 /* Whether this picture can be sent to the beam a texel a dot: every layer is on whole ones, and nothing finer lies over it.
    Else it is drawn with ten samples to a dot (tube_raster), so that a dot lies as near where it is. The beam takes either the

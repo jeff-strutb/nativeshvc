@@ -41,7 +41,8 @@
  * MATHS_U.f[1].w: the fixed colour, 15-bit BGR; or 0x8000 (6.38), it fades down
  * the picture: the colours of the rows' middles, a word a picture row (10 bits a
  * channel in 32nds of a 5-bit step; bit 31 set, clear where a row has none),
- * start at the word MATHS_DATA.w[MATHS_U.i[7].w - 2]. The colour window's table, a
+ * start at the word MATHS_DATA.w[MATHS_U.i[7].w - 2]; 0x10000 times n more (6.38.3),
+ * the nth such table after that one. The colour window's table, a
  * bit a picture pixel, rows of (width + 31) / 32 words, set where inside the
  * colour window, starts at the word MATHS_DATA.w[MATHS_U.i[7].w - 1] (the word
  * before the rows table), read only when bit 14 is set. */
@@ -64,7 +65,7 @@ uvec3 nshvc_fixed(vec2 p)
     int f = int(MATHS_U.f[1].w);
     if (f < 0x8000)
         return uvec3(f & 31, (f >> 5) & 31, (f >> 10) & 31) << 3u;
-    int at = int(MATHS_DATA.w[MATHS_U.i[7].w - 2]), last = int(MATHS_U.f[1].y) - 1;
+    int last = int(MATHS_U.f[1].y) - 1, at = int(MATHS_DATA.w[MATHS_U.i[7].w - 2]) + (f >> 16) * (last + 1);
     float y = p.y - 0.5, r = floor(y);
     uint a = MATHS_DATA.w[at + clamp(int(r), 0, last)], b = MATHS_DATA.w[at + clamp(int(r) + 1, 0, last)];
     if ((a >> 31) == 0u)

@@ -6,7 +6,7 @@ layout(binding = 3) uniform sampler2D pairs;        /* the same, filtered: read 
 layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here is sent finer than the picture's dots; there when f[3].x is 1 */
 
 /* For a scene with edges between dots (show_dots does the same for one of whole dots). All three guns pass about
-   5 MHz (3 dB), as a good set's do from its component sockets: a narrower band
+   8 MHz (3 dB), as a good set's do from its component sockets: a narrower band
    for colour, which composite video and S-Video have, would dull every small
    coloured thing. That is a Gaussian, and part of the beam's width along the line (show_gun).
 

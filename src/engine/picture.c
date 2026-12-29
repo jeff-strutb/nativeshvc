@@ -1479,10 +1479,191 @@ static void build_lists(rr_frame *f)
     compose(f, &p);
 }
 
+/* ---- shades that go down the picture in steps, under the display filter ---- */
+
+/* A console shades a window or a sky by adding to it a colour that goes by single steps of 32, so many lines each. The tube
+   shows each line for itself, and there such a step is as strong as the lines are, and reads as a beat between them. The
+   shade meant is the one the steps stand for: a run of lines has its step in its middle, and where two runs meet the shade is
+   halfway between theirs. So no line is more than half a step from what the game gave it. A change of more than one step is an
+   edge, and stays one; a run with none beside it stays as it is. Without the filter the picture is the game's own steps. */
+enum { SHADE_COLUMNS = 9 };     /* parts of a line shaded each for itself; a picture with more is left alone */
+static float *shade_fine;       /* three channels a row, less than nothing where they are taken away */
+static size_t cap_shade_fine;
+static eng_part *parts_smooth;
+static size_t cap_parts_smooth;
+
+static int shaded(const eng_state *s) { return !s->blank && !s->fade && (s->b.layers & 63); }
+static int shade_step(const eng_state *s, int k)
+{
+    int v = s->b.fixed_bgr15 >> 5 * k & 31;
+    return s->b.subtract ? -v : v;
+}
+static int shade_same_maths(const eng_state *a, const eng_state *b)
+{
+    return a->b.layers == b->b.layers && a->b.half == b->b.half && a->b.use_fixed == b->b.use_fixed && a->b.clip == b->b.clip &&
+           a->b.prevent == b->b.prevent;
+}
+/* whether the shade of a row goes on into the next one's */
+static int shade_goes_on(const eng_state *a, const eng_state *b)
+{
+    int k;
+    if (!shaded(a) || !shaded(b) || !shade_same_maths(a, b))
+        return 0;
+    for (k = 0; k < 3; k++)
+        if (abs(shade_step(a, k) - shade_step(b, k)) > 1)
+            return 0;
+    return 1;
+}
+
+static uint32_t part_at(int r, int x)
+{
+    uint32_t i = rows[r].first, end = i + rows[r].count;
+    while (i + 1 < end && parts[i + 1].x0 <= x)
+        i++;
+    return i;
+}
+static const eng_state *state_at(int r, int x) { return &states[parts[part_at(r, x)].state]; }
+
+/* one channel over the rows from `from` up to `to`, in column x: whether it has a step in it */
+static int shade_channel(int x, int k, int from, int to)
+{
+    int a, b, before = 0, any = 0;
+    for (a = from; a < to; before = b - a, a = b) {
+        int step = shade_step(state_at(a, x), k), after = 0, r;
+        float half;
+        for (b = a + 1; b < to && shade_step(state_at(b, x), k) == step; b++)
+            ;
+        if (b < to)
+            for (after = 1; b + after < to && shade_step(state_at(b + after, x), k) == shade_step(state_at(b, x), k); after++)
+                ;
+        half = (float)(b - a) / 2;
+        for (r = a; r < b; r++) {
+            float at = (float)(r - a) + 0.5f, reach = half, v = (float)step;
+            int upper = at < half, beside = upper ? before : after;
+            if (beside) {
+                float edge = (float)(step + shade_step(state_at(upper ? a - 1 : b, x), k)) / 2, off = upper ? at : (float)(b - a) - at;
+                /* a run at the end may be far longer than those beside it: it comes to its step as soon as they do */
+                if (!(upper ? after : before) && reach > (float)beside / 2)
+                    reach = (float)beside / 2;
+                if (off < reach)
+                    v = edge + (v - edge) * off / reach;
+            }
+            shade_fine[r * 3 + k] = v;
+        }
+        any |= before || after;
+    }
+    return any;
+}
+
+/* the picture's rows with their stepped shades smooth, each stretch of rows in a set of its own beside the one above it, so
+   that nothing is drawn between the two sides of an edge; the sets there are then, the game's fade the first of them */
+static int shades_smooth(int h, size_t *nstates)
+{
+    int edge[SHADE_COLUMNS] = { 0 }, n = 1, sets, j, r, k, any = 0;
+    size_t i, nparts = 0;
+    uint32_t *fine;
+
+    for (i = 0; i < nchanges && changes[i].field != NSHVC_LINE_FIXED; i++)
+        ;
+    if (i == nchanges)
+        return 0;
+    /* the columns where the shade, or what is done with it, changes in some row */
+    for (r = 0; r < h; r++)
+        for (i = 1; i < rows[r].count; i++) {
+            const eng_part *q = &parts[rows[r].first + i];
+            const eng_state *a = &states[q[-1].state], *b = &states[q->state];
+            if (shaded(a) == shaded(b) && shade_same_maths(a, b) && a->b.fixed_bgr15 == b->b.fixed_bgr15 && !a->b.subtract == !b->b.subtract)
+                continue;
+            for (j = 0; j < n && edge[j] < q->x0; j++)
+                ;
+            if (j < n && edge[j] == q->x0)
+                continue;
+            if (q->x0 <= 0)
+                continue;
+            if (n == SHADE_COLUMNS)
+                return 0;
+            memmove(&edge[j + 1], &edge[j], (size_t)(n - j) * sizeof *edge);
+            edge[j] = q->x0;
+            n++;
+        }
+    sets = 1 + 2 * n;
+    fades = (uint32_t *)grow(fades, &cap_fades, (size_t)h * (size_t)sets, sizeof *fades);
+    memset(fades, 0, (size_t)h * (size_t)sets * sizeof *fades);
+    shade_fine = (float *)grow(shade_fine, &cap_shade_fine, (size_t)h * 3, sizeof *shade_fine);
+    for (j = 0; j < n; j++) {
+        int from, to, other = 0;
+        for (from = 0; from < h; from = to) {
+            int steps = 0, was = -1;
+            for (to = from + 1; to < h && shade_goes_on(state_at(to - 1, edge[j]), state_at(to, edge[j])); to++)
+                ;
+            if (to - from < 2)
+                continue;
+            for (k = 0; k < 3; k++)
+                steps |= shade_channel(edge[j], k, from, to);
+            if (!steps)
+                continue;
+            any = 1;
+            for (r = from; r < to; r++) {
+                const float *v = &shade_fine[r * 3];
+                int less = v[0] < 0 || v[1] < 0 || v[2] < 0;
+                uint32_t c = ENG_FADES | (uint32_t)less << 30;      /* bit 30: taken away; the maths does not read it */
+                /* what is added and what is taken away are not to be mixed: a set each */
+                if (less != was)
+                    other = !other;
+                was = less;
+                for (k = 0; k < 3; k++) {
+                    float m = less ? -v[k] : v[k];
+                    c |= (uint32_t)(m > 0 ? m * 32 + 0.5f : 0) << 10 * k;
+                }
+                fades[(size_t)(1 + 2 * j + other) * (size_t)h + (size_t)r] = c;
+            }
+        }
+    }
+    if (!any)
+        return 0;
+    /* the rows' parts again, cut at those columns too, each with its set */
+    for (r = 0; r < h; r++)
+        nparts += rows[r].count + (size_t)n;
+    parts_smooth = (eng_part *)grow(parts_smooth, &cap_parts_smooth, nparts, sizeof *parts_smooth);
+    states = (eng_state *)grow(states, &cap_states, *nstates + nparts, sizeof *states);
+    for (nparts = 0, r = 0; r < h; r++) {
+        uint32_t p = rows[r].first, end = p + rows[r].count, first = (uint32_t)nparts;
+        int x = parts[p].x0;
+        for (j = 0;;) {
+            int next, set;
+            while (p + 1 < end && parts[p + 1].x0 <= x)
+                p++;
+            while (j + 1 < n && edge[j + 1] <= x)
+                j++;
+            fine = &fades[(size_t)(1 + 2 * j) * (size_t)h + (size_t)r];
+            set = fine[0] ? 1 : fine[h] ? 2 : 0;
+            parts_smooth[nparts].x0 = x;
+            parts_smooth[nparts].state = parts[p].state;
+            if (set && shaded(&states[parts[p].state])) {
+                eng_state *s = &states[*nstates];
+                *s = states[parts[p].state];
+                s->fade = 1 + 2 * j + set;
+                s->b.subtract = (uint8_t)(fine[set == 2 ? h : 0] >> 30 & 1);
+                parts_smooth[nparts].state = (uint32_t)(*nstates)++;
+            }
+            nparts++;
+            next = p + 1 < end ? parts[p + 1].x0 : INT32_MAX;
+            if (j + 1 < n && edge[j + 1] < next)
+                next = edge[j + 1];
+            if (next == INT32_MAX)
+                break;
+            x = next;
+        }
+        rows[r].first = first;
+        rows[r].count = (uint32_t)nparts - first;
+    }
+    return sets;
+}
+
 static void build(rr_frame *f)
 {
     int w = screen.width > 0 ? screen.width : 256, h = screen.height > 0 ? screen.height : 224;
-    int oy = screen.origin_y, r, above_blank;
+    int oy = screen.origin_y, r, above_blank, sets;
     size_t c = 0, nparts = 0, nstates = 0, npal = 0, cur = 0;
     eng_state n;
     uint32_t cur_pal[256];
@@ -1607,6 +1788,7 @@ static void build(rr_frame *f)
         rows[r].first = first;
         rows[r].count = cnt;
     }
+    sets = eng_tube_on() ? shades_smooth(h, &nstates) : 0;
 
     /* the palette's versions: a row of the palette texture each; past them (6.8) the pages of entries 256 on, once a game
        has any: the game's pages, then the copies line changes made. Only a page the game wrote since it was sent is
@@ -1686,13 +1868,15 @@ static void build(rr_frame *f)
     p.interlace = screen.interlace != 0;
     p.limits = limits;
     p.rows = rows;
-    p.parts = parts;
+    p.parts = sets ? parts_smooth : parts;
     p.states = states;
-    if (nfade_lines) {
-        fades = (uint32_t *)grow(fades, &cap_fades, (size_t)h, sizeof *fades);
+    if (nfade_lines || sets) {
+        if (!sets)
+            fades = (uint32_t *)grow(fades, &cap_fades, (size_t)h, sizeof *fades);
         for (r = 0; r < h; r++)
             fades[r] = fade_of(r, oy);
         p.fade = fades;
+        p.fade_sets = sets ? sets : 1;
     }
     p.palettes = bgra;
     p.npalettes = (int)npal;

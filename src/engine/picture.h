@@ -75,7 +75,7 @@ typedef struct {
     int no_sprites;             /* no sprites on this row: nshvc_limits.blank_hides_sprites and the line above
                                    blanked (picture.c build) */
     int pal;                    /* the palette's version */
-    int fade;                   /* (6.38) the fixed colour is the row's in eng_picture's fade */
+    int fade;                   /* (6.38) not 0: the fixed colour is the row's in set fade - 1 of eng_picture's fade */
 } eng_state;
 
 typedef struct { int x0; uint32_t state; } eng_part;   /* from screen column x0 on */
@@ -94,6 +94,7 @@ typedef struct {
     const eng_state *states;
     const uint32_t *fade;       /* (6.38) h of them: the fixed colour in the middle of each row, 10 bits a channel in 32nds of a
                                    5-bit step, with ENG_FADES; 0 where the row has none. NULL: no row has */
+    int fade_sets;              /* so many such, one after another: the game's (nshvc_fixed_fade), then picture.c shades_smooth's */
     const uint32_t *palettes;   /* 256 0xFFRRGGBB a version */
     int npalettes;
     const uint32_t *ext_rows;   /* entries 256 on (6.8): ext_pages rows of palette_tex a version (those of the page's 256 entries), or NULL */
@@ -111,6 +112,9 @@ typedef struct {
     uint32_t nlists;
     uint32_t over;              /* 0xAARRGGBB blended over them by its alpha */
 } eng_picture;
+
+/* the display filter is on for this picture */
+int eng_tube_on(void);
 
 /* a texture's id, never used before */
 uint32_t eng_texture_id(void);

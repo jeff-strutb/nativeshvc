@@ -96,11 +96,11 @@ vec3 left_after(vec3 n, float seconds)
     return n * r / (1.0 + n * PAIRS * (1.0 - r));
 }
 
-const float WIDE = 0.00074;             /* the video amplifiers' band, as a standard deviation along the line (show_video) */
-const float ALONG = 0.55;               /* the spot along the line, to what it is across it (show_gun) */
+const float WIDE = 0.00048;             /* the video amplifiers' band, as a standard deviation along the line (show_video) */
+const float ALONG = 0.40;               /* the spot along the line, to what it is across it (show_gun) */
 
 /* What of a point's light the glass puts elsewhere (show_glass) */
-const vec3 NEAR = vec3(0.070, 0.066, 0.074), FAR = vec3(0.040, 0.037, 0.043);
+const vec3 NEAR = vec3(0.028, 0.0264, 0.0296), FAR = vec3(0.012, 0.0111, 0.0129);     /* no more, or the black in and round small writing turns grey */
 
 /* The trap (show_video, show_dots, show_veil): how far along the line it looks, a standard deviation: longer is narrower.
    A picture stretched wider is the same signal: it is as much wider on the screen. */
