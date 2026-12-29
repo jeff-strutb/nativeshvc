@@ -1490,7 +1490,7 @@ static void build_lists(rr_frame *f)
 static int shades_most;         /* nshvc_shades_smooth's, 0 for none */
 void nshvc_shades_smooth(uint8_t most) { shades_most = most; }
 
-enum { SHADE_COLUMNS = 9 };     /* parts of a line shaded each for itself; a picture with more is left alone */
+enum { SHADE_COLUMNS = 24 };    /* parts of a line shaded each for itself; a picture with more is left alone */
 static float *shade_fine;       /* three channels a row, less than nothing where they are taken away */
 static size_t cap_shade_fine;
 static eng_part *parts_smooth;
