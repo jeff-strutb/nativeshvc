@@ -1,4 +1,4 @@
-/* Run with --headless --updates 110, at any RR_SIZE >= 512x448. What Cathode does with the scene's own layers: one
+/* Run with --headless --updates 150, at any RR_SIZE >= 512x448. What Cathode does with the scene's own layers: one
    drawn on every other dot is see-through and what lies behind it stays as sharp as with nothing before it, whether the layer is
    of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
    RR_SAY=1 prints every number. */
@@ -9,12 +9,14 @@
 #include <stdlib.h>
 
 enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, SHADOWED, SHADOWED_BETWEEN, BETWEEN,
-       ZEROS, ZEROS_CLEAR, ZEROS_BETWEEN, ZEROS_CLEAR_BETWEEN, PATCH, PATCH_CLEAR, CARDS };
+       ZEROS, ZEROS_CLEAR, ZEROS_BETWEEN, ZEROS_CLEAR_BETWEEN, PATCH, PATCH_CLEAR,
+       STRIP, STRIP_CLEAR, STRIP_BETWEEN, SLASH, SLASH_CLEAR, SLASH_BETWEEN, CARDS };
 static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "shadowed", "shadowed, between", "between",
-    "zeros", "zeros, clear", "zeros, between", "zeros, clear, between", "patch", "patch, clear" };
+    "zeros", "zeros, clear", "zeros, between", "zeros, clear, between", "patch", "patch, clear",
+    "strip", "strip, clear", "strip, between", "slash", "slash, clear", "slash, between" };
 enum { HELD = 6 };
 static nshvc_tiles tiles;
-static nshvc_map behind, veil, columns, letters, shadowed, plain, zeros[2], plate, patch[2];
+static nshvc_map behind, veil, columns, letters, shadowed, plain, zeros[2], plate, patch[2], leaning[4];
 static int drawn, read_so_far, w, h, say, failed;
 
 static void require(int ok, const char *card, const char *what, double got)
@@ -39,7 +41,7 @@ static nshvc_map all_of(uint16_t tile)
 
 static void init(void)
 {
-    static uint8_t t[12][64];
+    static uint8_t t[16][64];
     const uint16_t colours[5] = { 0, 0x7fff, 0, 0x294a, 0x56b5 };
     say = getenv("RR_SAY") != NULL;
     for (int k = 0; k < 64; ++k) {
@@ -50,6 +52,11 @@ static void init(void)
         t[4][k] = x == 3 ? 1 : 0;           /* a letter's stroke */
         t[10][k] = (x + y) & 1 ? 2 : 4;     /* a dither of one layer's own two colours */
         t[11][k] = 4;
+        /* what leans with the lines: a strip of dither five dots wide, all edge, and one slanted stroke; and both with nothing between */
+        t[12][k] = ((x - y) & 7) < 5 && !((x - y) & 1) ? 2 : 4;
+        t[13][k] = ((x - y) & 7) < 5 && !((x - y) & 1) ? 2 : 0;
+        t[14][k] = ((x - y) & 7) == 2 ? 2 : 4;
+        t[15][k] = ((x - y) & 7) == 2 ? 2 : 0;
         t[5][k] = (x & 3) < 2 ? 1 : (x & 3) == 2 ? 2 : 0;       /* strokes two dots wide, each with its shadow, and a clear dot */
         /* noughts three dots wide and four apart, square and round: their strokes are on every other dot, along a whole row
            of them. Dark on their own layer's plate, or white on a clear one */
@@ -59,9 +66,11 @@ static void init(void)
             t[8 + round_][k] = on ? 1 : 0;
         }
     }
-    tiles = nshvc_tiles_create(4, 12, 1);
-    nshvc_tiles_write(tiles, 0, t, 12, NSHVC_TILES_PACKED);
+    tiles = nshvc_tiles_create(4, 16, 1);
+    nshvc_tiles_write(tiles, 0, t, 16, NSHVC_TILES_PACKED);
     behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), shadowed = all_of(5), plain = all_of(0), plate = all_of(11);
+    for (int k = 0; k < 4; ++k)
+        leaning[k] = all_of((uint16_t)(12 + k));
     for (int clear = 0; clear < 2; ++clear) {
         static nshvc_map_entry e[32 * 32];
         for (int k = 0; k < 32 * 32; ++k)
@@ -94,12 +103,12 @@ static void draw(float between)
         screen.show_left = 32, screen.show_right = 224;
     nshvc_screen_set(&screen);
     nshvc_mode_set(1, 0, 0);
-    l.map = (c >= LETTERS && c <= SHADOWED_BETWEEN) || c >= ZEROS ? c == PATCH_CLEAR ? plate : plain : behind;
+    l.map = (c >= LETTERS && c <= SHADOWED_BETWEEN) || c >= ZEROS ? c == PATCH_CLEAR || c == STRIP_CLEAR || c == SLASH_CLEAR ? plate : plain : behind;
     nshvc_layer_set(1, &l);
     l.map = c == BARE || c == BARE_MATHS || c == SPRITES ? plain : c == COLUMNS ? columns : c == LETTERS ? letters :
-            c == SHADOWED || c == SHADOWED_BETWEEN ? shadowed : c >= PATCH ? patch[c - PATCH] :
+            c == SHADOWED || c == SHADOWED_BETWEEN ? shadowed : c >= STRIP ? leaning[(c >= SLASH) * 2 + (c == STRIP_CLEAR || c == SLASH_CLEAR)] : c >= PATCH ? patch[c - PATCH] :
             c >= ZEROS ? zeros[(c - ZEROS) & 1] : veil;
-    if (c == BETWEEN || c == SHADOWED_BETWEEN || c == ZEROS_BETWEEN || c == ZEROS_CLEAR_BETWEEN)
+    if (c == BETWEEN || c == SHADOWED_BETWEEN || c == ZEROS_BETWEEN || c == ZEROS_CLEAR_BETWEEN || c == STRIP_BETWEEN || c == SLASH_BETWEEN)
         l.scroll_x_sub = 1;
     nshvc_layer_set(0, &l);
     if (c == WINDOW) {
@@ -177,6 +186,23 @@ static void update(const nshvc_input *in)
                 at[k & 3] += pow((p[(int)(112.5 * h / 224) * w + (int)((k + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2) / 64;
         require(fabs(at[3] - at[2]) < 0.05, names[c], "light of a clear dot, less its shadow's", at[3] - at[2]);
         require(at[3] < 0.21, names[c], "light of a clear dot between strokes", at[3]);
+    } else if (c >= STRIP) {
+        /* at[n]: the light of the dots n along from the strip's first (a layer's first line is one down); the stroke is the third */
+        double at[8] = { 0 };
+        for (int x = 96; x < 160; ++x)
+            for (int line = 96; line < 128; ++line)
+                for (int side = -1; side < 2; side += 2)
+                    at[(x - line - 1) & 7] += pow((p[(int)((line + 0.5) * h / 224) * w + (int)((x + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2) / 512;
+        if (say)
+            printf("%s: %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", names[c], at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7]);
+        double beside = (at[1] + at[3]) / 2, over = at[6];
+        if (c < SLASH) {
+            /* the strip is one tone from edge to edge, but for the light its edges have from beside it */
+            require((beside - at[2]) / over < 0.08, names[c], "a thin dither's own dots left, in the middle", (beside - at[2]) / over);
+            require((at[1] - at[0]) / over < 0.08 && (at[3] - at[4]) / over < 0.08, names[c], "a thin dither's own dots left, at its edges", fmax(at[1] - at[0], at[3] - at[4]) / over);
+        } else {
+            require((beside - at[2]) / over > 0.15, names[c], "a slanted stroke, from what is beside it", (beside - at[2]) / over);
+        }
     } else if (c >= PATCH) {
         double at[2] = { 0 };
         for (int x = 124; x < 132; ++x)

@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define WEAVES
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D lines;        /* the lines' light, some samples to a dot */
 layout(binding = 3) uniform sampler2D pairs;        /* the same, filtered: read between two samples it is their mean */
@@ -38,6 +39,9 @@ vec3 sample_(int x, int y)
 {
     return texelFetch(lines, clamp(ivec2(x, y), ivec2(0), textureSize(lines, 0) - 1), 0).rgb;
 }
+int weave_from;         /* the sample its dot is looked at from (main) */
+float weave_wide;       /* a dot, in samples */
+vec3 weave_dot(ivec2 by) { return sample_(weave_from + int(floor(float(by.x) * weave_wide + 0.5)), int(gl_FragCoord.y) + by.y); }
 /* what stands out at a sample from what lies a dot to both its sides, halved */
 vec3 stands(int x, int y, int step_)
 {
@@ -60,6 +64,8 @@ vec3 wave_of(int x, int y, float dot_wide, float apart)
     return (band - about * (skew / sum)) / sum;
 }
 
+bool same(vec3 a, vec3 b) { a -= b; return dot(a, a) < 0.0000001; }
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(lines, 0);
@@ -70,15 +76,29 @@ void main()
     vec3 here = texelFetch(lines, p, 0).rgb;
     result = vec4(here, 1.0);
 
+    float strokes = u.f[3].x > 0.5 ? clamp(texelFetch(fine, p, 0).a, 0.0, 1.0) : 0.0;
+    /* a weave (cathode.glsl). A sample at its dot's edge looks from the one beside it, further in: a dot is no whole number of
+       samples wide, and the next ones' would be missed */
+    vec4 weave = vec4(0.0);
+    if (strokes < 1.0) {
+        int in_ = p.x + (same(here, sample_(p.x + 1, p.y)) ? same(here, sample_(p.x - 1, p.y)) ? 0 : 1 : -1), one = int(dot_wide + 0.5);
+        if (!(same(here, sample_(in_ - one, p.y)) && same(here, sample_(in_ + one, p.y))) && !(same(here, sample_(in_, p.y - 1)) && same(here, sample_(in_, p.y + 1)))) {
+            weave_from = in_;
+            weave_wide = dot_wide;
+            weave = woven();
+            weave.w *= 1.0 - strokes;
+        }
+    }
+    result.rgb = here - weave.w * weave.xyz;
+    if (weave.w >= 1.0)
+        return;
+
     /* what stands out here from the dots on both sides */
     int step_ = int(dot_wide + 0.5);
     vec3 left = here - texelFetch(lines, ivec2(max(p.x - step_, 0), p.y), 0).rgb;
     vec3 right = here - texelFetch(lines, ivec2(min(p.x + step_, size.x - 1), p.y), 0).rgb;
     vec3 most = 0.5 * max(min(left, right), 0.0), least = 0.5 * min(max(left, right), 0.0), out_ = most - least;
-    if (u.f[3].x > 0.5) {
-        float strokes = clamp(texelFetch(fine, p, 0).a, 0.0, 1.0);
-        out_ *= 1.0 - strokes;
-    }
+    out_ *= 1.0 - strokes;
     if (max(out_.r, max(out_.g, out_.b)) < 0.0001)
         return;     /* nothing does, as nearly everywhere */
 
@@ -116,5 +136,5 @@ void main()
             for (int k = way; abs(k) <= TALLEST_LOOKED && dot(stands(p.x, p.y + k, step_), stand) > 0.25 * much; k += way)
                 tall += float(by);
     }
-    result.rgb = here - combed(opposed, tall) * min(stripes, out_) * sign(stand);
+    result.rgb = mix(here - combed(opposed, tall) * min(stripes, out_) * sign(stand), here - weave.xyz, weave.w);
 }

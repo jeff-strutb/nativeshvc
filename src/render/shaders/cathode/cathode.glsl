@@ -147,3 +147,88 @@ const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-d
 float combed(float opposed, float tall) { return max(smoothstep(0.55, 0.85, opposed), smoothstep(8.0, 16.0, tall)); }
 const int TALLEST_LOOKED = 15;
 float trap_stretch() { return clamp(u.f[7].z / (u.f[7].w * u.f[1].x * DOT), 1.0, 1.5); }
+
+#ifdef WEAVES
+/* A dither as it is drawn: a section of the dots where two colours change places from dot to dot, along the line and from line to
+   line. The trap above looks along a line, and at a section's edge, or where it is narrow, what it looks at is mostly not the
+   section. But the dots themselves say where it is, to the dot, whatever its shape and however narrow it gets.
+
+   A dot of the grid is alone, unlike all four beside it, with its own colour again across a corner and next but one. Many of
+   them near each other, of the same two colours, are a dither, and every dot that belongs to it runs together to the full.
+   Writing is not one: its strokes go on from dot to dot, and a slanted one, whose dots are alone, has no next but one.
+
+   weave_dot: the light of the dot so many along and lines down from this one. */
+vec3 weave_dot(ivec2 by);
+
+const ivec2 BESIDE[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+/* whether a dot is of this colour, against the step to the other of the two */
+bool is_of(ivec2 by, vec3 colour, float step_) { vec3 e = weave_dot(by) - colour; return dot(e, e) < 0.25 * step_; }
+/* whether a dot is one of the grid of these two colours, itself the first */
+bool of_grid(ivec2 by, vec3 ours, vec3 others, float step_)
+{
+    if (!is_of(by, ours, step_))
+        return false;
+    int k;
+    for (k = 0; k < 4; k++)
+        if (is_of(by + BESIDE[k], ours, step_))
+            return false;
+    for (k = 0; k < 4; k++)
+        if (is_of(by + 2 * BESIDE[k], ours, step_) && is_of(by + BESIDE[k], others, step_))
+            break;
+    if (k == 4)
+        return false;
+    for (k = 0; k < 4; k++)
+        if (is_of(by + ivec2((k & 1) * 2 - 1, (k & 2) - 1), ours, step_))
+            return true;
+    return false;
+}
+/* xyz: how far this dot is from the mean of the two colours; w: how surely it is of a dither */
+vec4 woven()
+{
+    vec3 here = weave_dot(ivec2(0)), beside[4];
+    int k, j;
+    for (k = 0; k < 4; k++)
+        beside[k] = weave_dot(BESIDE[k]);
+    vec4 best = vec4(0.0);
+    for (k = 0; k < 4 && best.w < 1.0; k++) {
+        /* with the colour on this side of it for the other one */
+        vec3 d = here - beside[k], others = vec3(0.0);
+        float step_ = dot(d, d), n = 0.0;
+        if (step_ < 0.0000001)
+            continue;
+        int unlike = 0, tried = 0;
+        for (j = 0; j < 4; j++) {
+            vec3 e = beside[j] - here, o = beside[j] - beside[k];
+            if (dot(e, e) >= 0.25 * step_)
+                unlike++;
+            if (dot(o, o) < 0.25 * step_) {
+                others += beside[j];
+                n += 1.0;
+                if (j < k)
+                    tried = 1;
+            }
+        }
+        /* alone, or a gap of the grid with the other colour on three sides */
+        if (tried == 1 || (unlike < 4 && n < 3.0))
+            continue;
+        others /= n;
+        bool joined = false;
+        for (j = 0; j < 4 && !joined; j++)
+            joined = of_grid(BESIDE[j], others, here, step_) || of_grid(ivec2((j & 1) * 2 - 1, (j & 2) - 1), here, others, step_) || of_grid(2 * BESIDE[j], here, others, step_);
+        if (!joined)
+            continue;
+        /* how many there are about it: its own line first, then those above and below, further and further */
+        float many = 0.0;
+        for (j = 0; j < 13 * 17 && many < 10.0; j++) {
+            int line = j / 17;
+            ivec2 by = ivec2(j % 17 - 8, (line & 1) == 0 ? line / 2 : -(line + 1) / 2);
+            if (of_grid(by, here, others, step_) || of_grid(by, others, here, step_))
+                many += 1.0;
+        }
+        float sure = smoothstep(5.0, 10.0, many);
+        if (sure > best.w)
+            best = vec4(0.5 * (here - others), sure);
+    }
+    return best;
+}
+#endif

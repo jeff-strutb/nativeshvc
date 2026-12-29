@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define WEAVES
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D dots;     /* the light of each dot the console sends */
 
@@ -12,6 +13,7 @@ vec3 at_dot(int x, int y)
 {
     return texelFetch(dots, clamp(ivec2(x, y), ivec2(0), textureSize(dots, 0) - 1), 0).rgb;
 }
+vec3 weave_dot(ivec2 by) { return at_dot(int(gl_FragCoord.x) + by.x, int(gl_FragCoord.y) + by.y); }
 /* what stands out at a dot from the dots on both its sides, halved */
 vec3 stands(int x, int y)
 {
@@ -33,14 +35,13 @@ vec3 wave(int x, int y)
     }
     return (band - about * (skew / sum)) / sum;
 }
-void main()
+bool same(vec3 a, vec3 b) { a -= b; return dot(a, a) < 0.0000001; }
+vec3 trapped(ivec2 p, vec3 here)
 {
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    vec3 here = at_dot(p.x, p.y), out_ = stands(p.x, p.y);
-    result = vec4(here, 1.0);
+    vec3 out_ = stands(p.x, p.y);
     float much = dot(out_, out_);
     if (much < 0.00000001)
-        return;     /* nothing does, as nearly everywhere */
+        return here;    /* nothing does, as nearly everywhere */
     vec3 mine = wave(p.x, p.y);
     float opposed = 0.0, own = max(dot(mine, mine), 0.00000001);
     for (int k = -2; k <= 2; k++)
@@ -54,5 +55,17 @@ void main()
             for (int k = way; abs(k) <= TALLEST_LOOKED && dot(stands(p.x, p.y + k), out_) > 0.25 * much; k += way)
                 tall += float(by);
     }
-    result.rgb = here - combed(opposed, tall) * clamp(mine, min(out_, 0.0), max(out_, 0.0));
+    return here - combed(opposed, tall) * clamp(mine, min(out_, 0.0), max(out_, 0.0));
+}
+void main()
+{
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec3 here = at_dot(p.x, p.y);
+    result = vec4(here, 1.0);
+    if (same(here, at_dot(p.x - 1, p.y)) && same(here, at_dot(p.x + 1, p.y)))
+        return;         /* it alternates with neither beside it, as nearly everywhere */
+    vec4 weave = vec4(0.0);
+    if (!same(here, at_dot(p.x, p.y - 1)) || !same(here, at_dot(p.x, p.y + 1)))
+        weave = woven();
+    result.rgb = weave.w < 1.0 ? mix(trapped(p, here), here - weave.xyz, weave.w) : here - weave.xyz;
 }

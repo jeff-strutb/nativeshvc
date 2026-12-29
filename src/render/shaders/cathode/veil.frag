@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#define WEAVES
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D lines;        /* the lines' light */
 layout(binding = 3) uniform sampler2D shown;        /* alpha: the layer each dot shows, in eighths */
@@ -45,6 +46,19 @@ bool goes_on(ivec2 at, float dot_, int down, int of, float here)
     return covers(at, dot_, 0, down, of) == here && covers(at, dot_, -1, down, of) != here && covers(at, dot_, 1, down, of) != here;
 }
 
+/* a layer's cover as a weave (cathode.glsl): 1 where it is, else 0 */
+ivec2 weave_at;
+float weave_wide;       /* a dot, in the grid's places */
+int weave_of;
+vec3 weave_dot(ivec2 by) { return vec3(covers(weave_at, weave_wide, by.x, by.y, weave_of)); }
+bool woven_cover(ivec2 at, float dot_, int of)
+{
+    weave_at = at;
+    weave_wide = dot_;
+    weave_of = of;
+    return woven().w > 0.5;
+}
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(lines, 0), grid = textureSize(shown, 0);
@@ -55,6 +69,36 @@ void main()
     if (u.f[3].x > 0.5 && texelFetch(fine, p, 0).a > 0.0)
         return;     /* strokes, which as fine as this alternate as a dither's dots do; or a sheet over the scene */
     int me = layer(shown, at), left = layer(shown, at - step_), right = layer(shown, at + step_);
+    if (left == me && right == me)
+        return;
+    {
+        /* from inside the dot, where it is no whole number of the grid's places wide */
+        ivec2 in_ = at;
+        if (dot_ > 1.5)
+            in_.x += layer(shown, at + ivec2(1, 0)) != me ? -1 : layer(shown, at - ivec2(1, 0)) != me ? 1 : 0;
+        if (layer(under, at - step_) != me && layer(under, at + step_) != me && woven_cover(in_, dot_, me)) {
+            result.rgb = mix(here, to_light(texelFetch(behind, at, 0).rgb), 0.5);
+            return;
+        }
+        /* or it shows between a layer's dots: half their colour, of those beside it */
+        for (int k = 0; k < 2; k++) {
+            int of = k == 0 ? left : right;
+            if (of == me || layer(under, k == 0 ? at - step_ : at + step_) != me || !woven_cover(in_, dot_, of))
+                continue;
+            int dot_wide = int(float(size.x) / u.f[1].x + 0.5);
+            vec3 cover = vec3(0.0);
+            float n = 0.0;
+            for (int j = 0; j < 4; j++) {
+                ivec2 by = j == 0 ? ivec2(-1, 0) : j == 1 ? ivec2(1, 0) : j == 2 ? ivec2(0, -1) : ivec2(0, 1);
+                if (covers(in_, dot_, by.x, by.y, of) > 0.5) {
+                    cover += texelFetch(lines, clamp(p + by * ivec2(dot_wide, 1), ivec2(0), size - 1), 0).rgb;
+                    n += 1.0;
+                }
+            }
+            result.rgb = mix(here, cover / n, 0.5);
+            return;
+        }
+    }
     if (left == me || right == me)
         return;
     bool under_left = layer(under, at - step_) == me, under_right = layer(under, at + step_) == me;
