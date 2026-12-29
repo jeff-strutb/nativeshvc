@@ -1479,13 +1479,17 @@ static void build_lists(rr_frame *f)
     compose(f, &p);
 }
 
-/* ---- shades that go down the picture in steps, under the display filter ---- */
+/* ---- shades that go down the picture in steps, under the display filter or where the game asks for it ---- */
 
 /* A console shades a window or a sky by adding to it a colour that goes by single steps of 32, so many lines each. The tube
    shows each line for itself, and there such a step is as strong as the lines are, and reads as a beat between them. The
    shade meant is the one the steps stand for: a run of lines has its step in its middle, and where two runs meet the shade is
    halfway between theirs. So no line is more than half a step from what the game gave it. A change of more than one step is an
-   edge, and stays one; a run with none beside it stays as it is. Without the filter the picture is the game's own steps. */
+   edge, and stays one (more than nshvc_shades_smooth's, where the game has asked for that); a run with none beside it stays as
+   it is. Without the filter and without that call the picture is the game's own steps. */
+static int shades_most;         /* nshvc_shades_smooth's, 0 for none */
+void nshvc_shades_smooth(uint8_t most) { shades_most = most; }
+
 enum { SHADE_COLUMNS = 9 };     /* parts of a line shaded each for itself; a picture with more is left alone */
 static float *shade_fine;       /* three channels a row, less than nothing where they are taken away */
 static size_t cap_shade_fine;
@@ -1506,11 +1510,11 @@ static int shade_same_maths(const eng_state *a, const eng_state *b)
 /* whether the shade of a row goes on into the next one's */
 static int shade_goes_on(const eng_state *a, const eng_state *b)
 {
-    int k;
+    int k, most = shades_most > 1 ? shades_most : 1;
     if (!shaded(a) || !shaded(b) || !shade_same_maths(a, b))
         return 0;
     for (k = 0; k < 3; k++)
-        if (abs(shade_step(a, k) - shade_step(b, k)) > 1)
+        if (abs(shade_step(a, k) - shade_step(b, k)) > most)
             return 0;
     return 1;
 }
@@ -1593,7 +1597,7 @@ static int shades_smooth(int h, size_t *nstates)
     for (j = 0; j < n; j++) {
         int from, to, other = 0;
         for (from = 0; from < h; from = to) {
-            int steps = 0, was = -1;
+            int steps = 0;
             for (to = from + 1; to < h && shade_goes_on(state_at(to - 1, edge[j]), state_at(to, edge[j])); to++)
                 ;
             if (to - from < 2)
@@ -1603,14 +1607,11 @@ static int shades_smooth(int h, size_t *nstates)
             if (!steps)
                 continue;
             any = 1;
+            other = !other;
             for (r = from; r < to; r++) {
                 const float *v = &shade_fine[r * 3];
                 int less = v[0] < 0 || v[1] < 0 || v[2] < 0;
-                uint32_t c = ENG_FADES | (uint32_t)less << 30;      /* bit 30: taken away; the maths does not read it */
-                /* what is added and what is taken away are not to be mixed: a set each */
-                if (less != was)
-                    other = !other;
-                was = less;
+                uint32_t c = ENG_FADES | (uint32_t)less << 30;      /* bit 30: taken away */
                 for (k = 0; k < 3; k++) {
                     float m = less ? -v[k] : v[k];
                     c |= (uint32_t)(m > 0 ? m * 32 + 0.5f : 0) << 10 * k;
@@ -1658,6 +1659,23 @@ static int shades_smooth(int h, size_t *nstates)
         rows[r].count = (uint32_t)nparts - first;
     }
     return sets;
+}
+
+/* whether a fade has rows beside each other that are more than one of the display's 256 levels apart: drawn a row at a time
+   it would show its rows */
+static int fades_steep(int h, int sets)
+{
+    enum { LEVEL = 4 };         /* in 32nds of a step, which is 8 levels */
+    int s, r, k;
+    for (s = 0; s < sets; s++) {
+        const uint32_t *fade = &fades[(size_t)s * (size_t)h];
+        for (r = 1; r < h; r++)
+            if (fade[r] & fade[r - 1] & ENG_FADES)
+                for (k = 0; k < 30; k += 10)
+                    if (abs((int)(fade[r] >> k & 1023) - (int)(fade[r - 1] >> k & 1023)) > LEVEL)
+                        return 1;
+    }
+    return 0;
 }
 
 static void build(rr_frame *f)
@@ -1788,7 +1806,7 @@ static void build(rr_frame *f)
         rows[r].first = first;
         rows[r].count = cnt;
     }
-    sets = eng_tube_on() ? shades_smooth(h, &nstates) : 0;
+    sets = eng_tube_on() || shades_most ? shades_smooth(h, &nstates) : 0;
 
     /* the palette's versions: a row of the palette texture each; past them (6.8) the pages of entries 256 on, once a game
        has any: the game's pages, then the copies line changes made. Only a page the game wrote since it was sent is
@@ -1877,6 +1895,7 @@ static void build(rr_frame *f)
             fades[r] = fade_of(r, oy);
         p.fade = fades;
         p.fade_sets = sets ? sets : 1;
+        p.fade_steep = fades_steep(h, p.fade_sets);
     }
     p.palettes = bgra;
     p.npalettes = (int)npal;

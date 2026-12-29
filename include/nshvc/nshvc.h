@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 38
-#define NSHVC_VERSION_PATCH 3
+#define NSHVC_VERSION_MINOR 39
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -602,6 +602,12 @@ void nshvc_lines(uint32_t first, uint32_t count, nshvc_line_field field, const i
    into one another; a hard edge is where the lines given end. */
 #define NSHVC_FADE(r, g, b) ((uint32_t)(r) | (uint32_t)(g) << 10 | (uint32_t)(b) << 20)
 void nshvc_fixed_fade(uint32_t first, uint32_t count, const uint32_t *colours);
+/* (6.39) a fixed colour that goes by steps from line to line (NSHVC_LINE_FIXED, with NSHVC_LINE_SUBTRACT), as the shade of a
+   menu's window, drawn as the smooth shade the steps stand for, at the window's own pixels: never more than half a step from
+   what the game gave. `most`: how many steps of 32 two lines beside each other may be apart in one shade; what is further
+   apart is an edge and stays one. 0, as it is at first: the steps are drawn as they are, but under the display filter, which
+   has shades of single steps smooth in any case. Kept until the next call. */
+void nshvc_shades_smooth(uint8_t most);
 
 /* ---- display and the window ------------------------------------------------------- */
 

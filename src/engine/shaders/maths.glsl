@@ -40,7 +40,8 @@
  *
  * MATHS_U.f[1].w: the fixed colour, 15-bit BGR; or 0x8000 (6.38), it fades down
  * the picture: the colours of the rows' middles, a word a picture row (10 bits a
- * channel in 32nds of a 5-bit step; bit 31 set, clear where a row has none),
+ * channel in 32nds of a 5-bit step; bit 31 set, clear where a row has none; bit 30
+ * where it is taken away, for a fade that goes from added to taken away),
  * start at the word MATHS_DATA.w[MATHS_U.i[7].w - 2]; 0x10000 times n more (6.38.3),
  * the nth such table after that one. The colour window's table, a
  * bit a picture pixel, rows of (width + 31) / 32 words, set where inside the
@@ -72,8 +73,10 @@ uvec3 nshvc_fixed(vec2 p)
         a = b;
     if ((b >> 31) == 0u)
         b = a;
-    return uvec3(mix(vec3(a & 1023u, (a >> 10) & 1023u, (a >> 20) & 1023u), vec3(b & 1023u, (b >> 10) & 1023u, (b >> 20) & 1023u),
-                     y - r) * 0.25 + 0.5);
+    /* between a row that adds and one that takes away it goes through nothing: the other row's colour counts below 0 */
+    float across = ((a ^ b) >> 30 & 1u) != 0u ? -1.0 : 1.0, near = y - r;
+    vec3 from = vec3(a & 1023u, (a >> 10) & 1023u, (a >> 20) & 1023u), to = vec3(b & 1023u, (b >> 10) & 1023u, (b >> 20) & 1023u);
+    return uvec3(max(near < 0.5 ? mix(from, to * across, near) : mix(from * across, to, near), 0.0) * 0.25 + 0.5);
 }
 
 uvec3 nshvc_channels(vec3 c) { return uvec3(clamp(c, 0.0, 1.0) * 255.0 + 0.5); }

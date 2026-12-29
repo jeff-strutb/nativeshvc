@@ -94,6 +94,7 @@ typedef struct {
     const eng_state *states;
     const uint32_t *fade;       /* (6.38) h of them: the fixed colour in the middle of each row, 10 bits a channel in 32nds of a
                                    5-bit step, with ENG_FADES; 0 where the row has none. NULL: no row has */
+    int fade_steep;             /* (6.39) some of them change by more than the display's least step from a row to the next */
     int fade_sets;              /* so many such, one after another: the game's (nshvc_fixed_fade), then picture.c shades_smooth's */
     const uint32_t *palettes;   /* 256 0xFFRRGGBB a version */
     int npalettes;
