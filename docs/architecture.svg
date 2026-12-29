@@ -15,7 +15,7 @@
     <text x="50" y="108">nshvc_game: init, update(input) at update_hz, draw(between) once per picture, shutdown</text>
     <text x="50" y="128">music code, run on the audio thread · shaders (*.shade) · packaged data · icon</text>
     <text x="50" y="148">its own chip logic, drawn as draw lists · jobs for its own parallel work</text>
-    <text x="50" y="168">No bridge: no registers or addresses are translated. Built and packaged for each platform by tools/nshvc-build.</text>
+    <text x="50" y="168">No registers or addresses get translated. tools/nshvc-build builds and packages it for each platform.</text>
   </g>
 
   <!-- Calls in both directions -->
@@ -73,21 +73,21 @@
     <text x="84" y="549" font-weight="bold">Overlays</text>
     <text x="84" y="568">the game's UI, in window pixels, margins too</text>
     <text x="84" y="611" font-weight="bold">Sprites</text>
-    <text x="84" y="630">instanced quads; the first to show a pixel keeps it</text>
+    <text x="84" y="630">instanced quads, first one to show a pixel keeps it</text>
     <text x="84" y="673" font-weight="bold">BG1 to BG4, ordered by the mode</text>
     <text x="84" y="692">tile layers: 8 x 8 instances · image: a quad · Mode 7: a plane</text>
     <text x="84" y="735" font-weight="bold">Draw lists, in a layer's place</text>
     <text x="84" y="754">the game's triangles, lines, images, meshes, shaders</text>
     <text x="84" y="797" font-weight="bold">Backdrop</text>
-    <text x="84" y="816">palette colour 0, behind everything</text>
+    <text x="84" y="816">palette color 0, behind everything</text>
   </g>
   <g fill="#1b2a41">
-    <text x="50" y="852" font-weight="bold">On every layer, where its colour is written:</text>
+    <text x="50" y="852" font-weight="bold">On every layer, where its color is written:</text>
     <text x="50" y="870">priorities as depth · windows as stencil bits</text>
     <text x="50" y="887">changes by line as strips of rows</text>
-    <text x="50" y="904">colour maths against the sub screen, then brightness</text>
-    <text x="50" y="921">mosaic, hires, interlace, direct colour, offset-per-tile</text>
-    <text x="50" y="938">texels sharp; edges smoothed by 4 samples a pixel, else fewer</text>
+    <text x="50" y="904">color math against the sub screen, then brightness</text>
+    <text x="50" y="921">mosaic, hires, interlace, direct color, offset-per-tile</text>
+    <text x="50" y="938">texels sharp, edges smoothed with 4 samples per pixel or fewer</text>
   </g>
 
   <!-- Pipeline flow -->
@@ -116,10 +116,10 @@
     <text x="592" y="738">main: multisampled, depth and stencil, window size,</text>
     <text x="592" y="756">resolved into the window with margins and overlays</text>
     <text x="592" y="817" font-weight="bold">Renderer  ·  src/render  ·  rr.h</text>
-    <text x="592" y="835">Metal · Vulkan · Direct3D 12 and 11; knows no console</text>
+    <text x="592" y="835">Metal, Vulkan, Direct3D 12 and 11</text>
     <text x="592" y="885" font-weight="bold">The window</text>
     <text x="592" y="903">the picture's shape: 4:3 by default, or the</text>
-    <text x="592" y="921">game's (8:7, fill), centred in black margins</text>
+    <text x="592" y="921">game's (8:7, fill), centered in black margins</text>
   </g>
 
   <!-- Hosts -->
@@ -128,8 +128,8 @@
   <g fill="#1b2a41">
     <text x="50" y="1014">window, events, input devices, audio out, files and threads, for each platform</text>
     <text x="50" y="1034">macOS, iOS, Android, Windows (Direct3D 12 or 11, or Vulkan), Linux, headless</text>
-    <text x="50" y="1054">A new platform implements host.h, and rr.h if it needs a new GPU API. Nothing else changes.</text>
+    <text x="50" y="1054">To add a platform, implement host.h, and rr.h if it needs a new GPU API. Nothing else changes.</text>
   </g>
 
-  <text x="500" y="1100" text-anchor="middle" fill="#555555">Checks live in tests/ and tools/nshvc-check, outside the engine. No emulation runs in the engine.</text>
+  <text x="500" y="1100" text-anchor="middle" fill="#555555">Tests live in tests/ and tools/nshvc-check, outside the engine. The engine doesn't emulate anything.</text>
 </svg>

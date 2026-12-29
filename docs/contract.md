@@ -1,10 +1,9 @@
 # The contract
 
-`docs/api.md` is the contract between a game and the engine. `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` in `nshvc/nshvc.h`
-say which version a build is; this one is 6.0.
+`docs/api.md` is the contract between your game and the engine. To see which version you're building with, check `NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` in `nshvc/nshvc.h`. It's currently 6.41.
 
-- A **major** release is the only one that may change or remove anything a game uses.
-- A **minor** release may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off.
-- A **patch** release fixes where the engine differs from what `docs/api.md` describes.
+- Only a **major** release can change or remove something your game uses.
+- A **minor** release can add calls and settings. It can also add fields at the end of a struct, as long as leaving them zero turns them off.
+- A **patch** release fixes places where the engine doesn't do what `docs/api.md` says.
 
-Every struct a game fills is zeroed to mean the default.
+If you zero a struct before filling it in, everything you don't set gets the default.

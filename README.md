@@ -1,253 +1,219 @@
 # nativeshvc - a true native Super Nintendo / Super Famicom
 
-nativeshvc is a native engine for decompiled SNES games. It provides what the SNES provided, natively, with zero emulation.
-A game uses it once its C is converted to native code calling nativeshvc's API. Games that are not converted can still be
-played from their original ROM in any emulator.
+nativeshvc is a native engine for decompiled SNES games. It gives a game everything the SNES gave it, natively, with zero emulation.
 
-It is to decompiled SNES games what Unity is to its games: a game writes against one API and builds for every platform the
-engine supports.
+It's to decompiled SNES games what Unity is to its games. You write your game against one API and it builds for every platform the engine supports.
+
+To use it, you take a game that's already been decompiled to C and convert that C to call nativeshvc's API. If a game hasn't been converted, you can still play the original ROM in any emulator.
 
 **Maintainer:** Jeffrey Wilbur, Strut B, LLC\
 **Contact:** [retro@strutb.com](mailto:retro@strutb.com)\
-**Licence:** AGPL-3.0
+**License:** AGPL-3.0
 
-The engine is at API 6.41. The newest parts are picture shaders and Cathode, a simulated CRT television (6.41; the television
-itself since 6.37), smooth fades and shading (6.38, 6.39), sound made at 96,120 Hz (6.36), the local network (6.31) and
-run-ahead (6.28). [docs/api.md](docs/api.md) says what each version added (section 11), and
-[docs/native-engine-plan.md](docs/native-engine-plan.md) what has and has not been run on each platform.
+The engine is at API 6.41. The big additions lately are Cathode, a simulated CRT TV (6.37, and one of any number of picture shaders since 6.41), smooth fades and shading (6.38 and 6.39), sound made at 96,120 Hz (6.36), local network play (6.31) and run-ahead (6.28).
+
+Section 11 of [docs/api.md](docs/api.md) lists what every version added. [docs/native-engine-plan.md](docs/native-engine-plan.md) covers what I have and haven't tested on each platform.
 
 ![How a game and nativeshvc fit together: the game calls the API and the engine calls the game; the engine's parts; the picture's layers and how each picture reaches the window through the renderer and the host](docs/architecture.svg)
 
-## What it provides
+## What you get
 
 ### The loop and threads
 
-- **A loop.** The engine calls the game's `update` at the rate it chooses and its `draw` once per picture, telling it how far
-  it is between two updates. Sprites, layers and Mode 7 can stand between pixels, in 256ths, so what moves can be drawn
-  smoothly on a fast display.
-- **Even pacing.** On a Mac whose display refreshes at the game's own rate, each picture is one update on from the one
-  before, and one more is kept ready while pictures come late.
-- **Run-ahead, when a game asks.** The game is stepped past the real update for the picture and then put back, up to 8 updates, so a
-  press is seen sooner. The game says what its state is, and `--ahead-check` finds what it left out.
-- **Threads.** System, game, render and audio threads, and a job pool. Two pictures are in flight: the game makes the next while
-  the last is drawn. Game state depends only on the updates run and their input.
+The engine runs the main loop. It calls your `update` at whatever rate you pick, and your `draw` once per picture. `draw` is told how far it is between two updates, and sprites, layers and Mode 7 can all sit between pixels (in 256ths), so movement can be smooth on a fast display.
+
+- On a Mac whose display refreshes at your game's own rate, every picture is exactly one update after the last one. If pictures start coming in late, the engine keeps an extra one ready.
+- Run-ahead is there if you want it. The engine steps your game up to 8 updates ahead for the picture, then puts everything back, so the player sees a button press sooner. You tell it what your game's state is, and `--ahead-check` catches anything you forgot.
+- The system, game, renderer and audio each get their own thread, and there's a job pool for your own work. Your game makes the next picture while the last one is being drawn.
+- Game state only depends on the updates that ran and their input, so a recorded run plays back the same.
 
 ### The picture
 
-- **Drawn natively on the GPU.** Layers, tiles, maps, palettes, sprites (every size, with the SNES's line
-  limits, priority rotation and OBJ interlace), windows, colour maths, mosaic, Mode 7, hires, interlace, overscan, direct
-  colour and offset-per-tile, as the SNES had them, at any screen size, with per-line changes from a table of values. Each
-  becomes native geometry and GPU state: tile layers and sprites are instanced quads, Mode 7 a textured plane (read through
-  its smaller levels, by arithmetic, where it shrinks), priorities depth, windows stencil, per-line changes strips of rows.
-  The colour maths are done where each layer's colour is written, exactly as the SNES defines them. Texels stay sharp, and
-  edges are smoothed by 4 samples a pixel where the GPU has them, else fewer. Interlaced screens are drawn progressive, every
-  row in every picture.
-- **Past the SNES's limits.** Tiles of more than one texel a pixel, tile sets and maps of any size, any number of sprite palettes, a Mode 7
-  plane as large as its map, 24-bit colours, a brightness between the 16 levels, offset-per-tile from a table of the layer's
-  own, and layers made from an image or a draw list, which can share a layer with its tiles line by line.
-- **Smooth fades and shading.** The fixed colour can fade down the picture at the window's own pixels, and shading a game gives
-  in steps, such as a menu window's, can be drawn as the smooth shade the steps stand for.
-- **Four renderers.** Metal, Vulkan, Direct3D 12 and Direct3D 11. On Windows the last two are in one program, and Direct3D 11
-  opens where Direct3D 12 cannot.
+Everything the SNES could draw is here: layers, tiles, maps, palettes, sprites of every size, windows, color math, mosaic, Mode 7, hires, interlace, overscan, direct color and offset-per-tile. That includes the sprite line limits, priority rotation and OBJ interlace, and you can change values on any line. It all works at any screen size.
 
-### Cathode and picture shaders
+None of it is emulated. Tile layers and sprites are instanced quads, Mode 7 is a textured plane, priorities use the depth buffer, windows use the stencil buffer, and per-line changes are drawn as strips of rows. Color math happens as each layer's color is written, exactly the way the SNES defines it. Edges are smoothed with 4 samples per pixel, or fewer if the GPU can't do 4. Interlaced screens are drawn progressive, with every row in every picture.
 
-`nshvc_picture_shader_set` picks what the picture is shown through, at any time; by default nothing. The engine names each shader, so
-a game's settings can list them all, and there is room for more.
+You can also go past what the SNES could do:
 
-The first is **Cathode**, a simulated consumer CRT with nothing to set:
+- tiles with more than one texel per pixel, and tile sets and maps of any size
+- as many sprite palettes as you want, and 24-bit colors
+- a Mode 7 plane as big as its map
+- brightness in between the SNES's 16 levels
+- offset-per-tile from a layer's own table
+- layers made from an image or from your own drawing, which can share a layer with its tiles line by line
+- fades and stepped shading drawn smooth at the window's resolution
 
-- Scanlines whose width follows their brightness, a slot mask, phosphor that decays, bloom, light spread in the glass, and
-  a picture that swells for a moment when it is suddenly brighter.
-- It works from the scene's own dots and layers, not a finished window, so there is no window size it is made for.
-- A layer drawn on every other dot, such as a shadow or a waterfall, is see-through over a background that stays sharp, and small
-  writing keeps its holes.
-- Flat colours keep their light and hue.
-- On an HDR display it uses the light above white (macOS, iOS 16 on and Windows). At 120 Hz or more it draws the picture as a
-  beam does, over several refreshes, for sharper motion.
+It runs on Metal, Vulkan, Direct3D 12 and Direct3D 11. On Windows both Direct3D versions are in the same program, and it uses 11 if 12 can't open.
 
-### A game's own drawing
+### Cathode
 
-A game's own drawing, such as its 3D, goes straight into the frame in a layer's place among the layers and sprites, with game
-shaders compiled for every backend at build time:
+Cathode is my CRT shader, and there's nothing to configure. It's one true CRT, a good consumer slot-mask TV.
 
-- triangles, lines and images, with depth and perspective-correct textures;
-- instanced meshes: a model kept on the GPU and drawn at thousands of places a picture, projected in the vertex stage;
-- a draw's state: face culling, depth bias, and a see-through draw that is tested against the depth without writing it;
-- a list's own depth, the whole range in 32-bit float, with either end nearest (nearest at 1 keeps precision far away);
-- a list's own samples a pixel;
-- a list drawn into one of the game's images on the GPU, for later lists, layers and overlays to read: effects of several
-  passes, such as a blur, without the picture shown or read back;
-- a picture of the game's draw lists alone, each over the one before, with nothing of the console's picture model;
-- in a game's shader, the material's texel, its eight inputs and the place of the pixel being shaded.
+Other CRT shaders filter a finished picture. Cathode works from the game's own dots and layers before there is a finished picture, so there's no window size it was made for.
 
-A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and for a
-see-through surface a step a sample (a quarter with 4 samples). There is no blended drawing within a list.
+- Scanlines get wider as they get brighter, like a real beam's do. There's a slot mask, phosphor that decays, bloom, light spreading in the glass, and a picture that swells for a moment when it suddenly gets brighter.
+- Dithered shadows and waterfalls turn see-through, and what's behind them stays sharp. Small text keeps its holes.
+- Flat colors keep their brightness and hue.
+- It turns HDR on by itself if the display supports it (macOS, iOS 16 and up, and Windows).
+- At 120 Hz or more it draws the picture the way a beam does, over several refreshes, so motion is sharper.
+
+Your game turns it on with `nshvc_picture_shader_set`, and can change it at any time. It's off by default. The engine can hold any number of picture shaders and knows each one's name, so your settings menu can list them all.
+
+### Your own drawing
+
+If your game does its own drawing, like 3D from a Super FX chip, it goes straight into the picture as a layer among the other layers and sprites. Your shaders get compiled for every platform when you build.
+
+- Triangles, lines and images, with depth and perspective-correct textures.
+- Instanced meshes: the model stays on the GPU and you can draw it in thousands of places per picture.
+- Face culling, depth bias, and see-through drawing that's tested against the depth without changing it.
+- A list of drawing can have its own 32-bit float depth with either end nearest, and its own number of samples per pixel.
+- You can draw into one of your own images on the GPU and use the result later, for effects like a blur that take several passes.
+- You can also make the whole picture out of your own drawing and skip the SNES's picture model completely.
+- Your shaders can read the material's texels, eight inputs of your own, and which pixel they're shading.
+
+One limit to know about: there's no blended drawing within a list. A see-through surface covers some of each pixel's samples, so with 4 samples you get steps of a quarter.
 
 ### The window
 
-- **The picture's shape.** 4:3 by default, centred with black margins. A game can name another shape, such as
-  8:7, or fill the window, and open its window at that shape. A wider screen keeps the original's pixel shape, and a game can
-  say which part of it is shown.
-- **Overlays.** Up to 32 images of the game's own UI over the picture, in window pixels, margins included.
-- **Full screen.** On macOS, Windows and Linux the player switches the window between full screen and a window (macOS's
-  View menu; F11 or Alt+Enter), and so can the game, for an options menu, reading which it is in. A game can open in full screen.
-- **The display.** The window's size, its scale, the refresh rate, and the safe area round a notch, camera or system bar.
-- **Phones and tablets.** The picture turns with the device, any way the app lists. A game can have the phone give a short
-  knock, and can stand still while Android has it in the background.
+- The picture is 4:3 by default, centered with black margins. You can pick another shape like 8:7, or fill the window. A wider screen keeps the original's pixel shape, and you can choose which part of it is shown.
+- You can put up to 32 images of your own UI on top, anywhere in the window, including the margins.
+- Players can switch to full screen on macOS (the View menu), Windows and Linux (F11 or Alt+Enter). Your game can switch it too, or start that way.
+- The engine tells you the window's size and scale, the refresh rate, and the safe area around notches, cameras and system bars.
+- On phones and tablets the picture turns with the device, whichever ways your app allows. You can give the player a short haptic tap, and have the game stop while it's in the background on Android.
 
 ### Sound
 
-- **The SNES's voices.** Envelopes, noise, pitch modulation, echo and its filter, by the SNES's rules and in its time, with the
-  game's music code on the audio thread. Samples are BRR or 16-bit PCM, and there are up to 1,024 voices.
-- **Native quality.** Sound is made at 96,120 Hz: a note keeps all that is in its sample, where the console's 32,040 Hz lost what
-  lay above 16 kHz or folded it back as false tones.
-- **A game's own sound.** Plain PCM made on the audio thread, at 32,040 or 96,120 Hz, and mixed with the voices.
-- **Lost devices.** When headphones are unplugged or a device fails, the sound opens again and goes on (Windows, Linux, Android
-  and iOS).
+- Voices follow the SNES's rules and timing, with its envelopes, noise, pitch modulation, echo and echo filter. Your music code runs on the audio thread. Samples can be BRR or 16-bit PCM, and you can have up to 1,024 voices.
+- Sound is made at 96,120 Hz. The SNES's 32,040 Hz lost anything above 16 kHz, or folded it back down as tones that shouldn't be there. Here you hear everything that's in the sample.
+- If you'd rather make your own sound, hand the engine plain PCM at 32,040 or 96,120 Hz and it mixes it with the voices.
+- If someone unplugs their headphones or the sound device fails, the sound comes back by itself on Windows, Linux, Android and iOS.
 
 ### Input
 
-- **Every device as it is.** Every keyboard key, controller button, stick and trigger, the pointer and wheel, and every finger on
-  a touch screen. The game decides what each one does.
-- **Up to 8 controllers.** Each keeps its index while it is connected, and names its buttons as they are labelled. Windows and
-  Linux know the controllers in SDL_GameControllerDB as well, and Windows reads the DualShock 4 and DualSense directly.
-- **Short taps count.** A press that begins and ends between two updates is still reported.
-- **Typed text.** From a keyboard, or from a phone's on-screen keyboard as it was typed.
+- You get every device as it really is: all the keys, controller buttons, sticks and triggers, the pointer and wheel, and every finger on a touch screen. What they do is up to your game.
+- Up to 8 controllers. Each keeps its number while it's connected, and you can ask for its button names as they're printed on it. Windows and Linux also know the controllers in SDL_GameControllerDB, and Windows reads the DualShock 4 and DualSense directly.
+- Quick taps count, even if they start and end between two updates.
+- You can read typed text, from a keyboard or a phone's on-screen keyboard.
 
 ### Saves, data and the network
 
-- **Saves.** Native files, written off the game's thread, in the system's save folder or, when the game asks, in its own folder
-  on a desktop, so a copied game carries its records.
-- **Game data.** Assets packaged with the game and read the same way on every platform.
-- **The local network.** Packets between copies of a game on one network, over UDP. What they mean is the game's.
-- **Profiling and inspection.** Time per thread and per zone, and each picture's state on request.
+- Saves are normal files, written in the background. They go in the system's save folder, or in the game's own folder on desktop if you want a copied game to bring its saves along.
+- Your game's data gets packaged with it, and you read it the same way on every platform.
+- Copies of a game can send packets to each other over the local network, using UDP. What's in them is up to you.
+- You can see how much time each thread and each part of your code takes, and dump what a picture is made of.
 
 ## Sharp at any window size
 
-An emulator draws a 256x224 picture and then stretches it to the window, so it has to choose a filter. Nearest-neighbour
-keeps the pixels hard but gives uneven pixel widths at non-integer scales. Bilinear gives even widths but blurs every
-texel edge, more the larger the window. Sharp-bilinear shaders patch over this with an integer pre-scale and a smoothing
-pass, and still resample a finished picture.
+An emulator draws a 256x224 picture and stretches it to fit the window, so it has to pick a filter. Nearest-neighbor keeps pixels hard, but at non-integer scales some come out wider than others. Bilinear makes them even but blurs every edge, and it gets worse as the window gets bigger. Sharp-bilinear shaders scale up by a whole number first and then smooth, but they're still resampling a finished picture.
 
-nativeshvc draws tiles, sprites and Mode 7 as geometry at the window's own resolution, and each window pixel looks up its
-texel as it is shaded. The shader does the edge mixing itself (`sharp()` in `src/engine/shaders/common.glsl`): it reads
-exact texels with no hardware filtering, and works out from how many texels one window pixel spans how wide the blend at an
-edge should be.
+nativeshvc draws tiles, sprites and Mode 7 at the window's own resolution. Each window pixel looks up its texel as it's shaded, and the shader works out how wide the blend at an edge should be from how many texels that pixel covers. That's `sharp()` in `src/engine/shaders/common.glsl`, and it doesn't use any hardware filtering.
 
-- A pixel inside a texel takes that texel's colour whole, exactly.
-- Only a pixel an edge between texels falls in mixes the neighbouring texels, so every edge is about one window pixel wide.
-- That holds at any window size, shape and non-integer scale, with no integer pre-scale, no black bars forced by it, and no
-  post-filter.
+- A pixel inside a texel gets that texel's exact color.
+- Only a pixel with an edge running through it gets mixed, so every edge is about one window pixel wide.
+- This works at any window size or shape. There's no integer scaling, no black bars because of it, and no filter afterward.
 
-Where every layer and sprite stands on whole dots, and there is no Mode 7, hires row, draw list or finer tile, the picture is
-drawn a pixel a dot and enlarged once by the same rule, which takes a tenth of the GPU's time in a large window. Cathode
-draws the picture its own way, as above.
+There's one shortcut. If every layer and sprite is on whole dots, and there's no Mode 7, hires, custom drawing or high-resolution tiles, the picture is drawn at one pixel per dot and enlarged once using the same rule. It takes a tenth of the GPU time in a large window. Cathode draws its own way, as described above.
 
 ## Using it
 
-Read [docs/api.md](docs/api.md) for the contract and [docs/conversion-guide.md](docs/conversion-guide.md) to bring a game to
-the engine, with a full game as a worked example. [examples/comet](examples/comet) is a complete small game that uses each part of
-the engine; [`examples/`](examples) also holds a full commercial-scale game converted to the engine, with credit to its original authors.
+Start with [docs/conversion-guide.md](docs/conversion-guide.md), which walks you through bringing a game over and uses a full game as its example. [docs/api.md](docs/api.md) is the full reference.
+
+[examples/comet](examples/comet) is a small, complete game that uses each part of the engine. [`examples/`](examples) also has a full commercial game converted to it, with credit to its original authors.
 
 | Tool | What it does |
 |---|---|
-| `tools/nshvc-find-hardware` | Lists what a game's C must change |
+| `tools/nshvc-find-hardware` | Lists what you need to change in a game's C |
 | `tools/nshvc-build PLATFORM GAME_DIR` | Builds and packages a game |
-| `tools/nshvc-shaders SRC OUT [RENDER [SDK [MIN]]]` | Compiles a game's shaders for every backend as it is built, Metal's into a library for the SDK (`nshvc_game` runs it) |
-| `tools/nshvc-icons IMAGE OUT PLATFORM` | Makes a platform's icon from one square PNG (`nshvc_game` runs it for `ICON`) |
-| `tools/nshvc-check` | Compares a converted game's sound with its ROM's in bsnes |
-| `tools/nshvc-padmap GAMECONTROLLERDB.txt` | Makes the engine's controller tables again from SDL_GameControllerDB |
+| `tools/nshvc-shaders SRC OUT [RENDER [SDK [MIN]]]` | Compiles a game's shaders for every platform, including a Metal library for the SDK. `nshvc_game` runs it for you |
+| `tools/nshvc-icons IMAGE OUT PLATFORM` | Makes a platform's icon from one square PNG. `nshvc_game` runs it for `ICON` |
+| `tools/nshvc-check` | Compares a converted game's sound with the original ROM running in bsnes |
+| `tools/nshvc-padmap GAMECONTROLLERDB.txt` | Rebuilds the engine's controller tables from SDL_GameControllerDB |
 
 ```bash
 tools/nshvc-build macos path/to/game
 ```
 
-Platforms: `headless`, `macos`, `ios`, `android`, `windows` (Direct3D 12, and Direct3D 11 where 12 cannot open: a GPU or
-system without it, or a driver without shader model 6.0; `NSHVC_D3D=11` or `12` names one), `windows-vulkan`, `linux`.
+The platforms are `headless`, `macos`, `ios`, `android`, `windows`, `windows-vulkan` and `linux`.
 
-A game's `CMakeLists.txt` calls `nshvc_game()` with its sources, assets, shaders, icon and title, and `NETWORK` if it plays over
-the local network ([docs/conversion-guide.md](docs/conversion-guide.md), section 6).
+`windows` uses Direct3D 12. It falls back to Direct3D 11 if the GPU or system doesn't have 12, or if the driver can't run shader model 6.0. Set `NSHVC_D3D=11` or `12` to force one.
 
-Android needs `ANDROID_HOME` and `ANDROID_NDK_HOME` and produces a signed APK. Building a game with shaders needs
-`glslangValidator` and `spirv-cross` on the build machine, and `dxc` for D3D12 (other builds leave its shaders out).
-Direct3D 11's are HLSL (`NAME.hlsl50`), which its renderer compiles on the player's computer once and keeps.
+Your game's `CMakeLists.txt` calls `nshvc_game()` with its sources, assets, shaders, icon and title. Add `NETWORK` if it plays over the local network. Section 6 of the [conversion guide](docs/conversion-guide.md) has the details.
+
+For Android you need `ANDROID_HOME` and `ANDROID_NDK_HOME` set, and you get a signed APK.
+
+If your game has shaders, you need `glslangValidator` and `spirv-cross` installed, plus `dxc` for Direct3D 12. Without `dxc`, builds for other platforms just leave those shaders out. The Direct3D 11 shaders are HLSL (`NAME.hlsl50`), and the player's computer compiles them once and keeps the result.
 
 ## Running
 
 ```
 game                                  in a window
-game --headless --updates N           N updates, one picture each, no real time
-     --updates N                      end after N updates
-     --input FILE                     the devices by update number (docs/api.md section 7)
-     --shots DIR                      each picture, as DIR/NNNNNN.ppm
-     --sound FILE                     16-bit stereo at 32,040 Hz, the voices as the console makes them (headless)
-     --sound-heard FILE               what a player hears: 16-bit stereo at 48,000 Hz (headless)
-     --ahead N                        N updates run ahead, no more than the game allows (docs/api.md section 1.1)
-     --state FILE                     a hash of the game's kept memory after each real update
-     --ahead-check                    each real update held against the one run ahead; exits 1 if any differ
-     --real-time                      with --headless: the updates at their own rate, for games that play with each other
-     --net-lag MS[,JITTER[,LOSS]]     what comes from the network held back, and LOSS packets in a hundred lost
-     --inspect FILE                   each picture's state, each time F12 is pressed
+game --headless --updates N           N updates, one picture each, as fast as they run
+     --updates N                      stop after N updates
+     --input FILE                     play back input by update number (docs/api.md section 7)
+     --shots DIR                      save each picture as DIR/NNNNNN.ppm
+     --sound FILE                     save the voices as the SNES makes them: 16-bit stereo at 32,040 Hz (headless)
+     --sound-heard FILE               save what a player hears: 16-bit stereo at 48,000 Hz (headless)
+     --ahead N                        run N updates ahead, up to what the game allows (docs/api.md section 1.1)
+     --state FILE                     write a hash of the game's kept memory after each real update
+     --ahead-check                    compare each real update with the one run ahead; exits 1 if any differ
+     --real-time                      with --headless: run at the game's own rate, for games that play each other
+     --net-lag MS[,JITTER[,LOSS]]     delay what comes from the network, and lose LOSS packets in a hundred
+     --inspect FILE                   write out a picture's state each time you press F12
 ```
 
 ## The SNES's limits
 
-Limits are settings a game chooses: `nshvc_limits_set` for sprites per line, `nshvc_sound_limits_set` for voices and sample
-memory. By default there are none.
+There aren't any by default. If your game wants them back, use `nshvc_limits_set` for sprites per line, and `nshvc_sound_limits_set` for voices and sample memory.
 
-## Checks
+## Tests
 
-Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; none is a game.
+Build with `-DNSHVC_TESTS=ON`. Each test covers one part of the engine, and none of them is a game. They're in `tests/scenes`.
 
-- `tests/scenes/scenes.py` makes each of the SNES's picture features as a test ROM, run in bsnes through `tests/oracle`,
-  and as a scene the engine plays, and compares the two byte for byte at the console's size.
-- `tests/scenes/feature.c` checks draw lists, shaders, images, overlays, saves, input replay and jobs against values
-  worked out by hand.
-- `tests/scenes/mesh.c` checks instanced meshes against the same triangles drawn the other way, against a wall of
-  triangles, at the near plane, kept and rewritten, and thousands in a call.
-- `tests/scenes/depth.c` checks culling, depth bias, a kept depth, the later of equal depths and a list's own depth in
-  both orders, with the precision far away, and an image over a list's other drawing.
-- `tests/scenes/to_image.c` checks draw lists drawn into images: coverage, a list smaller than its image, a list reading
-  what another drew, depth in both orders, a texel's alpha as its covered share with its colour straight, several lists in
-  order in one picture, an image kept until drawn again, a list reading the image it draws into, an indexed image through
-  the first row's palette, and a mesh.
-- `tests/scenes/sprite_y_sub.c` checks that pieces of one sprite stacked in y, each at a fraction of a row, draw with no line between
-  them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
-- `tests/scenes/fixed_fade.c` checks the fixed colour's smooth fade, row by row: added, taken away, halved, on the sub screen,
-  dimmed, and beside lines that have none (run at `RR_SIZE=1024x896`).
-- `tests/scenes/shades_smooth.c` checks stepped shading drawn smooth, row by row, and that its edges stay sharp (run at
-  `RR_SIZE=1024x896`).
-- `tests/scenes/list_place.c` checks a layer with both tiles and a draw list: which of them each line, or part of a line, has,
-  and whether the list lies before a sprite or behind it (run at `RR_SIZE=256x224`).
-- `tests/scenes/pixel.c`, `palettes.c`, `subpixel.c`, `whole_map.c`, `brightness_sub.c` and `rewrite.c` check the pixel's
-  place in a game's shader, sprite palettes past 7, places between pixels, Mode 7's plane of a whole map, a brightness between
-  levels, and that the last of several writes to one place is the one shown.
-- `tests/scenes/crt.c` and the `crt_*.c` beside it check Cathode: light, colour, dither, halo and evenness in numbers, at any
-  `RR_SIZE` and with `RR_HDR`; layers drawn on every other dot; stepped shading; the swelling of a picture suddenly brighter;
-  that a scanned picture adds up to the steady one; and that what scrolls between dots keeps its light and its place.
-- `tests/scenes/ahead.py` holds runs with run-ahead against runs without it, `pace.c` checks which update each picture shows,
-  and `net.c` the local network's packets.
-- `tests/scenes/voice_sample.c` checks a voice's sample changed while it plays.
-- `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening
-  makes them, up to 22 kHz, with nothing folded or mirrored, and a game's own voice the same as the engine's.
-- `tests/scenes/pad_sony.c` checks the reports of the DualShock 4 and the DualSense, over USB and Bluetooth, button by button.
-- `m7check` measures Mode 7's anti-aliasing against the exact area mean of the console's lookup, and `cost` times the
-  drawing case by case.
-- `tools/nshvc-check` compares a converted game's sound with the original's.
+**Against bsnes:** `scenes.py` builds a test ROM for each of the SNES's picture features, runs it in bsnes through `tests/oracle`, runs the same scene in the engine at the SNES's resolution, and compares the two byte for byte.
 
-What has been run:
+**Drawing**, checked against values worked out by hand:
 
-- **6.41 on Metal, headless.** Of the 121 scenes, 116 match bsnes byte for byte, none fail, and 5 are listed as differing by
-  design: rotated or scaled Mode 7 (3), Mode 7 whose scroll changes by two texels a line, and OBJ interlace, which is drawn
-  progressive. The other checks in `tests/` that have a pass mark pass.
-- **Direct3D 12, Direct3D 11 and Vulkan on Windows (AMD).** Cathode's checks passed on all three at 6.40.1. The scenes last ran
-  at 6.19 on Direct3D 12 and 11, and at 6.16 on Vulkan, with no failures.
-- **Vulkan on Linux (AMD, through dzn).** The scenes last ran at 6.7, with no failures.
-- **Games.** A converted game has been played in a window on macOS, and on macOS, Windows and Linux together over a network (6.31).
-  Mode 7 and run-ahead have been run on an iPhone 15 Pro Max (6.28.2). The iOS Simulator and the Android emulator have run games
-  upright and turned.
+| Test | What it covers |
+|---|---|
+| `feature.c` | Draw lists, shaders, images, overlays, saves, input playback and jobs |
+| `mesh.c` | Instanced meshes against the same triangles drawn the other way, behind a wall of triangles, at the near plane, kept and rewritten, and thousands in one call |
+| `depth.c` | Culling, depth bias, kept depth, equal depths, a list's own depth in both orders, precision far away, and an image over a list's other drawing |
+| `to_image.c` | Drawing into images: coverage, a list smaller than its image, lists reading each other's results or the image they're drawing into, depth in both orders, alpha, several lists in order, an image kept between pictures, indexed images, and a mesh |
+| `sprite_y_sub.c` | Stacked pieces of a sprite, each at a fraction of a row, have no lines between them (`RR_SIZE=256x224`) |
+| `fixed_fade.c` | The fixed color's smooth fade, row by row: added, subtracted, halved, on the sub screen, dimmed, and next to lines without one (`RR_SIZE=1024x896`) |
+| `shades_smooth.c` | Stepped shading drawn smooth, with its edges still sharp (`RR_SIZE=1024x896`) |
+| `list_place.c` | A layer with both tiles and a draw list: which one each line or part of a line gets, and whether the list is in front of a sprite or behind it (`RR_SIZE=256x224`) |
+| `pixel.c` | The pixel's position in a game's shader |
+| `palettes.c` | Sprite palettes past 7 |
+| `subpixel.c` | Positions between pixels |
+| `whole_map.c` | A Mode 7 plane as big as its map |
+| `brightness_sub.c` | Brightness between levels |
+| `rewrite.c` | When something is written several times, the last write is what shows |
 
-Not run: a real Android phone, the local network on a phone, and the full game in `examples/` on the renderer that 6.0 brought.
-How Cathode looks on an HDR display has not been judged by eye. A game's pictures at the window's resolution are not compared
-with an emulator's. [docs/native-engine-plan.md](docs/native-engine-plan.md) has the details, version by version.
+**Cathode:** `crt.c` and the other `crt_*.c` files measure light, color, dithering, halo and evenness at any `RR_SIZE` and with `RR_HDR`. They also cover layers drawn on every other dot, stepped shading, and the swell when a picture suddenly gets brighter. They check that a scanned picture adds up to the steady one, and that things scrolling between dots keep their brightness and position.
+
+**Everything else:**
+
+| Test | What it covers |
+|---|---|
+| `ahead.py` | Runs with run-ahead against runs without it |
+| `pace.c` | Which update each picture shows |
+| `net.c` | Local network packets |
+| `voice_sample.c` | Changing a voice's sample while it plays |
+| `sound_native.py` | Runs `sound_native.c` and measures tones up to 22 kHz: as loud as the SNES's own softening makes them, nothing folded or mirrored, and a game's own voice the same as the engine's |
+| `pad_sony.c` | DualShock 4 and DualSense reports over USB and Bluetooth, button by button |
+| `m7check` | How close Mode 7's anti-aliasing is to an exact average of what the SNES would show. It only measures, there's no pass or fail |
+| `cost` | How long drawing takes, case by case. Also just a measurement |
+
+`tools/nshvc-check` compares a converted game's sound with the original's.
+
+### What I've tested
+
+- **6.41 on Metal, headless:** 116 of the 121 scenes match bsnes byte for byte and none fail. The other 5 differ on purpose: three with rotated or scaled Mode 7, one where Mode 7 scrolls by two texels a line, and OBJ interlace, since I draw it progressive. Every other test in `tests/` with a pass or fail passes.
+- **Windows, on an AMD GPU:** Cathode's tests passed on Direct3D 12, Direct3D 11 and Vulkan at 6.40.1. I last ran the scenes at 6.19 on Direct3D 12 and 11, and at 6.16 on Vulkan, with no failures.
+- **Linux, on Vulkan (AMD, through dzn):** I last ran the scenes at 6.7, with no failures.
+- **Real games:** I've played a converted game in a window on macOS, and had macOS, Windows and Linux copies playing each other over a network (6.31). Mode 7 and run-ahead have run on an iPhone 15 Pro Max (6.28.2). Games have also run in the iOS Simulator and the Android emulator, both upright and turned.
+
+What I haven't tested: a real Android phone, the local network on any phone, and the full game in `examples/` on the renderer that came with 6.0. I also haven't seen Cathode on an HDR display with my own eyes.
+
+I don't compare a game's pictures at window resolution with an emulator's. [docs/native-engine-plan.md](docs/native-engine-plan.md) has the details for each version.
