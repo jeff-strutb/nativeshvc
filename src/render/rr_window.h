@@ -27,6 +27,19 @@ static inline void rr_view(float aspect, int w, int h, int *vx, int *vy, int *vw
     *vy = (h - *vh) / 2;
 }
 
+/* the light targets that are the picture's size in the window are given it, before anything else is done with the frame */
+static inline void rr_lights_fit(rr_frame *f, float aspect, int ow, int oh)
+{
+    size_t p;
+    int x, y, w, h;
+    rr_view(aspect, ow, oh, &x, &y, &w, &h);
+    for (p = 0; p < f->npasses; p++)
+        if (f->passes[p].target == RR_TARGET_LIGHT && !f->passes[p].width) {
+            f->passes[p].width = (uint32_t)w;
+            f->passes[p].height = (uint32_t)h;
+        }
+}
+
 /* a rectangle in units of a uw x uh space shown in view (vx, vy, vw, vh), as
    whole target pixels: each edge at the pixel whose centre it passes */
 static inline void rr_scissor(const float r[4], int uw, int uh, int vx, int vy, int vw, int vh, int *x0, int *y0, int *x1, int *y1)
@@ -89,7 +102,8 @@ static inline rr_glow rr_glow_of(const rr_frame *f, int windowed, int code)
 
 /* where the picture is in the window, for the picture shaders' programs, which read the finished picture and draw over the
    whole window: f[7] the view (rr_view, the picture's orientation), i[6] the window's width and height the same way up and
-   the orientation code its pixels are drawn with (rr.h f[0].w). The last also gets what the window can show: f[6] */
+   the orientation code its pixels are drawn with (rr.h f[0].w). The last, and what works out the light it shows, also
+   get what the window can show: f[6] */
 static inline void rr_place(rr_uniform *u, const rr_cmd *c, float aspect, int ow, int oh, int code, rr_glow g)
 {
     int x, y, w, h, k;
@@ -112,7 +126,7 @@ static inline void rr_place(rr_uniform *u, const rr_cmd *c, float aspect, int ow
     u->i[6][0] = ow;
     u->i[6][1] = oh;
     u->i[6][2] = u->i[6][3] = code;
-    if (rr_picture_shader_last(c->program)) {
+    if (rr_picture_shader_last(c->program) || c->program == RR_CATHODE_TUBE) {
         u->f[6][0] = g.headroom;
         u->f[6][1] = g.white;
         u->f[6][2] = (float)g.code;

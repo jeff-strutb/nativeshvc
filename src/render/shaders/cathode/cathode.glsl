@@ -17,12 +17,14 @@
  *                wider the harder it is driven, how tall that spot is, and
  *                the phosphor's last glow from the picture before
  *   glass.frag   light spread inside the faceplate, in steps
- *   screen.frag  the lines, the slots and the glass at the window's own pixels
+ *   screen.frag  the lines, the slots and the glass (tube.glsl) at the window's
+ *                own pixels, or, while the beam scans, one refresh's part of
+ *   tube.frag    the same light, kept for all the refreshes of a crossing
  *
- * All but screen.frag work on the signal: their size is the raster's, the
+ * All but those two work on the signal: their size is the raster's, the
  * dots' or the picture's shape's, never the window's, so the set is the same
- * set in any window. Only the last draws at the window's pixels, and each of
- * its patterns fades out as it nears what those pixels can hold.
+ * set in any window. Only they draw at the window's pixels, and each of
+ * their patterns fades out as it nears what those pixels can hold.
  *
  * Lengths are in picture heights unless they say otherwise. The physical laws
  * are the documented ones (a Gaussian spot that grows with current, first and
@@ -34,8 +36,8 @@
  * Uniforms: f[1].xy the picture's units, f[1].z its scanlines; f[2].x
  * seconds since the picture before, f[2].y 1 when that one's phosphor is
  * there to read, f[2].z 1 for a supply without fault
- * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
- * beam's crossing and f[6] what the window can show, on screen.frag alone, and
+ * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own, and the beam's (gun.frag); f[5] this refresh's part of the
+ * beam's crossing and f[6] what the window can show, on screen.frag and, f[6], tube.frag, and
  * f[7] and i[6] the picture's place (rr_window.h rr_place). */
 /* a number that 16 bits are enough for: colours and shares of them. Only Metal's are that short (build.sh) */
 #ifdef HALVES

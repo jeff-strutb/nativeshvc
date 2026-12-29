@@ -972,6 +972,7 @@ int rr_draw(rr_frame *f)
             draw_tex = nil;
         window = show || draw_tex != nil;
         others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+        rr_lights_fit(f, aspect, ow, oh);
         targets_fit(f, ow, oh, window, others, 0);
         last_w = ow;
         last_h = oh;

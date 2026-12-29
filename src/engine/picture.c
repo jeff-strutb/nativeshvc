@@ -123,6 +123,7 @@ uint8_t *eng_texture_write(rr_frame *f, uint32_t id, uint32_t x, uint32_t y, uin
     o->w = w;
     o->h = h;
     o->at = at;
+    o->bytes = n;
     f->upload_bytes = at + n;
     return f->upload + at;
 }

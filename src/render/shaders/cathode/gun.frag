@@ -5,7 +5,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D dots;         /* f[4].x 1: the light of each dot, a texel a dot */
-layout(binding = 3) uniform sampler2D drive;        /* else the light of each of the raster's samples; filtered: read between two it is their mean */
+layout(binding = 3) uniform sampler2D drive;        /* else the light of each of the raster's samples; filtered: read between two it is their mean. f[3].y 1: this pass's own, as it was without any glow */
 layout(binding = 4) uniform sampler2D near;         /* f[4].x and f[3].x 1: the dots from which what lies over them is reached (laid.frag); the raster's light has it */
 layout(binding = 11) uniform sampler2D before;      /* this pass's own, a picture ago */
 
@@ -39,6 +39,14 @@ vec3 edge(vec3 x)
     return t * t * (3.0 - 2.0 * t);
 }
 
+/* a light as the target holds it, in 16 bits. By its bits: a compiler may take packHalf2x16 and back for nothing at all, and
+   Mesa's does */
+vec3 as_kept(vec3 v)
+{
+    vec3 small = floor(v * 16777216.0 + 0.5) / 16777216.0, rounded = uintBitsToFloat((floatBitsToUint(v) + 0x1000u) & 0xFFFFE000u);
+    return mix(rounded, small, lessThan(v, vec3(1.0 / 16384.0)));
+}
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), row;
@@ -49,8 +57,13 @@ void main()
     float focus = 1.0 + 0.10 * off * off;                /* a little wider toward the sides */
     float pixel = 1.0 / u.f[7].w;                        /* the window's, in heights: the spread is over its own width too */
     float band = WIDE * WIDE + pixel * pixel / 12.0;
-    vec3 landed = vec3(0.0), tall = vec3(0.0);
-    if (u.f[4].x > 0.5 && (u.f[3].x < 0.5 || texelFetch(near, ivec2(int(along * u.f[1].x), n), 0).a < 0.5)) {
+    vec3 landed = vec3(0.0), tall = vec3(0.0);           /* tall: in SPOT_LEASTs */
+    if (u.f[3].y > 0.5) {
+        /* what lands is what landed a picture ago, and was kept (cathode.c scene_still) */
+        landed = texelFetch(drive, row, 0).rgb;
+        if (of_spot)
+            tall = texelFetch(drive, p, 0).rgb;
+    } else if (u.f[4].x > 0.5 && (u.f[3].x < 0.5 || texelFetch(near, ivec2(int(along * u.f[1].x), n), 0).a < 0.5)) {
         /* a dot is a stretch of the line at one voltage, so what lands here of it is known exactly: from its boundary with the
            dot before it to the one with the dot after. The edges as smoothstep draws them are within a hundredth or two of the
            normal distribution's integral, and end */
@@ -69,7 +82,7 @@ void main()
             e = next;
         }
         landed = max(landed, 0.0);
-        tall = max(tall, 0.0);
+        tall = max(tall / SPOT_LEAST, 0.0);
     } else {
         /* the scene has edges between dots: a sample is as good as a tenth of one, two to a read, each as much as
            lies between its own two edges, as above. The boundary a sample is
@@ -89,7 +102,11 @@ void main()
             if (of_spot)
                 tall += part * spot_(e);
         }
-        tall *= SPOT_LEAST;
+    }
+    if (u.f[3].y < 0.5) {
+        /* rounded here, and not first when it is kept: so a scene that stands is the same to the bit, drawn again or not */
+        landed = as_kept(landed);
+        tall = as_kept(tall);
     }
     /* A picture's light already holds the tail of its own glow. Only what is left of a brighter one before it is
        seen, so a still picture is steady however unevenly the pictures come. The tail ends below the least light
@@ -99,7 +116,7 @@ void main()
         vec3 glow = max(left_after(held, u.f[2].x) - left_after(landed, u.f[2].x) - 0.000004, 0.0);
         landed += glow;
         if (of_spot)
-            tall += glow * SPOT_LEAST * texelFetch(before, p, 0).rgb / max(held, vec3(0.000001));
+            tall += glow * texelFetch(before, p, 0).rgb / max(held, vec3(0.000001));
     }
-    result = vec4(of_spot ? tall / SPOT_LEAST : landed, 1.0);
+    result = vec4(of_spot ? tall : landed, 1.0);
 }

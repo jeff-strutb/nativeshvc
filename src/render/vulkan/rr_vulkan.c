@@ -2540,6 +2540,7 @@ int rr_draw(rr_frame *f)
     sink = draw_all && !windowed && has_window(f);
     window = show || sink;
     others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+    rr_lights_fit(f, aspect, ow, oh);
     targets_fit(f, iw, ih, others, 0);
     if (sink)
         sink_fit(iw, ih);

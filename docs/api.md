@@ -194,9 +194,11 @@ The window's size matters only where the lit tube is shown, and in how finely th
 
 The programs are `src/render/shaders/cathode/*.frag`. What they share, constants included, is in `cathode.glsl` there. Run `sh src/render/shaders/build.sh` with DXC installed to regenerate all four renderers' tables.
 
-Every pass but the last works on the signal, in 16-bit float targets. Their size comes from the dots, the raster or the picture's shape, never from the window, and the scene is drawn at that size too. Only `screen` draws at the window's pixels. So there's no reference size, no integer scale and no switch between resolutions.
+Every pass but the last two works on the signal, in 16-bit float targets. Their size comes from the dots, the raster or the picture's shape, never from the window, and the scene is drawn at that size too. Only `screen` and `tube` draw at the window's pixels. So there's no reference size, no integer scale and no switch between resolutions.
 
-If the display wants another picture of the same update, and nothing in the scene moved, the signal isn't worked out again. Only `screen` runs.
+If the display wants another picture of the same update, and nothing in the scene moved, the signal isn't worked out again. Only `screen` runs. Your `draw` can write the same tiles, colors and images again and it still counts as the same picture (6.41.4).
+
+A scene that stands still from one update to the next isn't worked out again either. The phosphor's glow and the glass still move on in time, so a held picture settles the way it should. A movie at 15 frames a second is the best case, because three of every four updates show the same frame (6.41.4).
 
 | Pass | What it does |
 |---|---|
@@ -208,6 +210,7 @@ If the display wants another picture of the same update, and nothing in the scen
 | `gun` | The beam along each line, worked out once for each line however tall the window is. It gives the light that lands, from a spot as wide as each gun's own current and the amplifiers' 8 MHz make it, and how tall that spot is. It also adds the phosphor's glow from the picture before |
 | `glass` | Light spread inside the faceplate, near and far (about 3% and 1% of the light). A twentieth of the far part is what the front of the glass reflects whole, and it lands no nearer than 1.75 thicknesses of the glass from where it left |
 | `screen` | The lines, each as tall as the beam pass says, plus the slot mask and the glass, at the window's own pixels |
+| `tube` | The same light, worked out once for each picture and kept while the beam scans. `screen` then only decides how much of it each refresh shows (6.41.4) |
 
 **Scanlines.** These are Gaussian beams integrated over each window pixel. Each point of a line has the width its own light gives it, gun by gun. The gap between lines is dark up to the middle grays and narrows toward white, but it never closes (6.39.1). Below white, no light is lost, because the line is as much brighter as it is narrower.
 
@@ -286,13 +289,18 @@ RR_SIZE=1371x893 RR_HDR=2.2 tests/crt_look --headless --updates 126
 RR_SIZE=1371x893 RR_SCAN=4 tests/crt_scan --headless --updates 40
 RR_SIZE=1371x893 tests/crt_scroll --headless --updates 140
 RR_SIZE=1371x893 tests/crt_surge --headless --updates 130
+RR_SIZE=1371x893 tests/crt_twice --headless --updates 60
+RR_SIZE=1371x893 tests/crt_still --headless --updates 460
+RR_SIZE=1371x893 RR_SCAN=2 RR_DRAWS=2 tests/crt_still --headless --updates 460
 ```
 
 - `crt_check` checks the energy, the edges, the interlaced path and the unfiltered one. It doesn't know about `RR_HDR`.
 - `crt_look` checks tones and primaries, 56 colors flat and in small squares against what was asked for, evenness, the halo, the decay of red and green, the two fields and the picture's shape. It also checks dithering against a letter's stroke and against writing at two columns to a dot (an overlay's, a hires row's, finer tiles'). `RR_SAY=1` prints its numbers.
-- `crt_scan` adds up the refreshes of a crossing and holds every pixel's light and hue to the steady picture's. `RR_SCAN=N` draws each picture as one of N refreshes.
+- `crt_scan` adds up the refreshes of a crossing and holds every pixel's light and hue to the steady picture's. Then it changes the picture and checks that what the beam hasn't reached yet still shows the old one. `RR_SCAN=N` draws each picture as one of N refreshes.
 - `crt_scroll` holds a stroke's light and place to those on a whole dot, at eleven fractions of a dot in both directions.
 - `crt_surge` checks that a picture that's suddenly brighter swells by the right amount, and that a held or settled picture doesn't swell at all. The others run without the surge (`RR_STEADY=1`, for tests).
+- `crt_twice` draws every update three times and checks that the picture stays the same to the bit, however much moves from one update to the next, and that a draw that does change something still shows it. `RR_DRAWS=N` draws each update N times with no window.
+- `crt_still` shows scenes that stand still for a while, once as the engine draws them and once with every update forced to be worked out whole. The two have to match to the bit.
 
 `RR_HDR=N` draws as if for a display that shows N times its white, dimmed N times so it can be read. On a Mac the Vulkan renderer runs these too, through MoltenVK (`-DNSHVC_HOST=null -DNSHVC_RENDER=vulkan`).
 
@@ -1124,7 +1132,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.3.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.4.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1139,6 +1147,15 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.41.4: Fixes a flicker in Cathode on displays that refresh faster than the game updates, a 120 Hz phone for one. Whatever
+  moved left its trail on the first refresh of an update and not on the second, so the light jumped up and down 60 times a
+  second. You'd see it whenever the beam wasn't scanning, such as for the first second after you turn Cathode on. 6.41.3
+  meant to show the same picture twice there, but the palette is sent with every picture, so none ever counted as the same.
+  Now a picture is the same when what it writes to its textures is already in them. A machine that couldn't keep up with the
+  scan also keeps resting from it when you turn Cathode off and on. Cathode is faster too, with the same picture. A scene that
+  stands still for a few updates, as a movie's frame does, isn't worked out again, and while the beam scans the tube's light is
+  worked out once for each picture and not at every refresh. At a phone's size on an M4 Pro, a refresh now takes the GPU about
+  0.4 ms where it took 1.2. No API change.
 - 6.41.3: Cathode is much faster, and its picture is the same. The search for dithers runs once for each dot in place of once
   for each sample, an overlay no longer sends the whole scene to the raster, and Metal uses 16-bit numbers where they're
   enough. On an iPhone 15 Pro Max, Chrono Trigger with its touch buttons up went from 38 pictures a second to 120 in a room,

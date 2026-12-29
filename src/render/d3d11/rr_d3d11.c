@@ -1714,6 +1714,7 @@ int rr_draw(rr_frame *f)
         tex_free(&draw_tex);
     window = show || sink;
     others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+    rr_lights_fit(f, aspect, ow, oh);
     targets_fit(f, ow, oh, window, others, 0);
     make_textures(f);
 

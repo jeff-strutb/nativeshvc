@@ -1,6 +1,7 @@
 /* crt_scan.c: the television's beam crossing the screen over several refreshes (cathode.c, screen.frag), checked as a
    display would add it up. Each picture read is one refresh. Over a whole crossing every pixel gives the light the steady
    picture has; at any moment a lit pixel has the steady one's hue; and no point is lit for longer than its own light asks.
+   Then the picture goes black: while the beam is still on its way down, what it has not reached is lit as it was.
      RR_SCAN=4 RR_SIZE=1371x893 crt_scan --headless --updates 40        (RR_HDR=2.2: a display that goes brighter) */
 #include "nshvc/nshvc.h"
 #include "steady.h"
@@ -15,6 +16,7 @@ static uint32_t art[W * H];
 static nshvc_image image;
 static nshvc_draw_list list;
 static int drawn, over, width, height;
+static uint32_t *begun;                 /* the first refresh of that crossing */
 static float *whole, *sum;              /* the steady picture's light, and the crossing's so far */
 static unsigned char *lit;              /* how many of its refreshes lit a pixel */
 static double hue_worst, long_worst;
@@ -46,6 +48,27 @@ static void init(void)
     list = nshvc_draw_list_create();
 }
 
+/* the first refresh of the crossing that brings black: what is above the beam is new, and what is below it the picture before's */
+static void look_after(const uint32_t *p, int w, int h)
+{
+    int tall = h * 4 > w * 3 ? w * 3 / 4 : h, top = (h - tall) / 2, y, x, k;
+    double was = 0, is = 0;
+    for (y = 0; y < tall; ++y)
+        for (x = 0; x < w; ++x) {
+            uint32_t a = begun[(top + y) * w + x], b = p[(top + y) * w + x];
+            for (k = 0; k < 24; k += 8) {
+                int off = abs((int)(a >> k & 255) - (int)(b >> k & 255));
+                if (y * over > tall + over * 2 && y < tall - 2 && off > 1)
+                    fail("what the beam has not reached yet is not the picture before's, by steps of 255", off);
+                if (y * over * 2 < tall)
+                    was += light(a, k), is += light(b, k);
+            }
+        }
+    if (is > 0.5 * was)
+        fail("what the beam has passed is still the picture before's", is / was);
+    fprintf(stderr, "crt_scan: %dx%d over %d ok\n", w, h, over);
+}
+
 static void look(const uint32_t *p, int w, int h)
 {
     size_t n = (size_t)w * (size_t)h, i;
@@ -60,6 +83,12 @@ static void look(const uint32_t *p, int w, int h)
         for (i = 0; i < n * 3; ++i)
             whole[i] = light(p[i / 3], 16 - 8 * (int)(i % 3));
     at -= STEADY + SETTLE * over;
+    if (at == 0) {
+        begun = malloc(n * sizeof *begun);
+        memcpy(begun, p, n * sizeof *begun);
+    }
+    if (at == over)
+        look_after(p, w, h);
     if (at < 0 || at >= over)
         return;
     for (i = 0; i < n; ++i) {
@@ -103,7 +132,6 @@ static void look(const uint32_t *p, int w, int h)
         fail("a moment's hue, off by", hue_worst);
     if (long_worst > 0)
         fail("a point lit for more refreshes than its light asks", long_worst);
-    fprintf(stderr, "crt_scan: %dx%d over %d ok\n", w, h, over);
 }
 
 static void update(const nshvc_input *in)
@@ -124,6 +152,11 @@ static void draw(float between)
     const nshvc_screen s = { .width = W, .height = H, .aspect = 4.0f / 3.0f };
     const nshvc_rect r = { 0, 0, W, H };
     (void)between;
+    if (drawn == STEADY + (SETTLE + 1) * over) {
+        for (int i = 0; i < W * H; ++i)
+            art[i] = 0xff000000u;
+        nshvc_image_write(image, art);
+    }
     nshvc_screen_set(&s);
     nshvc_picture_shader_set(NSHVC_SHADER_CATHODE);
     nshvc_draw_list_clear(list, W, H);
