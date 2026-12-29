@@ -699,6 +699,40 @@ void nshvc_lines(uint32_t first, uint32_t count, nshvc_line_field f, const int32
         eng_report("nshvc_lines", "field %d: %u values not taken, the first at line %u", (int)f, bad, at);   /* one report a call */
 }
 
+/* (6.38) the lines whose fixed colour fades: colours with ENG_FADES, 0 where a line has none */
+#define FADE_LINES 16384
+static uint32_t *fade_lines;
+static size_t cap_fade_lines;
+static uint32_t nfade_lines;
+
+void nshvc_fixed_fade(uint32_t first, uint32_t count, const uint32_t *colours)
+{
+    uint32_t i, k;
+    if (!IN_DRAW("nshvc_fixed_fade") || !colours || !count)
+        return;
+    if (first >= FADE_LINES || count > FADE_LINES - first) {
+        eng_report("nshvc_fixed_fade", "first %u, count %u: a picture has at most %d lines", first, count, FADE_LINES);
+        return;
+    }
+    fade_lines = (uint32_t *)grow(fade_lines, &cap_fade_lines, first + count, sizeof *fade_lines);
+    for (; nfade_lines < first + count; nfade_lines++)
+        fade_lines[nfade_lines] = 0;
+    for (i = 0; i < count; i++) {
+        uint32_t c = 0;
+        for (k = 0; k < 30; k += 10) {
+            uint32_t part = (colours[i] >> k) & 1023;
+            c |= (part < 31 * 32 ? part : 31 * 32) << k;
+        }
+        fade_lines[first + i] = c | ENG_FADES;
+    }
+}
+
+/* the fixed colour in the middle of picture row r, its line counted from row oy on; 0: it does not fade there */
+static uint32_t fade_of(int r, int oy)
+{
+    return r >= oy && (uint32_t)(r - oy) < nfade_lines ? fade_lines[r - oy] : 0;
+}
+
 void nshvc_overlay_set(uint32_t id, nshvc_image i, const float corners[6], float alpha)
 {
     static const char call[] = "nshvc_overlay_set";
@@ -1359,6 +1393,8 @@ static void apply(eng_state *n, uint32_t *pal, int field, int32_t v, uint32_t li
             n->l[field - NSHVC_LINE_SCROLL_X_SUB].scroll_x_sub = (int16_t)v;
         } else if (field >= NSHVC_LINE_SCROLL_Y_SUB && field < NSHVC_LINE_SCROLL_Y_SUB + 4) {
             n->l[field - NSHVC_LINE_SCROLL_Y_SUB].scroll_y_sub = (int16_t)v;
+        } else if (field >= NSHVC_LINE_DRAW_LIST && field < NSHVC_LINE_DRAW_LIST + 4) {
+            n->l[field - NSHVC_LINE_DRAW_LIST].draw_list_place = (uint8_t)v;
         } else {
             eng_report("nshvc_line", "field %d on line %u", field, line);
         }
@@ -1391,6 +1427,8 @@ static size_t cap_pals;
 static uint32_t *bgra;           /* the same, as the palette texture's rows */
 static size_t cap_bgra;
 static uint32_t palette_tex, palette_rows;
+static uint32_t *fades;         /* eng_picture's fade */
+static size_t cap_fades;
 
 /* the picture's frame, empty, at the screen's size: then its draws */
 static void compose(rr_frame *f, eng_picture *p)
@@ -1468,8 +1506,9 @@ static void build(rr_frame *f)
 
     rows = (eng_row *)grow(rows, &cap_rows, (size_t)h, sizeof *rows);
     parts = (eng_part *)grow(parts, &cap_parts_a, (size_t)h * 2 + nchanges * 2 + 1, sizeof *parts);
-    /* a state for each change, and a copy for each part of a row that finds no sprites */
-    states = (eng_state *)grow(states, &cap_states, nchanges + 1 + (size_t)h * 2 + nchanges * 2 + 1, sizeof *states);
+    /* a state for each change, one where a row's fixed colour begins to fade or stops, and a copy for each part of a row
+       that finds no sprites */
+    states = (eng_state *)grow(states, &cap_states, nchanges + 1 + (size_t)h * 3 + nchanges * 2 + 1, sizeof *states);
     pals = (uint32_t *)grow(pals, &cap_pals, (nchanges + 1) * 256, 4);
     memcpy(pals, cur_pal, sizeof cur_pal);
     npal = 1;
@@ -1503,6 +1542,11 @@ static void build(rr_frame *f)
         uint32_t line = (uint32_t)(r - oy);
         uint32_t first = (uint32_t)nparts, cnt = 0;
         int have_part = 0;
+        if (n.fade != (fade_of(r, oy) != 0)) {
+            n.fade = !n.fade;
+            states[nstates++] = n;
+            cur = nstates - 1;
+        }
         /* changes before or at this row's start, then within it */
         while (c < nchanges && (r < oy ? 0 : changes[c].line <= line)) {
             uint32_t ln = changes[c].line;
@@ -1644,6 +1688,12 @@ static void build(rr_frame *f)
     p.rows = rows;
     p.parts = parts;
     p.states = states;
+    if (nfade_lines) {
+        fades = (uint32_t *)grow(fades, &cap_fades, (size_t)h, sizeof *fades);
+        for (r = 0; r < h; r++)
+            fades[r] = fade_of(r, oy);
+        p.fade = fades;
+    }
     p.palettes = bgra;
     p.npalettes = (int)npal;
     p.ext_rows = build_pages ? ext_tab : NULL;
@@ -1689,6 +1739,7 @@ void eng_picture_begin(void)
     show_sub = 0;
     sprite_interlace = 0;
     nchanges = 0;
+    nfade_lines = 0;
     nto_images = 0;
     plain = 0;
     nplain = 0;

@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 37
-#define NSHVC_VERSION_PATCH 3
+#define NSHVC_VERSION_MINOR 38
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -342,6 +342,8 @@ void nshvc_palette_write_rgb(uint32_t first, uint32_t count, const uint32_t *rgb
 nshvc_image nshvc_image_create(uint32_t w, uint32_t h, nshvc_image_format f);
 void nshvc_image_write(nshvc_image i, const void *texels);
 
+/* a layer's draw list (6.38): as its tiles of priority 0 lie, as those of priority 1, or not there: the tiles are */
+enum { NSHVC_LIST_BACK = 0, NSHVC_LIST_FRONT = 1, NSHVC_LIST_OFF = 2 };
 typedef struct nshvc_layer {
     uint8_t     enabled_main, enabled_sub;
     nshvc_tiles tiles;
@@ -365,6 +367,9 @@ typedef struct nshvc_layer {
                                                    entries as the SNES's, in the layer's own pixels. 0: the SNES's scheme.
                                                    (6.15) 2: as 1, and every offset column takes an entry, the first
                                                    included: the screen's offset column c reads its column c */
+    uint8_t     draw_list_place;                /* (6.38) where draw_list lies among the sprites and the other layers, and
+                                                   whether it is there: NSHVC_LIST_BACK, _FRONT or _OFF; the lines can
+                                                   change it (NSHVC_LINE_DRAW_LIST) */
 } nshvc_layer;
 void nshvc_mode_set(uint8_t mode, uint8_t bg3_priority, uint8_t hires);
 void nshvc_layer_set(uint8_t layer, const nshvc_layer *l);
@@ -585,11 +590,18 @@ typedef enum {
     NSHVC_LINE_SCROLL_X_SUB = 100,  /* (6.10) + layer: nshvc_layer.scroll_x_sub from the line */
     NSHVC_LINE_SCROLL_Y_SUB = 104,  /* (6.10) + layer: nshvc_layer.scroll_y_sub from the line */
     NSHVC_LINE_BRIGHTNESS_SUB = 108,    /* (6.13) nshvc_screen.brightness_sub from the line */
+    NSHVC_LINE_DRAW_LIST = 112,     /* (6.38) + layer: nshvc_layer.draw_list_place from the line */
     NSHVC_LINE_PALETTE = 256        /* + entry: a 15-bit BGR colour, as nshvc_palette_write's; entries past 255 too (6.8) */
 } nshvc_line_field;
 void nshvc_line(uint32_t line, nshvc_line_field field, int32_t value);
 void nshvc_line_from(uint32_t line, int32_t column, nshvc_line_field field, int32_t value);
 void nshvc_lines(uint32_t first, uint32_t count, nshvc_line_field field, const int32_t *values);
+/* (6.38) the fixed colour as a smooth fade down the picture, in place of fixed_bgr15 and NSHVC_LINE_FIXED on these
+   lines: a colour a line, that of the line's middle, and between two middles the window's own pixels go from one to the
+   other. Each channel is in 32nds of a 5-bit step, 0 to 992 (31 whole steps). Two lines beside each other always fade
+   into one another; a hard edge is where the lines given end. */
+#define NSHVC_FADE(r, g, b) ((uint32_t)(r) | (uint32_t)(g) << 10 | (uint32_t)(b) << 20)
+void nshvc_fixed_fade(uint32_t first, uint32_t count, const uint32_t *colours);
 
 /* ---- display and the window ------------------------------------------------------- */
 

@@ -202,6 +202,9 @@ static int zbg(const eng_state *s, int n, int prio)
     return n == 0 ? (prio ? 7 : 3) : (prio ? 5 : 1);
 }
 
+/* where a layer's draw list lies: as its cells of priority 0, or of 1 (draw_list_place, 6.38) */
+static int zlist(const eng_state *s, int n) { return zbg(s, n, s->l[n].draw_list_place == NSHVC_LIST_FRONT); }
+
 static int zobj(int mode, int prio)
 {
     if (mode == 0)
@@ -319,10 +322,10 @@ static int32_t colour_word(int v, const eng_state *s)
            ((s->bright & 15) < 15 ? s->bright_sub & 255 : 0) << 16;
 }
 
-/* the fixed colour a draw's maths reads, 15-bit BGR */
+/* the fixed colour a draw's maths reads, 15-bit BGR; 0x8000 where it fades from row to row (fade_table) */
 static int32_t colour_fixed(int v, const eng_state *s)
 {
-    return in_frame(v) && !s->blank && maths_of(s) ? (int32_t)(s->b.fixed_bgr15 & 0x7FFF) : 0;
+    return !in_frame(v) || s->blank || !maths_of(s) ? 0 : s->fade ? 0x8000 : (int32_t)(s->b.fixed_bgr15 & 0x7FFF);
 }
 
 /* whether two states have the same colour settings on view v */
@@ -736,7 +739,7 @@ static int kind_of(const eng_state *s, int n)
     const nshvc_layer *a = &s->l[n];
     if (a->image.id && a->image.id < eng_nimages)
         return K_IMAGE;
-    if (a->draw_list.id && a->draw_list.id < eng_nlists && eng_lists_of[a->draw_list.id].w)
+    if (a->draw_list.id && a->draw_list_place != NSHVC_LIST_OFF && a->draw_list.id < eng_nlists && eng_lists_of[a->draw_list.id].w)
         return K_LIST;
     if (a->tiles.id && a->tiles.id < eng_ntiles && a->map.id && a->map.id < eng_nmaps && bpp_of[s->m][n])
         return K_TILES;
@@ -767,7 +770,7 @@ static int eq_bg(const Ctx *c, const eng_state *a, const eng_state *b)
     if (a->m != b->m || a->b3 != b->b3)
         return 0;
     k = kind_of(a, n);
-    if ((k == K_LIST && p->draw_list.id != q->draw_list.id) || (k == K_IMAGE && p->image.id != q->image.id))
+    if ((k == K_LIST && (p->draw_list.id != q->draw_list.id || p->draw_list_place != q->draw_list_place)) || (k == K_IMAGE && p->image.id != q->image.id))
         return 0;
     if (k == K_TILES &&
         (p->tiles.id != q->tiles.id || p->map.id != q->map.id || (p->tile_size == 16) != (q->tile_size == 16) || p->scroll_x != q->scroll_x ||
@@ -1078,7 +1081,7 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
 {
     uint32_t k;
     const eng_list *l = &eng_lists_of[id];
-    float z = side ? 1.0f : depth_of(zbg(s, n, 0));
+    float z = side ? 1.0f : depth_of(zlist(s, n));
     if (!list_put[id]) {
         size_t i;
         list_at[id] = words(l->nv * 7);
@@ -1213,7 +1216,7 @@ static void emit_list(const Ctx *c, const eng_state *s, const float *box)
         rr_cmd *d = draw(P_PLACED, &u);
         rect_of(u, box[0], box[1], box[2], box[3]);
         u->f[3][0] = flag_of(v, s, n);
-        u->f[3][1] = depth_of(zbg(s, n, 0));
+        u->f[3][1] = depth_of(zlist(s, n));
         d->tex[0] = RR_TEX_SIDE0 - (list_side[id] - 1);
         colour_set(u, d, v, s);
         d->depth = RR_DEPTH_LEQUAL;
@@ -1233,7 +1236,7 @@ static void inpass_draw(const Ctx *c, const eng_state *s, const float *box)
     rr_cmd *d;
     list_draws(inpass_list, box, c->view, s, c->n, 0);
     d = fill(box[0], box[1], box[2], box[3], &u);
-    u->f[4][0] = depth_of(zbg(s, c->n, 0));
+    u->f[4][0] = depth_of(zlist(s, c->n));
     d->blend = RR_BLEND_NOCOLOUR;
     d->depth = RR_DEPTH_LEQUAL;
     d->stencil = RR_STENCIL_EQUAL_INC;
@@ -1896,6 +1899,18 @@ static int masks2(const eng_state *s) { return masks_layer(s, 2); }
 static int masks3(const eng_state *s) { return masks_layer(s, 3); }
 static int masks4(const eng_state *s) { return masks_layer(s, 4); }
 static int (*const masks_of[5])(const eng_state *) = { masks0, masks1, masks2, masks3, masks4 };
+
+/* (6.38) the fixed colour of each row, where some fade (eng_picture's fade): its first word is stored two before the rows table */
+static void fade_table(void)
+{
+    uint32_t at;
+    F->data[rows_at - 2] = 0;
+    if (!P->fade)
+        return;
+    at = words((size_t)P->h);
+    F->data[rows_at - 2] = at;
+    memcpy(&F->data[at], P->fade, (size_t)P->h * 4);
+}
 
 /* ---- the colour window: a bit a picture pixel, set inside it ---- */
 
@@ -3007,7 +3022,7 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
            layers, sprites and lists read their colours through */
         int r;
         uint32_t at;
-        words(1);                       /* the colour window's table, if any (window_table), just before the rows */
+        words(2);                       /* the fades' table and the colour window's, if any (fade_table, window_table), just before the rows */
         at = words((size_t)p->h * 2);
         rows_at = at;
         for (r = 0; r < p->h; r++) {
@@ -3030,6 +3045,7 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
             F->data[at + (uint32_t)r * 2 + 1] = n;
         }
     }
+    fade_table();
     window_table();
     memset(list_put, 0, sizeof list_put);
     memset(cls_put, 0, sizeof cls_put);

@@ -154,6 +154,10 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   the first row's palette, and a mesh.
 - `tests/scenes/sprite_y_sub.c` checks that pieces of one sprite stacked in y, each at a fraction of a row, draw with no line between
   them across the strips a per-line value cuts the picture into (run at `RR_SIZE=256x224`).
+- `tests/scenes/fixed_fade.c` checks the fixed colour's smooth fade, row by row: added, taken away, halved, on the sub screen,
+  dimmed, and beside lines that have none (run at `RR_SIZE=1024x896`).
+- `tests/scenes/list_place.c` checks a layer with both tiles and a draw list: which of them each line, or part of a line, has,
+  and whether the list lies before a sprite or behind it (run at `RR_SIZE=256x224`).
 - `tests/scenes/crt.c`, `crt_look.c` and `crt_scan.c` check the display filter: light, colour, dither, halo and evenness in
   numbers, at any `RR_SIZE` and with `RR_HDR`, and that a scanned picture adds up to the steady one.
 - `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening

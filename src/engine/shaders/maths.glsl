@@ -38,7 +38,10 @@
  * point one half-column over falls in, which is the same place in the half-column
  * on the left. A fragment shader calls nshvc_half before anything can discard.
  *
- * MATHS_U.f[1].w: the fixed colour, 15-bit BGR. The colour window's table, a
+ * MATHS_U.f[1].w: the fixed colour, 15-bit BGR; or 0x8000 (6.38), it fades down
+ * the picture: the colours of the rows' middles, a word a picture row (10 bits a
+ * channel in 32nds of a 5-bit step; bit 31 set, clear where a row has none),
+ * start at the word MATHS_DATA.w[MATHS_U.i[7].w - 2]. The colour window's table, a
  * bit a picture pixel, rows of (width + 31) / 32 words, set where inside the
  * colour window, starts at the word MATHS_DATA.w[MATHS_U.i[7].w - 1] (the word
  * before the rows table), read only when bit 14 is set. */
@@ -48,6 +51,28 @@
 uvec3 nshvc_dim(uvec3 z, uint b, bvec3 fine)
 {
     return mix(((((z >> 3u) * b + 7u) * 4370u) >> 16u) << 3u, ((z * b + 7u) * 4370u) >> 16u, fine);
+}
+
+/* whether the fixed colour fades: what it is added to or taken from is then in eighths of a step on every row, those too
+   where the fade is at a whole step, or they would be halved and dimmed more coarsely than their neighbours */
+bool nshvc_fades() { return int(MATHS_U.f[1].w) >= 0x8000; }
+
+/* the fixed colour at picture point p, in eighths of a 5-bit step: one for the whole draw, or between those of the two
+   rows whose middles p is between, of which one that has none does not count */
+uvec3 nshvc_fixed(vec2 p)
+{
+    int f = int(MATHS_U.f[1].w);
+    if (f < 0x8000)
+        return uvec3(f & 31, (f >> 5) & 31, (f >> 10) & 31) << 3u;
+    int at = int(MATHS_DATA.w[MATHS_U.i[7].w - 2]), last = int(MATHS_U.f[1].y) - 1;
+    float y = p.y - 0.5, r = floor(y);
+    uint a = MATHS_DATA.w[at + clamp(int(r), 0, last)], b = MATHS_DATA.w[at + clamp(int(r) + 1, 0, last)];
+    if ((a >> 31) == 0u)
+        a = b;
+    if ((b >> 31) == 0u)
+        b = a;
+    return uvec3(mix(vec3(a & 1023u, (a >> 10) & 1023u, (a >> 20) & 1023u), vec3(b & 1023u, (b >> 10) & 1023u, (b >> 20) & 1023u),
+                     y - r) * 0.25 + 0.5);
 }
 
 uvec3 nshvc_channels(vec3 c) { return uvec3(clamp(c, 0.0, 1.0) * 255.0 + 0.5); }
@@ -95,20 +120,19 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
         uvec3 c = clip ? uvec3(0u) : nshvc_channels(col);
         if ((st & 16) == 0 || flag < 0.5 || nshvc_region((st >> 7) & 3, inside))
             return vec4(vec3(c) / 255.0, 1.0);
-        int fixed_ = int(MATHS_U.f[1].w);
-        uvec3 z = c - (c >> 5u), y = uvec3(fixed_ & 31, (fixed_ >> 5) & 31, (fixed_ >> 10) & 31) << 3u;
+        uvec3 z = c - (c >> 5u), y = nshvc_fixed(p);
         if ((st & 2) != 0)
             z = uvec3(greaterThan(z, y)) * (z - y);
         else
             z = z + y;
         if ((st & 4) != 0 && !clip)
-            z = mix((z >> 4u) << 3u, z >> 1u, notEqual((c - (c >> 5u)) & 7u, uvec3(0u)));
+            z = mix((z >> 4u) << 3u, z >> 1u, notEqual((c - (c >> 5u)) & 7u, uvec3(nshvc_fades() ? 8u : 0u)));
         z = min(z, uvec3(248u));
         return vec4(vec3(z + (z >> 5u)) / 255.0, 1.0);
     }
     bool subtract = (st & 2) != 0, half_ = (st & 4) != 0, use_fixed = (st & 8) != 0;
     bool hires = (st & (1 << 15)) != 0, even = (st & (1 << 13)) != 0;
-    int bright = 15 - ((st >> 9) & 15), fixed_ = int(MATHS_U.f[1].w);
+    int bright = 15 - ((st >> 9) & 15);
     vec2 f = gl_FragCoord.xy;
     vec4 aux = vec4(0.0);
     /* an even half-column has the previous dot's regions and flag: its clip and prevent are those of the column
@@ -146,10 +170,12 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
             bool halve = half_ && !clip;
             uvec3 y;
             if (use_fixed) {
-                y = uvec3(fixed_ & 31, (fixed_ >> 5) & 31, (fixed_ >> 10) & 31) << 3u;
+                y = nshvc_fixed(p);
+                fine = bvec3(uvec3(fine) | uvec3(nshvc_fades()));
             } else if (transparent) {
                 /* the other screen's backdrop: the fixed colour, not halved */
-                y = uvec3(fixed_ & 31, (fixed_ >> 5) & 31, (fixed_ >> 10) & 31) << 3u;
+                y = nshvc_fixed(p);
+                fine = bvec3(uvec3(fine) | uvec3(nshvc_fades()));
                 halve = false;
             } else {
                 uvec3 oc = nshvc_channels(other.rgb);
