@@ -70,14 +70,21 @@ vec2 as_drawn(vec2 at, int code)
 
 /* a spot's standard deviation for each gun driven to `drive` (0 to 1). Space
    charge widens it with current; the three share one supply and one focus
-   voltage, so each also gives a little when the others are driven. It opens
-   slowly, so the gap between two lines is dark up to the middle greys and
-   closes toward white, where a window with no light above its white has none
-   to give a narrow line back what its gap takes. */
+   voltage, so each also gives a little when the others are driven. A well kept
+   set's focus holds at its brightest: past the middle tones the spot hardly
+   opens further, so white, too, has a gap between its lines, with four fifths
+   of their light. It could not be deeper in a window with no light above its
+   white, which has none to give a line back what its gap takes: white and the
+   full colours would lose more than the fiftieth or so they do. */
 const float SPOT_LEAST = 0.00085;   /* 0.19 of a line of 224 */
 const float SPOT_GROWS = 0.00118;
-/* current to the power 0.92, near enough, at a third of the cost */
-vec3 opens(vec3 c) { return c * (1.0305 + -0.0589 * c + 0.03069 / (c + 0.06)); }
+/* current to the power 0.92, near enough, at a third of the cost; and no more, soon after MOST */
+const float MOST = 0.50;
+vec3 opens(vec3 c)
+{
+    vec3 q = c * c / (MOST * MOST);
+    return c * (1.0305 + -0.0589 * c + 0.03069 / (c + 0.06)) * inversesqrt(sqrt(1.0 + q * q));
+}
 vec3 spot(vec3 drive)
 {
     vec3 current = drive + 0.22 * max(vec3(luminance(drive)) - drive, 0.0);     /* wider for the others, never narrower */

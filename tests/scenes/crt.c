@@ -61,7 +61,7 @@ static void draw(float between)
 static void check_energy(const uint32_t *pixels)
 {
     double linear[256], rows[224] = {0}, total = 0, variance = 0;
-    int i, x, y, count = w/5 - w/20;
+    int i, x, y, count = w/5 - w/20, whitest = 0;
     for (i = 0; i < 256; ++i)
         linear[i] = pow(i/128.0, 2.2);
     for (y = 0; y < h; ++y) {
@@ -78,8 +78,11 @@ static void check_energy(const uint32_t *pixels)
             rows[line] -= mean*overflow;
             rows[line+1] += mean*overflow;
         }
-        require((pixels[y*w+3*w/8] & 255) >= 248, "lost SDR white");
+        /* white has a gap between its lines, no darker than this, and its lines are the window's own white */
+        require((pixels[y*w+3*w/8] & 255) >= 215, "SDR white's gaps too dark");
+        whitest = (int)(pixels[y*w+3*w/8] & 255) > whitest ? (int)(pixels[y*w+3*w/8] & 255) : whitest;
     }
+    require(whitest >= 248, "lost SDR white");
     for (i = 0; i < 224; ++i) total += rows[i]/224;
     for (i = 0; i < 224; ++i) variance += (rows[i]-total)*(rows[i]-total)/224;
     require(fabs(total-1.0) < 0.035, "grey energy changed");

@@ -1,7 +1,9 @@
 /* Run with --headless --updates 132, at any RR_SIZE >= 512x448. A scene that scrolls between dots under the display filter:
    a stroke one dot wide and one a line tall, of tiles that cover all behind them, of see-through ones and of sprites, is as
    bright at every sixteenth of a dot as on one, and lies where it was put; so nothing pulses or jumps as it moves, nor as
-   the scene comes to rest on whole dots, which the beam is sent another way. RR_SAY=1 prints every number. */
+   the scene comes to rest on whole dots, which the beam is sent another way. A white line as tall as a scanline is over the
+   window's white in its middle and gives up a little of its light there (show_tube lines_light): 4 hundredths at most, where
+   nothing else may lose 2. RR_SAY=1 prints every number. */
 #include "nshvc/nshvc.h"
 #include <math.h>
 #include <stdio.h>
@@ -108,7 +110,7 @@ static void update(const nshvc_input *in)
     off = mean - place0 + at[place] / 256.0;
     if (getenv("RR_SAY"))
         printf("%-12s %-8s %3d/256: light %.4f, off its place by %.4f\n", names[kind], upright ? "upright" : "level", at[place], sum / light0, off);
-    if (sum < 1 || fabs(sum / light0 - 1) > 0.02 || fabs(off) > 0.075) {
+    if (sum < 1 || fabs(sum / light0 - 1) > (upright ? 0.02 : 0.04) || fabs(off) > 0.075) {
         fprintf(stderr, "crt_scroll: %dx%d: %s, %s, %d/256 of a dot: light %.4f, off its place by %.4f\n", w, h, names[kind],
                 upright ? "upright" : "level", at[place], sum / light0, off);
         failed = 1;

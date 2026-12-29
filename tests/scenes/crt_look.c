@@ -321,7 +321,8 @@ static void measure(const uint32_t *p, int c)
     if (c == LINES) {
         most = peak(p, 126, 100, 130, 124, &least);
         v = (most - least) / (most + least);
-        require(v < 0.90, names[c], "dither left between lines", v);
+        /* a set shows lines apart: they need not melt into each other */
+        require(v < 0.98, names[c], "dither left between lines", v);
         v = mean(p, 64, 64, 192, 160, 8);
         require(v > 0.40 && v < 0.54, names[c], "its light, of white's", v);
     }

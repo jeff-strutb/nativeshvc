@@ -156,7 +156,8 @@ static void update(const nshvc_input *in)
         if (c == TILES)
             own = wave(p, 72, 184, 2, 0, &unused);
         require(left < (c == COLUMNS ? own : 0) + 0.02, names[c], "the veil's own dots left", left);
-        require(bars / b[0] > 0.97 && bars / b[0] < 1.03, names[c], "sharpness of what lies behind, kept", bars / b[0]);
+        /* a little over: the bare one, twice as bright, pays for the gaps in white (show_tube one_share), the covered one does not */
+        require(bars / b[0] > 0.97 && bars / b[0] < 1.04, names[c], "sharpness of what lies behind, kept", bars / b[0]);
         require(fabs(mean / b[1] - 0.5) < 0.04, names[c], "light let through", mean / b[1]);
         if (c == WINDOW) {
             wave(p, 72, 120, 8, 0, &mean);

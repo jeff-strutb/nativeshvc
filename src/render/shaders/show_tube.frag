@@ -15,19 +15,20 @@ float shows(float freq) { return 1.0 - smoothstep(0.24, 0.42, freq); }
    and blue slots, each next triad half a slot lower. Every term is a wave with
    no mean, so the light is moved and never lost; each is left out on its own
    once the pixels cannot hold it. A slot's lit part widens and lengthens as
-   it is driven, until at full white the glow covers the matrix and no pattern
-   is left: the pixel needs no more than the window's own white. On a display
+   it is driven, but never closes on the next: the matrix between them is there at
+   full white too, which gives up a hundredth or two of its light for it. On a display
    that can go brighter than that (`above`, of its white) the slots stay
    narrower and their contrast is greater: the light and the colour are the
    same, in brighter phosphor with darker matrix between. */
 const float TRIADS = 430.0;         /* to a picture height: 0.95 mm on a 27 inch set, 1.1 on a 32 */
 const float SLOTS = 2.5;            /* to a scanline of 224: a slot is about as tall as a triad is wide */
+const float WIDEST = 0.76, TALLEST = 0.90;     /* the most of a slot that is lit: the matrix round it is there at any brightness */
 const float DEPTH = 0.21;           /* how much of the bare mask's contrast is left at a viewer's distance */
 vec3 slots(vec2 at, vec3 lit, float height, float row, float above)
 {
     float fx = TRIADS / height, fy = SLOTS / row;
     vec3 drive = clamp(lit / (0.9 * min(above, 2.2)), 0.0, 1.0);
-    vec3 wide = mix(vec3(0.30), vec3(1.0), pow(drive, vec3(0.8))), tall = mix(vec3(0.70), vec3(1.0), drive);
+    vec3 wide = min(mix(vec3(0.30), vec3(1.0), pow(drive, vec3(0.8))), WIDEST), tall = min(mix(vec3(0.70), vec3(1.0), drive), TALLEST);
     /* every wave here is a multiple of one of three angles, so three sines and cosines give them all: half the triads' (the
        guns' a sixth of a turn apart), and half of each lit part's width and its height, whose sinc(n w) = sin(n PI w) / (n PI w) */
     float turn = PI * at.x * fx, cy = cos(2.0 * PI * at.y * fy);
@@ -94,6 +95,33 @@ vec3 as_window(vec3 v)
     return v;
 }
 
+/* A line's light at d lines from its middle, for each of e, the line's own: a normal distribution of 1 / narrow. A bright line's
+   middle would be brighter than the window can show. Cut off there it would be a duller line than the same one between two
+   rows of dots, and white would pulse as it scrolls. So what is over goes to its shoulders: the middle is flat and the sides
+   are steeper, and there is still a gap to the next line. Where the lines meet that costs white and the full colours a little:
+   with the matrix (slots) they have about 250 of 255 left. */
+const float STEEPER = 0.9;          /* how much, for each part of the window's most that the middle is over it */
+vec3 lines_light(vec3 e, float d, vec3 narrow, float above)
+{
+    vec3 peak = 0.39894228 * e * narrow / above, over = max(peak - 1.0, 0.0);
+    vec3 steep = 1.0 + STEEPER * over, x = min(peak * steep - 1.0, 0.7);
+    x = max(x, 0.0);
+    /* so much higher the distribution has to be for what is left of it under the window's most to be all of the light */
+    vec3 up = 1.0 + x * (0.243 + x * (1.089 + x * 1.638));
+    narrow *= steep;
+    vec3 light = 0.39894228 * narrow * up * exp(-0.5 * d * d * narrow * narrow);
+    return min(light, above / max(e, vec3(0.000001)));
+}
+
+/* What the gaps, the lines' and the slots', cost a gun is near enough this share of its light, by how hard it is driven. A pale
+   colour's strongest gun alone would lose it, and the colour some of its strength: so all three give up the strongest one's share, and it keeps it.
+   cost: for a gun near its most, by what of either the pixels can show. */
+vec3 one_share(vec3 e, float above, float cost)
+{
+    vec3 near = max(e / above - 0.74, 0.0), left_ = 1.0 - cost * near * near;
+    return e * min(left_.r, min(left_.g, left_.b)) / left_;
+}
+
 /* the picture on the tube at a point of it, as a voltage: the one the beam draws now, or the one before */
 vec3 tube(bool was, vec2 at, vec4 view, float above)
 {
@@ -116,7 +144,8 @@ vec3 tube(bool was, vec2 at, vec4 view, float above)
         /* the spot over this pixel's own height too, its area kept: half the width is half the line and twice the peak */
         tall = clamp(tall, 0.9 * SPOT_LEAST, 3.0 * SPOT_LEAST) * focus * tight * count;
         vec3 narrow = inversesqrt(tall * tall + half_pixel * half_pixel / 3.0);
-        vec3 beam = 0.39894228 * narrow * exp(-0.5 * d * d * narrow * narrow);
+        vec3 beam = lines_light(e, d, narrow, above);
+        e = one_share(e, above, 0.58 * beams + 0.30 * shows(TRIADS / view.w));
         float blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
         lit += e * mix(vec3(blend), beam, beams);
     }
