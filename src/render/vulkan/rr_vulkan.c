@@ -113,6 +113,11 @@ static VkQueue queue;
 static uint32_t family;
 static VkFormat depth_format;
 static int have_d32;                    /* a 32-bit float depth attachment (rr_depth_own) */
+/* an NVIDIA GPU. On a GTX 1080 Ti (driver 582.28) a pass that cleared a one-sample depth and stencil, drew nothing and let
+   them go wrote past the end of their memory, and the GPU was lost: the display filter's surround, every picture. That pass
+   has no depth now (flat_pass). In those that need one it is kept after the pass, with which that GPU ran on too */
+static int nvidia;
+#define VENDOR_NVIDIA 0x10DE
 static VkSurfaceKHR surface;
 static VkSwapchainKHR swapchain;
 static VkFormat sc_format;
@@ -159,7 +164,7 @@ static Image draw_ms, draw_ds, draw_img;
 static VkFramebuffer draw_fb;
 static void sink_free(void);
 static Image win_ms, win_ds;            /* the window's multisampled colour (the swapchain's format) and depth, with the swapchain */
-static VkFramebuffer screen_fb[SCREENS];
+static VkFramebuffer screen_fb[SCREENS], screen_flat[SCREENS];     /* screen_flat: a one-sample target's colour alone (flat_pass) */
 static int screen_w[SCREENS], screen_h[SCREENS], screen_samp[SCREENS], screen_own[SCREENS];
 static int screen_sized[SCREENS];       /* a side target made at a size of its own (rr_pass.width), not the window's */
 static Image light[RR_LIGHTS];           /* the light targets */
@@ -556,9 +561,9 @@ static VkRenderPass render_pass_d(VkFormat f, int samples, int screen, VkAttachm
         a[1].format = dfmt;
         a[1].samples = (VkSampleCountFlagBits)samples;
         a[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        a[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a[1].storeOp = nvidia && screen == 2 ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        a[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a[1].stencilStoreOp = a[1].storeOp;
         a[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         a[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         sp.pDepthStencilAttachment = &dr;
@@ -1410,6 +1415,7 @@ int rr_open(void)
         VkImageFormatProperties fp;
         VkSampleCountFlags have;
         vkGetPhysicalDeviceProperties(phys, &pp);
+        nvidia = pp.vendorID == VENDOR_NVIDIA;
         have = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts & pp.limits.framebufferStencilSampleCounts;
         if (vkGetPhysicalDeviceImageFormatProperties(phys, COLOUR, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &fp) ==
             VK_SUCCESS)
@@ -1513,6 +1519,8 @@ static void screen_free(int k)
 {
     framebuffer_free(screen_fb[k]);
     screen_fb[k] = VK_NULL_HANDLE;
+    framebuffer_free(screen_flat[k]);
+    screen_flat[k] = VK_NULL_HANDLE;
     image_free(&screen_ms[k]);
     image_free(&screen_ds[k]);
     image_free(&screen_res[k]);
@@ -1650,6 +1658,7 @@ instance:
     memset(frag_mod, 0, sizeof frag_mod);
     memset(game_mods, 0, sizeof game_mods);
     memset(screen_fb, 0, sizeof screen_fb);
+    memset(screen_flat, 0, sizeof screen_flat);
     memset(screen_used, 0, sizeof screen_used);
     memset(screen_samp, 0, sizeof screen_samp);
     views_gen = 1;
@@ -1680,16 +1689,19 @@ static VkFormat format_of(int f) { return f == RR_R8U ? VK_FORMAT_R8_UINT : f ==
 
 /* a screen target (0 the frame, 1 and 2 the extra ones, 3 and on the side targets) of w x h and `samples`: its
    multisampled colour and depth and stencil are never kept past the pass; at one sample, drawn straight into its image */
-static void screen_fit(int k, int w, int h, int samples, int own)
+/* depth: 0 where every pass into it is flat: it is then made without one, until a pass needs it */
+static void screen_fit(int k, int w, int h, int samples, int own, int depth)
 {
     VkImageView v[3];
-    if (screen_w[k] == w && screen_h[k] == h && screen_samp[k] == samples && screen_own[k] == own)
+    if (screen_w[k] == w && screen_h[k] == h && screen_samp[k] == samples && screen_own[k] == own && (!depth || screen_ds[k].i))
         return;
     screen_free(k);
     if (samples > 1)
         image_make(&screen_ms[k], COLOUR, w, h, samples, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                    VK_IMAGE_ASPECT_COLOR_BIT);
-    if (own)
+    if (!depth)
+        ;
+    else if (own)
         image_make(&screen_ds[k], VK_FORMAT_D32_SFLOAT, w, h, samples, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                    VK_IMAGE_ASPECT_DEPTH_BIT);
     else
@@ -1705,7 +1717,9 @@ static void screen_fit(int k, int w, int h, int samples, int own)
     } else {
         v[0] = screen_res[k].v;
         v[1] = screen_ds[k].v;
-        screen_fb[k] = framebuffer(own ? own_pass(1) : side_pass(1), v, 2, w, h);
+        if (depth)
+            screen_fb[k] = framebuffer(own ? own_pass(1) : side_pass(1), v, 2, w, h);
+        screen_flat[k] = framebuffer(rp_colour[0], v, 1, w, h);
     }
     screen_w[k] = w;
     screen_h[k] = h;
@@ -1744,9 +1758,24 @@ static int pass_out(const rr_pass *ps, int window, int others, int again)
    picture's passes run; the window's own are made with the swapchain); one
    not drawn into is let go when long unused, or no longer the window's size,
    and reads of it read nothing */
+/* whether a pass into a one-sample side target does nothing with a depth, a stencil or a facing: it is then drawn as into
+   a texture, its target's colour alone, and a target that has no other kind of pass has no depth made for it */
+static int flat_pass(const rr_frame *f, const rr_pass *ps)
+{
+    size_t i;
+    if (ps->target != RR_TARGET_SIDE || ps->samples != 1 || ps->depth_own)
+        return 0;
+    for (i = ps->first; i < ps->first + ps->count; i++) {
+        const rr_cmd *c = &f->cmds[i];
+        if (c->depth != RR_DEPTH_OFF || c->stencil != RR_STENCIL_OFF || c->cull || c->bias != 0.0f || c->slope != 0.0f)
+            return 0;
+    }
+    return 1;
+}
+
 static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
 {
-    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
+    int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 }, depth[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
     size_t p;
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
@@ -1757,6 +1786,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
             used[sc] = 1;
             count[sc] = pass_n(ps);
             own[sc] = ps->target == RR_TARGET_SIDE && ps->depth_own;
+            depth[sc] |= !flat_pass(f, ps);
             tw[sc] = sized(ps) ? (int)ps->width : w;
             th[sc] = sized(ps) ? (int)ps->height : h;
         } else if (ps->target == RR_TARGET_PICTURE) {
@@ -1777,7 +1807,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int others, int again)
             image_free(&light[k]);
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
-            screen_fit(k, tw[k], th[k], count[k], own[k]);
+            screen_fit(k, tw[k], th[k], count[k], own[k], depth[k]);
             screen_sized[k] = tw[k] != w || th[k] != h;
             screen_used[k] = frame_no;
         } else if (screen_w[k] && (frame_no - screen_used[k] > UNUSED_FRAMES || (!screen_sized[k] && (screen_w[k] != w || screen_h[k] != h)))) {
@@ -1964,13 +1994,14 @@ static int pass_target(const rr_pass *ps, int ow, int oh, int turns, int wkind, 
     *to = NULL;
     *tw = image_w(ow, oh, turns);
     *th = image_h(ow, oh, turns);
-    if (screen_at(ps) >= 0) {
+    int sc = screen_at(ps);
+    if (sc >= 0) {
         *kind = KIND_SCREEN;
         if (sized(ps)) {
             *tw = (int)ps->width;
             *th = (int)ps->height;
         }
-        return screen_fb[screen_at(ps)] != VK_NULL_HANDLE;
+        return screen_fb[sc] != VK_NULL_HANDLE || screen_flat[sc] != VK_NULL_HANDLE;
     }
     if (ps->target == RR_TARGET_WINDOW) {
         *kind = wkind;
@@ -2108,6 +2139,8 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
         }
         if (kind == KIND_SCREEN && ps->target == RR_TARGET_SIDE && ps->depth_own)
             kind = KIND_OWN;
+        else if (kind == KIND_SCREEN && flat_pass(f, ps))
+            kind = KIND_COLOUR;
         /* the view: the frame's units shown at their aspect, centred in this target (a window-sized
            one in the picture's orientation, turned to the display's below); a window-sized target
            with no window and no RR_SIZE is the units themselves, filled */
@@ -2123,6 +2156,10 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             clr[1].depthStencil.depth = kind == KIND_OWN ? ps->depth_clear : ps->depth_greater ? 0 : 1;
             clr[1].depthStencil.stencil = 0;
             bi.clearValueCount = 2;
+        } else if (!to) {               /* flat_pass */
+            bi.renderPass = rp_colour[0];
+            bi.framebuffer = screen_flat[screen_at(ps)];
+            bi.clearValueCount = 1;
         } else {
             int keep;
             layer = to->array ? ps->layer : 0;
