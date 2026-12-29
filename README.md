@@ -158,8 +158,9 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   dimmed, and beside lines that have none (run at `RR_SIZE=1024x896`).
 - `tests/scenes/list_place.c` checks a layer with both tiles and a draw list: which of them each line, or part of a line, has,
   and whether the list lies before a sprite or behind it (run at `RR_SIZE=256x224`).
-- `tests/scenes/crt.c`, `crt_look.c` and `crt_scan.c` check the display filter: light, colour, dither, halo and evenness in
-  numbers, at any `RR_SIZE` and with `RR_HDR`, and that a scanned picture adds up to the steady one.
+- `tests/scenes/crt.c`, `crt_look.c`, `crt_scan.c` and `crt_scroll.c` check the display filter: light, colour, dither, halo and
+  evenness in numbers, at any `RR_SIZE` and with `RR_HDR`, that a scanned picture adds up to the steady one, and that what
+  scrolls between dots keeps its light and its place.
 - `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening
   makes them, up to 22 kHz, with nothing folded or mirrored, and a game's own voice the same as the engine's.
 - `tests/scenes/pad_sony.c` checks the reports of the DualShock 4 and the DualSense, over USB and Bluetooth, button by button.

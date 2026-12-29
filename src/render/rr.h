@@ -103,7 +103,7 @@
 #include <stdint.h>
 
 #define RR_SIDES 20             /* the most side targets a frame draws into */
-#define RR_LIGHTS 10            /* the most light targets a frame draws into */
+#define RR_LIGHTS 11            /* the most light targets a frame draws into */
 #define RR_PROGRAMS 31          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
@@ -112,13 +112,13 @@
 /* the display filter's, the television (shaders/tube.glsl), in the order the engine runs them. The backend gives each of their
    draws the picture's place in the window (rr_window.h rr_tube) */
 #define RR_TUBE_LINES 23        /* the picture as the tube's lines, continuous along each, and turned to light */
-#define RR_TUBE_VIDEO 24        /* the video amplifiers' bandwidth, and the guns' transfer to light */
-#define RR_TUBE_GUN 25          /* each gun's spot along the line, and what the phosphor still holds */
-#define RR_TUBE_GLASS 26        /* light spread in the faceplate, one axis at a time */
+#define RR_TUBE_VIDEO 24        /* the set's trap, for a scene with anything finer than the picture's dots */
+#define RR_TUBE_GUN 25          /* the beam along each line: the light that lands and how tall its spot is, and what the phosphor still holds */
+#define RR_TUBE_GLASS 26        /* light spread in the faceplate, in steps */
 #define RR_TUBE_SCREEN 27       /* the lines, the slots and the glass at the window's own pixels */
 #define RR_TUBE_PEEL 28         /* the dots that show one layer, marked for the scene to be drawn again without it there */
 #define RR_TUBE_VEIL 29         /* a layer's cover of every other dot evened out over what lies behind it */
-#define RR_TUBE_DOTS 30         /* what each dot's phosphor gives, a texel a dot */
+#define RR_TUBE_DOTS 30         /* the set's trap, for a scene of whole dots, a texel a dot */
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
 /* texture formats */

@@ -1,13 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "tube.glsl"
-layout(binding = 3) uniform sampler2D pairs;    /* the lines, filtered: read between two samples it is their mean */
+layout(binding = 2) uniform sampler2D lines;        /* the lines' light, some samples to a dot */
+layout(binding = 3) uniform sampler2D pairs;        /* the same, filtered: read between two samples it is their mean */
 layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here is sent finer than the picture's dots; there when f[3].x is 1 */
 
-/* A dot of a 256-dot line is 0.0052 heights, 186 ns. All three guns pass about
+/* For a scene with edges between dots (show_dots does the same for one of whole dots). All three guns pass about
    5 MHz (3 dB), as a good set's do from its component sockets: a narrower band
    for colour, which composite video and S-Video have, would dull every small
-   coloured thing. That filter is Gaussian: no ringing.
+   coloured thing. That is a Gaussian, and part of the beam's width along the line (show_gun).
 
    A composite set also has a trap, to keep the colour signal at 3.58 MHz out of
    the brightness, and it takes with it whatever detail alternates about as
@@ -28,60 +29,54 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
    and so may a layer's finer tiles and what a game lays over the picture:
    strokes two of those wide, with gaps as wide between them, alternate just as
    every other dot of the others does, and are writing. `fine` says where that is, as the engine drew it, and
-   the trap leaves it: their own every other dot is the first filter's.
+   the trap leaves it.
 
-   Both run on the light the voltages make, where a set has them on the
+   It runs on the light the voltages make, where a set has it on the
    voltages: there each edge of a strong colour would lose light. */
-const float TRAPS = 0.95;               /* how much of the alternation is taken */
-
-/* the first filter, `off` samples from here */
-vec3 passed(float off, float apart, vec2 size)
-{
-    vec3 sum = vec3(0.0);
-    float weight = 0.0;
-    for (int k = -5; k <= 5; k++) {
-        float a = float(k) * apart / WIDE, w = exp(-0.5 * a * a);
-        float along = clamp((gl_FragCoord.x + off + float(k)) / size.x, 0.5 / size.x, 1.0 - 0.5 / size.x);
-        sum += w * textureLod(pairs, vec2(along, gl_FragCoord.y / size.y), 0.0).rgb;
-        weight += w;
-    }
-    return sum / weight;
-}
-
 void main()
 {
-    ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(pairs, 0);
+    ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(lines, 0);
     float shape = u.f[7].z / u.f[7].w, apart = shape / u.f[0].x;    /* one sample to the next, in heights */
-    /* a picture stretched wider is the same signal: the trap is as much wider on the screen */
-    float stretch = clamp(shape / (u.f[1].x * DOT), 1.0, 1.5);
-
-    /* every other dot, in cycles to a height; finer dots than a set is sent are left to the first filter */
+    /* every other dot, in cycles to a height; finer dots than a set is sent are the beam's to run together */
     float every_other = clamp(0.5 * u.f[1].x / shape, 60.0, 125.0);
-    vec3 band = vec3(0.0), about = vec3(0.0);
-    float bw = 0.0, aw = 0.0, gain = 0.0;
-    int reach = int(2.6 * RINGS * stretch / (2.0 * apart));
+    float dot_wide = 0.5 / (every_other * apart);       /* in samples */
+    vec3 here = texelFetch(lines, p, 0).rgb;
+    result = vec4(here, 1.0);
+
+    /* what stands out here from the dots on both sides */
+    int step_ = int(dot_wide + 0.5);
+    vec3 left = here - texelFetch(lines, ivec2(max(p.x - step_, 0), p.y), 0).rgb;
+    vec3 right = here - texelFetch(lines, ivec2(min(p.x + step_, size.x - 1), p.y), 0).rgb;
+    vec3 most = 0.5 * max(min(left, right), 0.0), least = 0.5 * min(max(left, right), 0.0), out_ = most - least;
+    if (u.f[3].x > 0.5) {
+        float strokes = clamp(texelFetch(fine, p, 0).a, 0.0, 1.0);
+        out_ *= 1.0 - strokes;
+    }
+    if (max(out_.r, max(out_.g, out_.b)) < 0.0001)
+        return;     /* nothing does, as nearly everywhere */
+
+    /* how strong the wave of every other dot is about here, wherever its crests lie. A picture stretched wider is the same
+       signal: the trap is as much wider on the screen */
+    float wide = RINGS * trap_stretch(), about_ = 0.0;
+    vec3 even = vec3(0.0), odd = vec3(0.0), about = vec3(0.0);
+    vec2 skew = vec2(0.0);
+    int reach = int(2.6 * wide / (2.0 * apart));
     for (int k = -reach; k < reach; k++) {
         /* two samples a read */
-        float off = 2.0 * float(k) + 0.5, x = off * apart, a = x / (RINGS * stretch);
+        float off = 2.0 * float(k) + 0.5, x = off * apart, a = x / wide;
         float along = clamp((float(p.x) + 0.5 + off) / float(size.x), 0.5 / float(size.x), 1.0 - 0.5 / float(size.x));
         vec3 e = textureLod(pairs, vec2(along, (float(p.y) + 0.5) / float(size.y)), 0.0).rgb;
-        float far = exp(-0.5 * a * a), turn = cos(2.0 * PI * every_other * x), wave = far * turn;
-        band += wave * e;
-        bw += wave;
+        float far = exp(-0.5 * a * a), turn = 2.0 * PI * every_other * x;
+        vec2 wave = far * vec2(cos(turn), sin(turn));
+        even += wave.x * e;
+        odd += wave.y * e;
+        skew += wave;
         about += far * e;
-        aw += far;
-        gain += wave * turn;
+        about_ += far;
     }
-    /* what alternates so and nothing of the level it alternates about. The first filter has lessened it already */
-    float soft = exp(-2.0 * PI * PI * every_other * every_other * WIDE * WIDE);
-    vec3 trapped = (band - about * (bw / aw)) / (gain * cos(PI * every_other * apart));
-    float dot_wide = 0.5 / (every_other * apart);       /* in samples */
-    vec3 here = passed(0.0, apart, vec2(size));
-    float traps = TRAPS;
-    if (u.f[3].x > 0.5)
-        traps *= 1.0 - clamp(texelFetch(fine, p, 0).a, 0.0, 1.0);
-    vec3 left = here - passed(-dot_wide, apart, vec2(size)), right = here - passed(dot_wide, apart, vec2(size));
-    /* half of it is the whole of a stripe; its slowest wave alone, which the trap takes, is a little higher in the middle */
-    vec3 most = 0.65 * max(min(left, right), 0.0), least = 0.65 * min(max(left, right), 0.0);
-    result = vec4(here - clamp(traps * soft * trapped, least, most), 1.0);
+    even = (even - about * (skew.x / about_)) / about_;
+    odd = (odd - about * (skew.y / about_)) / about_;
+    /* half the step between two colours that alternate: their wave's first harmonic is 4 / pi of it, seen here halved */
+    vec3 stripes = sqrt(even * even + odd * odd) * (0.5 * PI / cos(PI * every_other * apart));
+    result.rgb = here - min(stripes, out_) * sign(most + least);
 }

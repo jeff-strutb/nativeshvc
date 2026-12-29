@@ -24,8 +24,8 @@ int layer(sampler2D of, ivec2 p)
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(lines, 0), grid = textureSize(shown, 0);
-    int dot_ = grid.x / int(u.f[1].x);                      /* the grid's places to a dot */
-    ivec2 at = ivec2(int((float(p.x) + 0.5) * float(grid.x) / float(size.x)), p.y), step_ = ivec2(dot_, 0);
+    float dot_ = float(grid.x) / u.f[1].x;                  /* the grid's places to a dot */
+    ivec2 at = ivec2(int((float(p.x) + 0.5) * float(grid.x) / float(size.x)), p.y), step_ = ivec2(int(dot_ + 0.5), 0);
     vec3 here = texelFetch(lines, p, 0).rgb;
     result = vec4(here, 1.0);
     if (u.f[3].x > 0.5 && texelFetch(fine, p, 0).a > 0.0)
@@ -42,7 +42,7 @@ void main()
     float apart = u.f[7].z / (u.f[7].w * u.f[1].x) / (RINGS * trap_stretch());
     for (int k = -9; k <= 9; k++) {
         float w = exp(-0.5 * float(k * k) * apart * apart), turn = (k & 1) == 0 ? w : -w;
-        float cover = layer(shown, at + k * step_) == of ? 1.0 : 0.0;
+        float cover = layer(shown, at + ivec2(int(floor(float(k) * dot_ + 0.5)), 0)) == of ? 1.0 : 0.0;
         sum += w;
         skew += turn;
         band += turn * cover;

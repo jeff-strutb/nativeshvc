@@ -1,29 +1,24 @@
 /* tube.glsl: what the programs of the display filter share: a slot-mask
  * television, simulated in the order a real one works.
  *
- *   show_lines   the scene, drawn on the tube's own raster and never the
- *                window's, as the console would send it: one
- *                voltage a scanline, continuous along the line
- *   show_video   the set's video amplifiers: the bandwidth of brightness and
- *                of colour, then each gun's transfer from voltage to light
- *   show_gun     each gun's spot, wider the harder it is driven, and the
- *                phosphor's last glow from the picture before
- *   show_glass   light spread inside the faceplate, one axis at a time
+ *   show_lines   the scene as scanlines, turned from voltage to light: a
+ *                texel a dot for one of whole dots, which is not enlarged at
+ *                all, or the tube's own raster for anything finer
+ *   show_peel    marks the dots that show a layer, so that a scene of tiles
+ *                can be drawn again for what lies behind them
+ *   show_veil    evens out a layer drawn on every other dot over that
+ *   show_dots    the set's trap, for whole dots;
+ *   show_video   the same for the raster
+ *   show_gun     the beam along each line: the light each gun's spot lands,
+ *                wider the harder it is driven, how tall that spot is, and
+ *                the phosphor's last glow from the picture before
+ *   show_glass   light spread inside the faceplate, in steps
  *   show_tube    the lines, the slots and the glass at the window's own pixels
  *
- * That is for a scene with anything finer than the picture's dots. One of
- * whole dots is not enlarged at all: show_lines then has a texel a dot,
- * show_dots takes the place of show_video and show_gun, and show_tube works
- * the beam out from the dots. Either way a scene of tiles goes through
- *
- *   show_peel    marks the dots that show a layer, so that the scene can be
- *                drawn again for what lies behind them
- *   show_veil    evens out a layer drawn on every other dot over that
- *
- * All but show_tube work on the signal: their size is the raster's or the
- * dots', never the window's, so the set is the same set in any window. Only the last knows the
- * window's pixels, and each of its patterns fades out as it nears what those
- * pixels can hold.
+ * All but show_tube work on the signal: their size is the raster's, the
+ * dots' or the picture's shape's, never the window's, so the set is the same
+ * set in any window. Only the last draws at the window's pixels, and each of
+ * its patterns fades out as it nears what those pixels can hold.
  *
  * Lengths are in picture heights unless they say otherwise. The physical laws
  * are the documented ones (a Gaussian spot that grows with current, first and

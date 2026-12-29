@@ -153,7 +153,8 @@ static void update(const nshvc_input *in)
             require(fabs(mean / b[1] - 1) < 0.02, names[c], "light where a window keeps the veil out", mean / b[1]);
         }
         if (c == CROPPED)
-            require((p[h / 2 * w + w / 16] & 0xffffff) == 0, names[c], "black outside the part shown", p[h / 2 * w + w / 16] & 0xff);
+            /* but for what the glass brings there of the light beside it */
+            require((p[h / 2 * w + w / 16] >> 8 & 0xff) < 8, names[c], "black outside the part shown", p[h / 2 * w + w / 16] >> 8 & 0xff);
     }
     if (c == CARDS - 1) {
         if (!failed)

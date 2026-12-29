@@ -95,10 +95,18 @@ void sharp_at(vec2 t, vec2 span, out ivec2 k, out vec2 w)
     k = ivec2(b);
 }
 
-/* the same, the pixel's span in texels from t itself */
+/* the same, the pixel's span in texels from t itself; or none, and the pixel is the one texel at its centre, where the draw is
+   for the display filter's raster (u.i[7].y 1: compose.c tube_raster), which has a hundred such pixels to a dot and adds
+   them up as light. Mode 7 has another use for that word, and does not come here */
 void sharp(vec2 t, out ivec2 k, out vec2 w)
 {
-    sharp_at(t, fwidth(t), k, w);
+    vec2 span = fwidth(t);
+    if (u.i[7].y > 0) {
+        k = ivec2(floor(t + 0.0004));       /* a centre on the very edge is the next texel's, as it is the next tile's, whatever t's last bits say */
+        w = vec2(1.0);
+        return;
+    }
+    sharp_at(t, span, k, w);
 }
 
 /* the weight of corner (i, j) of the 2 x 2 texels around edge k */

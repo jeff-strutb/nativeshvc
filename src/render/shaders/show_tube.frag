@@ -7,21 +7,9 @@ layout(binding = 4) uniform sampler2D glass;        /* filtered */
 layout(binding = 11) uniform sampler2D phosphor_was;    /* the picture the beam drew before this one: not filtered, so blended here */
 layout(binding = 12) uniform sampler2D glass_was;
 
-/* the normal distribution's integral (Abramowitz and Stegun 26.2.19's form of erf) */
-vec3 cdf(vec3 x)
-{
-    vec3 t = abs(x) * 0.70710678;
-    vec3 d = 1.0 + t * (0.278393 + t * (0.230389 + t * (0.000972 + t * 0.078108)));
-    vec3 a = 0.5 / (d * d * d * d);
-    return mix(1.0 - a, a, lessThan(x, vec3(0.0)));
-}
-
 /* how much of a pattern of `freq` cycles a pixel these pixels can show: all of it to about four pixels a
    cycle, none by two and a half, so it is gone before it could beat with them */
 float shows(float freq) { return 1.0 - smoothstep(0.24, 0.42, freq); }
-
-float sinc(float x) { return abs(x) < 0.001 ? 1.0 : sin(PI * x) / (PI * x); }
-vec3 sinc(vec3 x) { return vec3(sinc(x.r), sinc(x.g), sinc(x.b)); }
 
 /* The slot mask, as the Fourier series of its lattice: a triad of red, green
    and blue slots, each next triad half a slot lower. Every term is a wave with
@@ -40,25 +28,32 @@ vec3 slots(vec2 at, vec3 lit, float height, float row, float above)
     float fx = TRIADS / height, fy = SLOTS / row;
     vec3 drive = clamp(lit / (0.9 * min(above, 2.2)), 0.0, 1.0);
     vec3 wide = mix(vec3(0.30), vec3(1.0), pow(drive, vec3(0.8))), tall = mix(vec3(0.70), vec3(1.0), drive);
-    vec3 x = 2.0 * PI * (at.x * fx + vec3(1.0, 0.0, -1.0) / 3.0);
-    float y = 2.0 * PI * at.y * fy;
-    vec3 bars = 2.0 * shows(fx) * sinc(wide) * cos(x)
-              + 2.0 * shows(2.0 * fx) * sinc(2.0 * wide) * cos(2.0 * x);
-    vec3 ends = 4.0 * sinc(tall) * cos(y) * (shows(length(vec2(0.5 * fx, fy))) * sinc(0.5 * wide) * cos(0.5 * x)
-                                           + shows(length(vec2(1.5 * fx, fy))) * sinc(1.5 * wide) * cos(1.5 * x));
-    vec3 bridges = 2.0 * shows(2.0 * fy) * sinc(2.0 * tall) * cos(2.0 * y);
+    /* every wave here is a multiple of one of three angles, so three sines and cosines give them all: half the triads' (the
+       guns' a sixth of a turn apart), and half of each lit part's width and its height, whose sinc(n w) = sin(n PI w) / (n PI w) */
+    float turn = PI * at.x * fx, cy = cos(2.0 * PI * at.y * fy);
+    vec3 half_ = cos(turn) * vec3(0.5, 1.0, 0.5) + sin(turn) * vec3(-0.8660254, 0.0, 0.8660254);     /* cos(x / 2) */
+    vec3 whole = 2.0 * half_ * half_ - 1.0;
+    vec3 s = sin(0.5 * PI * wide), c = cos(0.5 * PI * wide), ts = sin(PI * tall), tc = cos(PI * tall);
+    vec3 s2 = 2.0 * s * c, over_w = 1.0 / (PI * wide), over_t = 1.0 / (PI * tall);
+    vec3 bars = 2.0 * shows(fx) * s2 * over_w * whole
+              + 2.0 * shows(2.0 * fx) * s2 * (1.0 - 2.0 * s * s) * over_w * (2.0 * whole * whole - 1.0);
+    vec3 ends = 4.0 * ts * over_t * cy * (shows(length(vec2(0.5 * fx, fy))) * 2.0 * s * over_w * half_
+                                        + shows(length(vec2(1.5 * fx, fy))) * s * (3.0 - 4.0 * s * s) * over_w / 1.5 * half_ * (4.0 * half_ * half_ - 3.0));
+    vec3 bridges = 2.0 * shows(2.0 * fy) * ts * tc * over_t * (2.0 * cy * cy - 1.0);
     return (DEPTH + 0.07 * min(above - 1.0, 2.0)) * (bars + ends + bridges);
 }
 
-/* scanline n's light at `along` it */
-vec3 line_at(bool was, float along, float n, float count)
+/* row n of what the beam left (show_gun), at `along` it: a line's light in its even row, that light times the spot's height in the
+   odd one after it */
+vec3 beam_at(bool was, float along, int n)
 {
+    vec2 size = vec2(textureSize(phosphor, 0));
     if (!was)
-        return textureLod(phosphor, vec2(along, (n + 0.5) / count), 0.0).rgb;
-    float x = along * float(textureSize(phosphor_was, 0).x) - 0.5, left = floor(x);
-    int last = textureSize(phosphor_was, 0).x - 1, row = int(n);
-    return mix(texelFetch(phosphor_was, ivec2(clamp(int(left), 0, last), row), 0).rgb,
-               texelFetch(phosphor_was, ivec2(clamp(int(left) + 1, 0, last), row), 0).rgb, x - left);
+        return textureLod(phosphor, vec2(along, (float(n) + 0.5) / size.y), 0.0).rgb;
+    float x = along * size.x - 0.5, left = floor(x);
+    int last = int(size.x) - 1;
+    return mix(texelFetch(phosphor_was, ivec2(clamp(int(left), 0, last), n), 0).rgb,
+               texelFetch(phosphor_was, ivec2(clamp(int(left) + 1, 0, last), n), 0).rgb, x - left);
 }
 
 /* the glass between its texels, smooth: a cubic B-spline, in four filtered reads where it can be */
@@ -99,71 +94,6 @@ vec3 as_window(vec3 v)
     return v;
 }
 
-vec3 edge(vec3 x)
-{
-    vec3 t = clamp(0.5 + x * (1.0 / 4.472136), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-}
-
-/* The beam, from the dots themselves (f[4].x 1). A dot is a stretch of the line at one voltage: its light lands spread along
-   the line and across it by the spot its own current makes, so what a window's pixel gets of it is known exactly, at any
-   size, and there is no picture in between to be enlarged. Everything a dot gives is somewhere: nothing is lost or made. */
-vec3 from_dots(bool was, vec2 at, vec4 view, float focus_along, float focus, float beams)
-{
-    float count = u.f[1].z, pitch = view.w / count, wide = view.z / u.f[1].x;       /* a line and a dot in pixels */
-    float along_in = pow(focus_along * view.w / wide, 2.0), down_in = pow(focus * count, 2.0);
-    float band = (WIDE * WIDE * view.w * view.w + 0.0833) / (wide * wide), pixel = 0.0833 / (pitch * pitch);
-    float reach = 2.236 * sqrt(0.00212 * 0.00212 * along_in + band);        /* as far as white's edge goes */
-    float line = at.y / pitch, middle = floor(line), x = at.x / wide, here = floor(x);
-    ivec2 last = textureSize(phosphor, 0) - 1;
-    vec3 lit = vec3(0.0);
-    /* white's spot is under half a line: a line and a half off nothing of it is left */
-    for (int k = -1; k <= 1; k++) {
-        float n = middle + float(k), d = line - (n + 0.5), s = abs(d);
-        float blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
-        for (int j = -1; j <= 1; j++) {
-            if (abs(x - here - 0.5 - float(j)) > 0.5 + reach)
-                continue;
-            /* the raster runs on past the picture's edge, as a set's does behind its frame */
-            ivec2 p = clamp(ivec2(int(here) + j, int(n)), ivec2(0), last);
-            vec3 e = was ? texelFetch(phosphor_was, p, 0).rgb : texelFetch(phosphor, p, 0).rgb;
-            if (e.r + e.g + e.b < 0.000001)
-                continue;
-            vec3 tall = spot(e);
-            /* each spread also over the pixel's own size. The edges of a dot as smoothstep draws them, which is within a
-               hundredth or two of the normal distribution's integral and ends */
-            vec3 along = inversesqrt(tall * tall * along_in + band);
-            vec3 across = edge((x - here - float(j)) * along) - edge((x - here - float(j) - 1.0) * along);
-            vec3 down = inversesqrt(tall * tall * down_in + pixel);
-            down *= 0.39894228 * exp(-0.5 * d * d * down * down);
-            lit += e * across * mix(vec3(blend), down, beams);
-        }
-    }
-    return lit;
-}
-
-/* The bloom. Light a dot makes in the powder and the glass comes out round it: near, a dot or so away, straight from the dots
-   themselves, whose cubic spline is as wide as that scatter; far, by the faceplate's front, from show_glass. */
-vec3 near_dots(bool was, vec2 uv)
-{
-    vec2 size = vec2(textureSize(phosphor, 0)), at = uv * size - 0.5, i = floor(at), f = at - i;
-    vec4 x = vec4((1.0 - f.x) * (1.0 - f.x) * (1.0 - f.x) / 6.0, 2.0 / 3.0 - 0.5 * f.x * f.x * (2.0 - f.x), 0.0, f.x * f.x * f.x / 6.0);
-    vec4 y = vec4((1.0 - f.y) * (1.0 - f.y) * (1.0 - f.y) / 6.0, 2.0 / 3.0 - 0.5 * f.y * f.y * (2.0 - f.y), 0.0, f.y * f.y * f.y / 6.0);
-    x.z = 1.0 - x.x - x.y - x.w;
-    y.z = 1.0 - y.x - y.y - y.w;
-    if (was) {
-        vec3 sum = vec3(0.0);
-        for (int k = 0; k < 4; k++)
-            for (int j = 0; j < 4; j++)
-                sum += x[j] * y[k] * texelFetch(phosphor_was, clamp(ivec2(i) + ivec2(j - 1, k - 1), ivec2(0), ivec2(size) - 1), 0).rgb;
-        return sum;
-    }
-    vec2 a = vec2(x.x + x.y, y.x + y.y), b = 1.0 - a, low = 0.5 / size;
-    vec2 p = clamp((i - 0.5 + vec2(x.y, y.y) / a) / size, low, 1.0 - low), q = clamp((i + 1.5 + vec2(x.w, y.w) / b) / size, low, 1.0 - low);
-    return a.y * (a.x * textureLod(phosphor, p, 0.0).rgb + b.x * textureLod(phosphor, vec2(q.x, p.y), 0.0).rgb)
-         + b.y * (a.x * textureLod(phosphor, vec2(p.x, q.y), 0.0).rgb + b.x * textureLod(phosphor, q, 0.0).rgb);
-}
-
 /* the picture on the tube at a point of it, as a voltage: the one the beam draws now, or the one before */
 vec3 tube(bool was, vec2 at, vec4 view, float above)
 {
@@ -174,19 +104,20 @@ vec3 tube(bool was, vec2 at, vec4 view, float above)
     float focus = 1.0 + 0.07 * dot(off, off);
     /* where the lines are too fine for the pixels, a plain smooth blend of them takes the beams' place */
     float beams = shows(1.0 / pitch);
-    int reach = count > 300.0 ? 3 : 2;
     float tight = 1.0 - 0.15 * clamp(above - 1.0, 0.0, 1.0);    /* light above white lets white itself have its lines */
+    /* white's spot is under half a line of 224: a line and a half off nothing of it is left. Finer lines overlap more */
+    int reach = count > 300.0 ? 3 : 1;
     vec3 lit = vec3(0.0);
-    if (u.f[4].x > 0.5)
-        lit = from_dots(was, at, view, (1.0 + 0.10 * off.x * off.x) * ALONG, focus * tight, beams);
-    else for (int k = -reach; k <= reach; k++) {
-        float n = middle + float(k), d = line - (n + 0.5);
+    for (int k = -reach; k <= reach; k++) {
+        float n = middle + float(k), d = line - (n + 0.5), s = abs(d);
         /* the raster runs on past the picture's edge, as a set's does behind its frame */
-        vec3 e = line_at(was, along, clamp(n, 0.0, count - 1.0), count);
-        vec3 wide = spot(e) * focus * tight * count;
-        /* the spot over this pixel's own height, its area kept: half the width is half the line and twice the peak */
-        vec3 beam = (cdf((d + half_pixel) / wide) - cdf((d - half_pixel) / wide)) * pitch;
-        float s = abs(d), blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
+        int row = 2 * int(clamp(n, 0.0, count - 1.0));
+        vec3 e = beam_at(was, along, row), tall = SPOT_LEAST * beam_at(was, along, row + 1) / max(e, vec3(0.000001));
+        /* the spot over this pixel's own height too, its area kept: half the width is half the line and twice the peak */
+        tall = clamp(tall, 0.9 * SPOT_LEAST, 3.0 * SPOT_LEAST) * focus * tight * count;
+        vec3 narrow = inversesqrt(tall * tall + half_pixel * half_pixel / 3.0);
+        vec3 beam = 0.39894228 * narrow * exp(-0.5 * d * d * narrow * narrow);
+        float blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
         lit += e * mix(vec3(blend), beam, beams);
     }
     float row = view.w / 224.0;
@@ -194,8 +125,6 @@ vec3 tube(bool was, vec2 at, vec4 view, float above)
         row = view.w / u.f[1].y;
     lit *= 1.0 + slots(vec2(at.x - 0.5 * view.z, at.y), lit, view.w, row, above);
     vec3 light = lit * (1.0 - NEAR - FAR) + through_glass(was, at / view.zw);
-    if (u.f[4].x > 0.5)
-        light += NEAR * near_dots(was, at / view.zw);
     return to_voltage(min(light, above));
 }
 
