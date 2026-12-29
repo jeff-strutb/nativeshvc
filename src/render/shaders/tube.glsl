@@ -29,7 +29,8 @@
  *
  * Uniforms: f[1].xy the picture's units, f[1].z its scanlines; f[2].x
  * seconds since the picture before, f[2].y 1 when that one's phosphor is
- * there to read; f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
+ * there to read, f[2].z 1 for a supply without fault
+ * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
  * beam's crossing and f[6] what the window can show, on show_tube alone, and
  * f[7] and i[6] the picture's place (rr_window.h rr_tube). */
 layout(std140, binding = 0) uniform D { vec4 f[8]; ivec4 i[8]; } u;
@@ -103,11 +104,35 @@ vec3 left_after(vec3 n, float seconds)
     return n * r / (1.0 + n * PAIRS * (1.0 - r));
 }
 
-const float WIDE = 0.00048;             /* the video amplifiers' band, as a standard deviation along the line (show_video) */
-const float ALONG = 0.40;               /* the spot along the line, to what it is across it (show_gun) */
+const float WIDE = 0.00048;             /* the video amplifiers' band, as a standard deviation along the line */
+/* How far two dots beside each other run together (show_gun), a standard deviation along the line for each gun. The brighter the
+   brighter of the two, the larger the spot and the further it reaches; it grows gently, and by nothing else, so that no edge
+   looks unlike the one beside it. The light of the two is only moved, evenly, across their boundary. */
+vec3 melts(vec3 a, vec3 b)
+{
+    vec3 most = max(a, b);
+    return 0.0010 + 0.0006 * most / (most + 0.10);
+}
+
+/* The tube's high voltage. Its supply is regulated, but not at once: a picture suddenly brighter draws more current than it is
+   ready for, and until it has made up for that the beam is slower: it bends further, so the raster grows, and it focuses worse,
+   so the spot does. Suddenly darker, the other way. show_glass keeps how far the supply is out, in parts of a white screen's
+   whole load, in the alpha of its first texel, and the load itself in the next one's. What a set that was well kept leaves of
+   a small change is nothing. */
+const float RECOVERS = 0.16;            /* seconds */
+const float RASTER_GROWS = 0.009;      /* of its size, at a white screen's load from nothing */
+const float SPOT_SWELLS = 0.5;         /* of its width */
+float supply_out(float kept) { return kept * smoothstep(0.02, 0.12, abs(kept)); }
+
+/* A gun driven hard has more electrons in its beam than the lens can bring to one spot: some land close round it, in a flare that
+   grows with the current. So a highlight blooms and a middle tone hardly does. The share of a dot's light that does, by the
+   most any of its guns is driven to: its hue goes with it. */
+const float FLARE = 0.09;
+float flares(vec3 e) { float c = clamp(max(e.r, max(e.g, e.b)), 0.0, 1.0); return FLARE * 1.35 * c / (c + 0.35); }
 
 /* What of a point's light the glass puts elsewhere (show_glass) */
 const vec3 NEAR = vec3(0.028, 0.0264, 0.0296), FAR = vec3(0.012, 0.0111, 0.0129);     /* no more, or the black in and round small writing turns grey */
+vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and what is left where the beam put it (show_gun) */
 
 /* The trap (show_video, show_dots, show_veil): how far along the line it looks, a standard deviation: longer is narrower.
    A picture stretched wider is the same signal: it is as much wider on the screen. */

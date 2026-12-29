@@ -5,6 +5,7 @@
    window's white in its middle and gives up a little of its light there (show_tube lines_light): 4 hundredths at most, where
    nothing else may lose 2. RR_SAY=1 prints every number. */
 #include "nshvc/nshvc.h"
+#include "steady.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,5 +126,6 @@ static void update(const nshvc_input *in)
 int main(int argc, char **argv)
 {
     nshvc_game game = { .id = "crt-scroll", .update_hz = 60, .init = init, .update = update, .draw = draw };
+    steady(1);
     return nshvc_run(&game, argc, argv);
 }

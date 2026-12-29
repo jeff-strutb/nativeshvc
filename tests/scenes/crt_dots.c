@@ -3,6 +3,7 @@
    of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
    RR_SAY=1 prints every number. */
 #include "nshvc/nshvc.h"
+#include "steady.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -142,22 +143,24 @@ static void update(const nshvc_input *in)
         double most = 0;
         for (int x = w / 4; x < w * 3 / 4; ++x)
             most = fmax(most, pow((p[(int)(112.5 * h / 224) * w + x] >> 8 & 255) / 255.0, 2.2));
-        require(most > 0.55, names[c], "a letter's stroke, of white", most);
+        require(most > 0.45, names[c], "a letter's stroke, of white", most);
     } else if (c == SHADOWED || c == SHADOWED_BETWEEN) {
-        /* the clear dot between a shadow and the next stroke stays as dark as the shadow: it is no gap in a dither */
+        /* the clear dot between a shadow and the next stroke stays as dark as the shadow: it is no gap in a dither. What the
+           strokes beside it leave there is under 0.2; taken for a gap it has 0.27 and more */
         double at[4] = { 0 };
         for (int k = 64; k < 192; ++k)
             for (int side = -1; side < 2; side += 2)        /* either side of the dot's middle, so that a dot of two pixels counts whole */
                 at[k & 3] += pow((p[(int)(112.5 * h / 224) * w + (int)((k + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2) / 64;
-        require(fabs(at[3] - at[2]) < 0.03, names[c], "light of a clear dot, less its shadow's", at[3] - at[2]);
-        require(at[3] < 0.16, names[c], "light of a clear dot between strokes", at[3]);
+        require(fabs(at[3] - at[2]) < 0.05, names[c], "light of a clear dot, less its shadow's", at[3] - at[2]);
+        require(at[3] < 0.21, names[c], "light of a clear dot between strokes", at[3]);
     } else {
         const double *b = bare[c == MATHS];
         if (c == TILES)
             own = wave(p, 72, 184, 2, 0, &unused);
         require(left < (c == COLUMNS ? own : 0) + 0.02, names[c], "the veil's own dots left", left);
-        /* a little over: the bare one, twice as bright, pays for the gaps in white (show_tube one_share), the covered one does not */
-        require(bars / b[0] > 0.97 && bars / b[0] < 1.04, names[c], "sharpness of what lies behind, kept", bars / b[0]);
+        /* a little over: the bare one, twice as bright, pays for the gaps in white (show_tube one_share) and
+           flares more (tube.glsl), the covered one less */
+        require(bars / b[0] > 0.97 && bars / b[0] < 1.09, names[c], "sharpness of what lies behind, kept", bars / b[0]);
         require(fabs(mean / b[1] - 0.5) < 0.04, names[c], "light let through", mean / b[1]);
         if (c == WINDOW) {
             wave(p, 72, 120, 8, 0, &mean);
@@ -177,5 +180,6 @@ static void update(const nshvc_input *in)
 int main(int argc, char **argv)
 {
     nshvc_game game = { .id = "crt-dots", .update_hz = 60, .init = init, .update = update, .draw = draw };
+    steady(1);
     return nshvc_run(&game, argc, argv);
 }

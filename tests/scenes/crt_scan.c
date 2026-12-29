@@ -3,6 +3,7 @@
    picture has; at any moment a lit pixel has the steady one's hue; and no point is lit for longer than its own light asks.
      RR_SCAN=4 RR_SIZE=1371x893 crt_scan --headless --updates 40        (RR_HDR=2.2: a display that goes brighter) */
 #include "nshvc/nshvc.h"
+#include "steady.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -150,5 +151,6 @@ int main(int argc, char **argv)
 #else
     setenv("RR_SCAN", "0", 1);
 #endif
+    steady(1);
     return nshvc_run(&game, argc, argv);
 }

@@ -24,6 +24,7 @@ const float TRIADS = 430.0;         /* to a picture height: 0.95 mm on a 27 inch
 const float SLOTS = 2.5;            /* to a scanline of 224: a slot is about as tall as a triad is wide */
 const float WIDEST = 0.76, TALLEST = 0.90;     /* the most of a slot that is lit: the matrix round it is there at any brightness */
 const float DEPTH = 0.21;           /* how much of the bare mask's contrast is left at a viewer's distance */
+const float GLOW_SHOWS = 2.0;       /* how much more of it, of DEPTH, is seen in the light the glass spreads */
 vec3 slots(vec2 at, vec3 lit, float height, float row, float above)
 {
     float fx = TRIADS / height, fy = SLOTS / row;
@@ -101,7 +102,7 @@ vec3 as_window(vec3 v)
    are steeper, and there is still a gap to the next line. Where the lines meet that costs white and the full colours a little:
    with the matrix (slots) they have about 250 of 255 left. */
 const float STEEPER = 0.9;          /* how much, for each part of the window's most that the middle is over it */
-vec3 lines_light(vec3 e, float d, vec3 narrow, float above)
+vec3 lines_light(vec3 e, float d, vec3 narrow, vec3 above)
 {
     vec3 peak = 0.39894228 * e * narrow / above, over = max(peak - 1.0, 0.0);
     vec3 steep = 1.0 + STEEPER * over, x = min(peak * steep - 1.0, 0.7);
@@ -116,7 +117,7 @@ vec3 lines_light(vec3 e, float d, vec3 narrow, float above)
 /* What the gaps, the lines' and the slots', cost a gun is near enough this share of its light, by how hard it is driven. A pale
    colour's strongest gun alone would lose it, and the colour some of its strength: so all three give up the strongest one's share, and it keeps it.
    cost: for a gun near its most, by what of either the pixels can show. */
-vec3 one_share(vec3 e, float above, float cost)
+vec3 one_share(vec3 e, vec3 above, float cost)
 {
     vec3 near = max(e / above - 0.74, 0.0), left_ = 1.0 - cost * near * near;
     return e * min(left_.r, min(left_.g, left_.b)) / left_;
@@ -125,16 +126,22 @@ vec3 one_share(vec3 e, float above, float cost)
 /* the picture on the tube at a point of it, as a voltage: the one the beam draws now, or the one before */
 vec3 tube(bool was, vec2 at, vec4 view, float above)
 {
+    /* the raster as large as the supply has it now; the slots are the mask's, and stay */
+    float out_ = supply_out(was ? texelFetch(glass_was, ivec2(0, 0), 0).a : texelFetch(glass, ivec2(0, 0), 0).a);
+    vec2 on_mask = at;
+    at = (at - 0.5 * view.zw) / (1.0 + RASTER_GROWS * out_) + 0.5 * view.zw;
     float count = u.f[1].z, pitch = view.w / count;     /* a scanline in pixels */
     float along = clamp(at.x / view.z, 0.5 / float(textureSize(phosphor, 0).x), 1.0 - 0.5 / float(textureSize(phosphor, 0).x));
     float line = at.y / pitch, middle = floor(line), half_pixel = 0.5 / pitch;
     vec2 off = 2.0 * at / view.zw - 1.0;
-    float focus = 1.0 + 0.07 * dot(off, off);
+    float focus = (1.0 + 0.07 * dot(off, off)) * (1.0 + SPOT_SWELLS * max(out_, -0.3));
     /* where the lines are too fine for the pixels, a plain smooth blend of them takes the beams' place */
     float beams = shows(1.0 / pitch);
     float tight = 1.0 - 0.15 * clamp(above - 1.0, 0.0, 1.0);    /* light above white lets white itself have its lines */
     /* white's spot is under half a line of 224: a line and a half off nothing of it is left. Finer lines overlap more */
     int reach = count > 300.0 ? 3 : 1;
+    /* the brightest a line can be here: what the glass brings lies on it, and has to fit under the window's most as well */
+    vec3 glow = through_glass(was, at / view.zw), room = max(above - glow, 0.5 * above);
     vec3 lit = vec3(0.0);
     for (int k = -reach; k <= reach; k++) {
         float n = middle + float(k), d = line - (n + 0.5), s = abs(d);
@@ -144,16 +151,18 @@ vec3 tube(bool was, vec2 at, vec4 view, float above)
         /* the spot over this pixel's own height too, its area kept: half the width is half the line and twice the peak */
         tall = clamp(tall, 0.9 * SPOT_LEAST, 3.0 * SPOT_LEAST) * focus * tight * count;
         vec3 narrow = inversesqrt(tall * tall + half_pixel * half_pixel / 3.0);
-        vec3 beam = lines_light(e, d, narrow, above);
-        e = one_share(e, above, 0.58 * beams + 0.30 * shows(TRIADS / view.w));
+        vec3 beam = lines_light(e, d, narrow, room);
+        e = one_share(e, room, 0.58 * beams + 0.30 * shows(TRIADS / view.w));
         float blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
         lit += e * mix(vec3(blend), beam, beams);
     }
     float row = view.w / 224.0;
     if (u.f[1].y <= 300.0)
         row = view.w / u.f[1].y;
-    lit *= 1.0 + slots(vec2(at.x - 0.5 * view.z, at.y), lit, view.w, row, above);
-    vec3 light = lit * (1.0 - NEAR - FAR) + through_glass(was, at / view.zw);
+    /* what the glass brings is seen by the phosphor it lands on, each gun's by its own; the matrix between takes it. It is dim, so
+       it lights the middle of each slot alone, and nothing brighter beside it hides that */
+    vec3 pattern = slots(vec2(on_mask.x - 0.5 * view.z, on_mask.y), (lit + glow) * above / (room + glow), view.w, row, above);
+    vec3 light = lit * (1.0 + pattern) + glow * max(1.0 + GLOW_SHOWS * pattern, 0.0);
     return to_voltage(min(light, above));
 }
 

@@ -95,6 +95,8 @@
  *                 white, and dimmed N times so that a read holds all of it; a window ignores it
  *   RR_SCAN=N     with no window: the display filter's beam takes N pictures to cross the screen, as on
  *                 a display that shows N to one of the tube's, and a read holds each; a window ignores it
+ *   RR_STEADY=1   the display filter's picture does not swell when it is suddenly brighter, for tests that compare
+ *                 pictures; read once, at nshvc_run
  */
 #ifndef RR_H
 #define RR_H

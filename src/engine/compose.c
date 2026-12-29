@@ -3166,6 +3166,7 @@ static int dots_behind(int wide)
     return 1;
 }
 static int tube_turn;           /* which of the two phosphor targets this picture draws */
+static int tube_steady;         /* RR_STEADY: a supply without fault, for tests that compare pictures */
 static int tube_first;          /* the picture on the tube is the first at its size */
 static int tube_shape[3];       /* the size the other was drawn at in the picture before; 0 none was */
 static double tube_now, tube_before;    /* the game's time at this picture and at the one before, in seconds */
@@ -3362,6 +3363,7 @@ static int scan_step(void)
 void eng_tube_start(unsigned hz)
 {
     tube_on = tube_turn = 0;
+    tube_steady = getenv("RR_STEADY") != NULL;
     tube_shape[0] = tube_shape[1] = 0;
     tube_now = tube_before = 0;
     tube_hz = hz ? hz : 60;
@@ -3409,6 +3411,7 @@ static rr_uniform *tube_pass(const Tube *t, int program, int slot, int w, int h,
     u->f[1][2] = (float)t->lines;
     u->f[2][0] = t->seconds;
     u->f[2][1] = (float)t->kept;
+    u->f[2][2] = (float)tube_steady;
     u->f[4][0] = (float)(dots_only != 0);
     pass_end();
     return u;
@@ -3416,9 +3419,9 @@ static rr_uniform *tube_pass(const Tube *t, int program, int slot, int w, int h,
 
 /* one axis of the glass's spread: `wide` its standard deviation in picture heights */
 enum { GLASS_AXIS, GLASS_SUM, GLASS_DOTS };     /* or, show_glass's others: all of it added up, and the samples of each dot */
-static void tube_glass(const Tube *t, int step, int slot, int32_t from, int32_t near, float wide, int down)
+static void tube_glass(const Tube *t, int step, int slot, int32_t from, int32_t near, int32_t before, float wide, int down)
 {
-    const int32_t tex[3] = { from, from };
+    const int32_t tex[3] = { from, from, before };
     rr_uniform *u = tube_pass(t, RR_TUBE_GLASS, slot, t->dots, t->lines, tex, near);
     u->f[3][0] = wide;
     u->f[3][1] = (float)down;
@@ -3614,12 +3617,12 @@ static void tube_picture(void)
         tube_pass(&t, RR_TUBE_GUN, TUBE_PHOSPHOR + now, t.wide, 2 * t.lines, drive, LIGHT_OF(TUBE_PHOSPHOR + before));
         dots = LIGHT_OF(TUBE_DRIVE);
         if (!dots_only) {
-            tube_glass(&t, GLASS_DOTS, TUBE_NEAR, dots, 0, 0.0f, 0);
+            tube_glass(&t, GLASS_DOTS, TUBE_NEAR, dots, 0, 0, 0.0f, 0);
             dots = LIGHT_OF(TUBE_NEAR);
         }
-        tube_glass(&t, GLASS_AXIS, TUBE_ACROSS, dots, 0, 0.0165f, 0);
-        tube_glass(&t, GLASS_AXIS, TUBE_SPREAD, LIGHT_OF(TUBE_ACROSS), 0, 0.0165f, 1);
-        tube_glass(&t, GLASS_SUM, TUBE_GLASS + now, LIGHT_OF(TUBE_SPREAD), dots, 0.0f, 0);
+        tube_glass(&t, GLASS_AXIS, TUBE_ACROSS, dots, 0, 0, 0.0095f, 0);
+        tube_glass(&t, GLASS_AXIS, TUBE_SPREAD, LIGHT_OF(TUBE_ACROSS), 0, 0, 0.0095f, 1);
+        tube_glass(&t, GLASS_SUM, TUBE_GLASS + now, LIGHT_OF(TUBE_SPREAD), dots, LIGHT_OF(TUBE_GLASS + before), 0.0f, 0);
     }
     {
         const int32_t shown[3] = { RR_TEX_SIDE0 - RASTER_ROUND, LIGHT_OF(TUBE_PHOSPHOR + now), LIGHT_OF(TUBE_GLASS + now) };

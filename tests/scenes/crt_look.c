@@ -8,6 +8,7 @@
    interlaced screen is as bright as any and steady, and the picture keeps its shape.
    RR_SAY=1 prints every number. */
 #include "nshvc/nshvc.h"
+#include "steady.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -428,5 +429,6 @@ static void shutdown(void)
 int main(int argc, char **argv)
 {
     nshvc_game game = { .id = "crt-look", .update_hz = 60, .init = init, .update = update, .draw = draw, .shutdown = shutdown };
+    steady(1);
     return nshvc_run(&game, argc, argv);
 }

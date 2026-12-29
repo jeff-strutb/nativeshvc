@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "nshvc/nshvc.h"
+#include "steady.h"
 
 #define W 256
 #define H 224
@@ -152,5 +153,6 @@ static void update(const nshvc_input *in)
 int main(int argc, char **argv)
 {
     nshvc_game g = { .id = "crt-shade", .update_hz = 60, .init = init, .update = update, .draw = draw };
+    steady(1);
     return nshvc_run(&g, argc, argv);
 }

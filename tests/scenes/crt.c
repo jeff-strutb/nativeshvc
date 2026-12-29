@@ -2,6 +2,7 @@
    Exercise an arbitrary list, the physical pixel grid, a white edge on
    black, persistence, and the unfiltered path on either side of the test. */
 #include "nshvc/nshvc.h"
+#include "steady.h"
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -147,5 +148,6 @@ int main(int argc, char **argv)
 {
     nshvc_game game = { .id = "crt-check", .update_hz = 60, .init = init,
                         .update = update, .draw = draw, .shutdown = shutdown };
+    steady(1);
     return nshvc_run(&game, argc, argv);
 }
