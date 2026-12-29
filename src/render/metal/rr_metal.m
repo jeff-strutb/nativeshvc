@@ -509,7 +509,7 @@ static int pass_out(const rr_pass *ps, int window, int others, int again)
 static int pass_n(const rr_pass *ps)
 {
     int sc = screen_at(ps);
-    return sc < 0 ? 1 : sc < 4 ? pass_samples : (int)ps->samples;
+    return sc < 0 ? 1 : sc == 3 && ps->samples == 1 ? 1 : sc < 4 ? pass_samples : (int)ps->samples;
 }
 
 /* the window-sized targets the passes draw into, made at this size, and only
@@ -662,6 +662,8 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         /* the view: the frame's units shown at their aspect, centred in this target; a
            window-sized target with no window and no RR_SIZE is the units themselves, filled */
         rr_view(ps->target == RR_TARGET_TEXTURE ? f->aspect : aspect, tw, th, &vx, &vy, &vw, &vh);
+        if (ps->round && vx <= 0 && vy <= 0 && vx + vw >= tw && vy + vh >= th)
+            continue;
         if (kind == KIND_SCREEN) {
             rp.colorAttachments[0].loadAction = MTLLoadActionClear;
             rp.colorAttachments[0].clearColor = MTLClearColorMake(ps->clear[0], ps->clear[1], ps->clear[2], ps->clear[3]);
@@ -726,7 +728,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             }
             {
                 double far = c->depth_max > 0.0f ? (double)c->depth_max : 1.0;
-                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ 0, 0, tw, th, 0, far };
+                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ 0, ps->down, tw, th, 0, far };
             }
             [e setViewport:vp];
             if (c->scissor) {
@@ -745,7 +747,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             [e setFragmentBuffer:dbuf offset:0 atIndex:1];
             for (k = 0; k < RR_TEX_SLOTS; k++) {
                 id<MTLTexture> t = slot_texture(c->tex[k], k);
-                id<MTLSamplerState> sm = k == 1 || k == 6 ? filtered : k == 2 || (k >= 7 && k < 9) ? bordered : sampler;
+                id<MTLSamplerState> sm = k == 1 || k == 6 ? filtered : k == 2 || (k >= 7 && k < 10) ? bordered : sampler;
                 [e setVertexTexture:t atIndex:(NSUInteger)(2 + k)];
                 [e setFragmentTexture:t atIndex:(NSUInteger)(2 + k)];
                 [e setVertexSamplerState:sm atIndex:(NSUInteger)(2 + k)];

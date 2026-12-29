@@ -597,8 +597,8 @@ int rr_open(void)
 
     {
         /* b0 the draw's uniforms, t1 the frame's words, t2-t12 its textures, s2-s12 their samplers:
-           s3, s4 and s8-s10 filtered and anisotropic, s3 and s8 repeating, s4, s9 and s10
-           transparent outside the texture; the rest (s11 and s12 too) at texels */
+           s3, s4 and s8-s11 filtered and anisotropic, s3 and s8 repeating, s4 and s9-s11
+           transparent outside the texture; the rest (s12 too) at texels */
         D3D12_ROOT_PARAMETER p[3];
         D3D12_DESCRIPTOR_RANGE r;
         D3D12_STATIC_SAMPLER_DESC s[RR_TEX_SLOTS];
@@ -621,7 +621,7 @@ int rr_open(void)
         p[2].DescriptorTable.pDescriptorRanges = &r;
         p[0].ShaderVisibility = p[1].ShaderVisibility = p[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         for (k = 0; k < RR_TEX_SLOTS; k++) {
-            int f = k == 1 || k == 2 || (k >= 6 && k < 9);
+            int f = k == 1 || k == 2 || (k >= 6 && k < 10);
             s[k].Filter = f ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_POINT;
             s[k].MaxAnisotropy = f ? 16 : 1;
             s[k].AddressU = s[k].AddressV = s[k].AddressW = !f ? D3D12_TEXTURE_ADDRESS_MODE_CLAMP
@@ -1463,7 +1463,8 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             }
             to->fresh[layer] = 0;
         }
-        for (i = ps->first; i < ps->first + ps->count; i++) {
+        /* what is seen only round the picture, where the picture fills the window: cleared and no more */
+        for (i = ps->first; i < ps->first + ps->count && !(ps->round && vx <= 0 && vy <= 0 && vx + vw >= tw && vy + vh >= th); i++) {
             const rr_cmd *c = &f->cmds[i];
             ID3D12PipelineState *pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1, own);
             D3D12_VIEWPORT vp;
@@ -1473,7 +1474,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             if (!pl || !c->vertices || !c->instances || !table_of(c->tex, &table))
                 continue;
             vp.TopLeftX = view ? (FLOAT)vx : 0.0f;
-            vp.TopLeftY = view ? (FLOAT)vy : 0.0f;
+            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)ps->down;
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
             vp.Height = view ? (FLOAT)vh : (FLOAT)th;
             vp.MinDepth = 0;

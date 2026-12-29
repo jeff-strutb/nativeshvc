@@ -76,13 +76,14 @@
  * backend (rr_spv.h, rr_msl.h, rr_dxil.h, from src/render/shaders), or for
  * Direct3D 11 its HLSL (rr_hlsl.h), compiled when the renderer opens. It reads
  * the draw's uniform block (binding 0), the frame's words (binding 1) and up
- * to nine textures (bindings 2-10): binding 2 sampled at its texels, bindings
+ * to eleven textures (bindings 2-12): binding 2 sampled at its texels, bindings
  * 3 and 4 with their levels (a sampler of linear, anisotropic filtering is set for a game's own
- * shader; the engine's programs read them with texelFetch at a level they choose): 3 the
+ * shader; the engine's programs read them with texelFetch at a level they choose, Cathode's filtered at level 0): 3 the
  * texture repeating, 4 transparent outside it; bindings 5-7 integer
  * textures read at their texels; bindings 8, 9 and 10 arrays of layers,
  * filtered: 8 repeating, 9 and 10 transparent outside; a texture of
- * another kind than its binding's reads as nothing there. It
+ * another kind than its binding's reads as nothing there; 11 and 12 colour
+ * textures, 11 filtered as 4 is, 12 read at its texels. It
  * draws `vertices` vertices of each of `instances` instances, with nothing
  * in vertex buffers, as triangles. A game's shader takes the place of a
  * program's fragment stage.
@@ -104,9 +105,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_SIDES 20             /* the most side targets a frame draws into */
-#define RR_LIGHTS 11            /* the most light targets a frame draws into */
-#define RR_PROGRAMS 31          /* programs compiled into the backend */
+#define RR_SIDES 27             /* the most side targets a frame draws into */
+#define RR_LIGHTS 16            /* the most light targets a frame draws into */
+#define RR_PROGRAMS 35          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
 #define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
@@ -120,11 +121,15 @@
 #define RR_CATHODE_SCREEN 27    /* the lines, the slots and the glass at the window's own pixels */
 #define RR_PEEL 28              /* no shader's own: the dots that show one layer, marked for the scene to be drawn again without it there */
 #define RR_CATHODE_VEIL 29      /* a layer's cover of every other dot evened out over what lies behind it */
-#define RR_CATHODE_DOTS 30      /* the set's trap, for a scene of whole dots, a texel a dot */
+#define RR_CATHODE_DOTS 30      /* the set's trap, a texel a dot, or three where edges lie between dots */
+#define RR_CATHODE_WEAVE 31     /* those texels, and which are a dither's grid */
+#define RR_CATHODE_WAVE 32      /* and the wave of every other dot about each */
+#define RR_CATHODE_LAID 33      /* what lies over the scene, put on it */
+#define RR_CATHODE_WOVEN 34     /* how much of a dither each of the grid's dots is in */
 /* what a backend has to know of them, and all it does: whether a program is one of a picture shader's, whose draws it gives the
    picture's place in the window (rr_window.h rr_place), and whether it is the last of one, which draws the window, and is given
    what that can show */
-static inline int rr_picture_shader_program(int program) { return program >= RR_CATHODE_LINES && program <= RR_CATHODE_DOTS; }
+static inline int rr_picture_shader_program(int program) { return program >= RR_CATHODE_LINES && program <= RR_CATHODE_WOVEN; }
 static inline int rr_picture_shader_last(int program) { return program == RR_CATHODE_SCREEN; }
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
@@ -216,8 +221,11 @@ typedef struct rr_pass {
                                    window, frame or extra targets, the same, its depth cleared to 0 (else 1) */
     float depth_clear;          /* with depth_own: the depth it is cleared to (the farthest: 1 for less, 0 for greater) */
     uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES; RR_TARGET_LIGHT's, of RR_LIGHTS */
-    uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's) */
+    uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's); RR_TARGET_WINDOW's 1: its
+                                   draws have no edges to smooth, and a backend may draw them with one (Metal does), else 0 */
     uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's. RR_TARGET_LIGHT's size */
+    uint8_t round;              /* RR_TARGET_SIDE's: what is seen only round the picture, where it does not fill the window. Not drawn where it does */
+    float down;                 /* its draws in RR_SPACE_TARGET moved down this much of a pixel: what lies at its rows' middles moves up */
     float clear[4];             /* the colour it is cleared to */
     size_t first, count;        /* its draws */
 } rr_pass;

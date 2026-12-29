@@ -1038,7 +1038,7 @@ static VkDescriptorSet set_of_views(const VkImageView *v)
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     w[1].pBufferInfo = &db;
     for (k = 0; k < RR_TEX_SLOTS; k++) {
-        ii[k].sampler = k == 1 || k == 6 ? filtered : k == 2 || (k >= 7 && k < 9) ? bordered : sampler;
+        ii[k].sampler = k == 1 || k == 6 ? filtered : k == 2 || (k >= 7 && k < 10) ? bordered : sampler;
         ii[k].imageView = v[k];
         ii[k].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         w[2 + k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -2301,7 +2301,8 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
         bi.renderArea.extent.height = (uint32_t)th;
         bi.pClearValues = clr;
         vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-        for (i = ps->first; i < ps->first + ps->count; i++) {
+        /* what is seen only round the picture, where the picture fills the window: cleared and no more */
+        for (i = ps->first; i < ps->first + ps->count && !(ps->round && vx <= 0 && vy <= 0 && vx + vw >= (wsized ? ow : tw) && vy + vh >= (wsized ? oh : th)); i++) {
             const rr_cmd *c = &f->cmds[i];
             int screen = kind == KIND_SCREEN || kind == KIND_WINDOW || kind == KIND_OWN;
             /* the front's winding in the draw's view, as the target has it: the shader mirrors a window-sized target
@@ -2327,7 +2328,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             if (wsized)
                 turn_rect(&px, &py, &pw, &ph, ow, oh, turns, mirror);
             vp.x = (float)px;
-            vp.y = (float)py;
+            vp.y = (float)py + (view ? 0.0f : ps->down);
             vp.width = (float)pw;
             vp.height = (float)ph;
             vp.minDepth = 0;

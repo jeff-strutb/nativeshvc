@@ -186,9 +186,9 @@ void nshvc_limits_set(const nshvc_limits *l);   /* the default is no limits */
 
 A picture shader isn't a pass over a finished window. It says how the scene is to be drawn, and it gets the scene by its dots and layers, including what lies behind each dot. Each one is a file of passes (`src/engine/cathode.c`), a directory of programs (`src/render/shaders/cathode`) and a line in the engine's table. `src/engine/picture_shader.h` has the steps to add another, and the renderers don't need to change for it.
 
-**Cathode: how the scene is drawn.** When every layer and sprite stands on whole dots and there's no overlay, the scene is never enlarged. Its dots are kept one texel each, and the beam is worked out from them exactly.
+**Cathode: how the scene is drawn.** When every layer and sprite stands on whole dots, the scene is never enlarged. Its dots are kept one texel each, and the beam is worked out from them exactly. An overlay (touch buttons, say) doesn't change that (6.41.3). It's drawn by itself on the tube's own raster and laid over the scene's light, so the scene under it still goes by its dots.
 
-Anything else, including overlays and list-only pictures, is drawn on the tube's own raster. That's 1920 samples to a picture height along each line, and four rows to each line (two above 300 lines). Tiles and sprites that only lie between dots get ten rows to a line there. Each sample is taken from the one dot under it and never mixed from two. So whatever scrolls is as bright at every fraction of a dot, and you can't see the change to and from whole dots.
+Anything else, including list-only pictures, is drawn on that raster. It's 1920 samples to a picture height along each line, and four rows to each line (two above 300 lines). Tiles and sprites that only lie between dots get what their movement needs: something that only moves down the screen keeps one texel to a dot along its lines, and something that only moves across needs no more than one row to a line. When things lie between lines at up to four different fractions, the scene is drawn once for each, at a row to a line. Past that it gets ten rows to a line. Each sample is taken from the one dot under it and never mixed from two. So whatever scrolls is as bright at every fraction of a dot, and you can't see the change to and from whole dots.
 
 The window's size matters only where the lit tube is shown, and in how finely the beam is spread along its line. What lies around the picture's shape is shown as it is.
 
@@ -196,11 +196,15 @@ The programs are `src/render/shaders/cathode/*.frag`. What they share, constants
 
 Every pass but the last works on the signal, in 16-bit float targets. Their size comes from the dots, the raster or the picture's shape, never from the window, and the scene is drawn at that size too. Only `screen` draws at the window's pixels. So there's no reference size, no integer scale and no switch between resolutions.
 
+If the display wants another picture of the same update, and nothing in the scene moved, the signal isn't worked out again. Only `screen` runs.
+
 | Pass | What it does |
 |---|---|
 | `lines` | Turns the scene's raster into scanlines, continuous along each, and from voltage to light (exponent 2.2). The number of lines is the screen's height in game units, twice that when interlaced, and 480 when it's above 576. A picture of draw lists in the window's own pixels (`nshvc_picture_lists`, `NSHVC_ASPECT_FILL`, a list of another size than the screen) gets the lines of a 256 x 224 screen at 4:3 in the middle of the window, so whatever is laid over it at that size stands on them |
 | `../show_peel`, `veil` | A scene of tiles is drawn twice more: once for the layer each dot shows, and once without it for what lies behind. Then a layer that covers every other dot is evened out over that |
-| `dots`, `video` | The TV's trap. It takes a narrow band at every other dot out of the light, as a composite set does. `dots` is for whole dots, a texel a dot, and `video` is for the raster |
+| `weave`, `wave`, `woven` | What the trap needs to know of each dot: whether it's part of a dither's grid, how much alternates around it, and how much of a dither it's in. They run once for each dot, however large the window is |
+| `dots`, `video` | The TV's trap. It takes a narrow band at every other dot out of the light, as a composite set does. `dots` works on the dots, and `video` puts what it found onto the raster when the scene is drawn there |
+| `laid` | Puts the overlays over the scene |
 | `gun` | The beam along each line, worked out once for each line however tall the window is. It gives the light that lands, from a spot as wide as each gun's own current and the amplifiers' 8 MHz make it, and how tall that spot is. It also adds the phosphor's glow from the picture before |
 | `glass` | Light spread inside the faceplate, near and far (about 3% and 1% of the light). A twentieth of the far part is what the front of the glass reflects whole, and it lands no nearer than 1.75 thicknesses of the glass from where it left |
 | `screen` | The lines, each as tall as the beam pass says, plus the slot mask and the glass, at the window's own pixels |
@@ -1120,7 +1124,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.2.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.3.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1135,6 +1139,10 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.41.3: Cathode is much faster, and its picture is the same. The search for dithers runs once for each dot in place of once
+  for each sample, an overlay no longer sends the whole scene to the raster, and Metal uses 16-bit numbers where they're
+  enough. On an iPhone 15 Pro Max, Chrono Trigger with its touch buttons up went from 38 pictures a second to 120 in a room,
+  from 34 to 120 in a battle, and from 16 to about 90 on the overworld (about 60 there once the phone is warm). No API change.
 - 6.41.2: On phones with a PowerVR GPU (Pixel 10 and 11), tile layers, mosaic and Mode 7's plane are drawn as rectangles in
   place of an instance a tile, which their driver lost or hung on. No API change.
 - 6.41.1: Cathode blends a dither all the way, to the edges of its patches and in thin slivers. Those used to keep their

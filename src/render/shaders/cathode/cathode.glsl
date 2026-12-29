@@ -6,8 +6,13 @@
  *                all, or the tube's own raster for anything finer
  *   veil.frag    evens out a layer drawn on every other dot over what lies
  *                behind it (../show_peel.frag has the scene drawn for that)
- *   dots.frag    the set's trap, for whole dots;
- *   video.frag   the same for the raster
+ *   weave.frag   where the dots are a dither's grid,
+ *   wave.frag    how strong the wave of every other dot is, and
+ *   woven.frag   how much of a dither each of the grid's dots is in: these a
+ *                texel a dot, or three for a scene with edges between dots
+ *   dots.frag    the set's trap, from those three, on the same texels
+ *   video.frag   what it did to them, laid on the raster
+ *   laid.frag    what a game lays over a scene of whole dots
  *   gun.frag     the beam along each line: the light each gun's spot lands,
  *                wider the harder it is driven, how tall that spot is, and
  *                the phosphor's last glow from the picture before
@@ -32,6 +37,14 @@
  * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
  * beam's crossing and f[6] what the window can show, on screen.frag alone, and
  * f[7] and i[6] the picture's place (rr_window.h rr_place). */
+/* a number that 16 bits are enough for: colours and shares of them. Only Metal's are that short (build.sh) */
+#ifdef HALVES
+#define mid float16_t
+#define mid3 f16vec3
+#else
+#define mid float
+#define mid3 vec3
+#endif
 layout(std140, binding = 0) uniform D { vec4 f[8]; ivec4 i[8]; } u;
 layout(location = 0) out vec4 result;
 
@@ -133,7 +146,7 @@ float flares(vec3 e) { float c = clamp(max(e.r, max(e.g, e.b)), 0.0, 1.0); retur
 const vec3 NEAR = vec3(0.028, 0.0264, 0.0296), FAR = vec3(0.012, 0.0111, 0.0129);     /* no more, or the black in and round small writing turns grey */
 vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and what is left where the beam put it (gun.frag) */
 
-/* The trap (video.frag, dots.frag, veil.frag): how far along the line it looks, a standard deviation: longer is narrower.
+/* The trap (wave.frag, dots.frag, veil.frag): how far along the line it looks, a standard deviation: longer is narrower.
    A picture stretched wider is the same signal: it is as much wider on the screen. */
 const float RINGS = 0.016;
 const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-dot line's at 4:3 */
@@ -148,7 +161,7 @@ float combed(float opposed, float tall) { return max(smoothstep(0.55, 0.85, oppo
 const int TALLEST_LOOKED = 15;
 float trap_stretch() { return clamp(u.f[7].z / (u.f[7].w * u.f[1].x * DOT), 1.0, 1.5); }
 
-#ifdef WEAVES
+
 /* A dither as it is drawn: a section of the dots where two colours change places from dot to dot, along the line and from line to
    line. The trap above looks along a line, and at a section's edge, or where it is narrow, what it looks at is mostly not the
    section. But the dots themselves say where it is, to the dot, whatever its shape and however narrow it gets.
@@ -156,79 +169,22 @@ float trap_stretch() { return clamp(u.f[7].z / (u.f[7].w * u.f[1].x * DOT), 1.0,
    A dot of the grid is alone, unlike all four beside it, with its own colour again across a corner and next but one. Many of
    them near each other, of the same two colours, are a dither, and every dot that belongs to it runs together to the full.
    Writing is not one: its strokes go on from dot to dot, and a slanted one, whose dots are alone, has no next but one.
-
-   weave_dot: the light of the dot so many along and lines down from this one. */
-vec3 weave_dot(ivec2 by);
-
+   weave.frag marks the grid's dots, wave.frag and woven.frag count them, along the line and then from line to line, and dots.frag
+   gives a section the dots at its edges; veil.frag does all of it for a layer's cover. */
 const ivec2 BESIDE[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
-/* whether a dot is of this colour, against the step to the other of the two */
-bool is_of(ivec2 by, vec3 colour, float step_) { vec3 e = weave_dot(by) - colour; return dot(e, e) < 0.25 * step_; }
-/* whether a dot is one of the grid of these two colours, itself the first */
-bool of_grid(ivec2 by, vec3 ours, vec3 others, float step_)
-{
-    if (!is_of(by, ours, step_))
-        return false;
-    int k;
-    for (k = 0; k < 4; k++)
-        if (is_of(by + BESIDE[k], ours, step_))
-            return false;
-    for (k = 0; k < 4; k++)
-        if (is_of(by + 2 * BESIDE[k], ours, step_) && is_of(by + BESIDE[k], others, step_))
-            break;
-    if (k == 4)
-        return false;
-    for (k = 0; k < 4; k++)
-        if (is_of(by + ivec2((k & 1) * 2 - 1, (k & 2) - 1), ours, step_))
-            return true;
-    return false;
-}
-/* xyz: how far this dot is from the mean of the two colours; w: how surely it is of a dither */
-vec4 woven()
-{
-    vec3 here = weave_dot(ivec2(0)), beside[4];
-    int k, j;
-    for (k = 0; k < 4; k++)
-        beside[k] = weave_dot(BESIDE[k]);
-    vec4 best = vec4(0.0);
-    for (k = 0; k < 4 && best.w < 1.0; k++) {
-        /* with the colour on this side of it for the other one */
-        vec3 d = here - beside[k], others = vec3(0.0);
-        float step_ = dot(d, d), n = 0.0;
-        if (step_ < 0.0000001)
-            continue;
-        int unlike = 0, tried = 0;
-        for (j = 0; j < 4; j++) {
-            vec3 e = beside[j] - here, o = beside[j] - beside[k];
-            if (dot(e, e) >= 0.25 * step_)
-                unlike++;
-            if (dot(o, o) < 0.25 * step_) {
-                others += beside[j];
-                n += 1.0;
-                if (j < k)
-                    tried = 1;
-            }
-        }
-        /* alone, or a gap of the grid with the other colour on three sides */
-        if (tried == 1 || (unlike < 4 && n < 3.0))
-            continue;
-        others /= n;
-        bool joined = false;
-        for (j = 0; j < 4 && !joined; j++)
-            joined = of_grid(BESIDE[j], others, here, step_) || of_grid(ivec2((j & 1) * 2 - 1, (j & 2) - 1), here, others, step_) || of_grid(2 * BESIDE[j], here, others, step_);
-        if (!joined)
-            continue;
-        /* how many there are about it: its own line first, then those above and below, further and further */
-        float many = 0.0;
-        for (j = 0; j < 13 * 17 && many < 10.0; j++) {
-            int line = j / 17;
-            ivec2 by = ivec2(j % 17 - 8, (line & 1) == 0 ? line / 2 : -(line + 1) / 2);
-            if (of_grid(by, here, others, step_) || of_grid(by, others, here, step_))
-                many += 1.0;
-        }
-        float sure = smoothstep(5.0, 10.0, many);
-        if (sure > best.w)
-            best = vec4(0.5 * (here - others), sure);
+/* whether two colours are one, against the step to the other of a dither's two */
+bool alike(vec3 a, vec3 b, float step_) { a -= b; return dot(a, a) < 0.25 * step_; }
+/* The scene's dots as the passes that look for dithers read them: f[3].x texels to a dot (one, or three where edges lie between
+   dots, so that whatever is a third of a dot wide has one), each a whole number of dots from the next one's */
+/* what the passes after weave.frag read of a dot: its light, and in alpha 0 or which beside it is the grid's other colour */
+#define GRID_OF(dots, dot_) \
+    vec4 at_dot(ivec2 p, ivec2 by) { return texelFetch(dots, clamp(p + by * ivec2(dot_, 1), ivec2(0), textureSize(dots, 0) - 1), 0); } \
+    vec3 partner(ivec2 p, ivec2 by, float which) { return at_dot(p, by + ivec2(which < 1.5 ? -1 : which < 2.5 ? 1 : 0, which < 2.5 ? 0 : which < 3.5 ? -1 : 1)).rgb; } \
+    /* whether dot e, so many along and lines down, is one of the grid of these two colours, either of them */ \
+    bool of_pair(ivec2 p, ivec2 by, vec4 e, vec3 one, vec3 other, float step_) \
+    { \
+        if (e.a < 0.5) \
+            return false; \
+        bool first = alike(e.rgb, one, step_); \
+        return (first || alike(e.rgb, other, step_)) && alike(partner(p, by, e.a), first ? other : one, step_); \
     }
-    return best;
-}
-#endif

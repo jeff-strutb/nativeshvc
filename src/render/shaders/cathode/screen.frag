@@ -1,11 +1,14 @@
 #version 450
+#ifdef HALVES
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D picture;
 layout(binding = 3) uniform sampler2D phosphor;     /* filtered: along the line only, read at a line's middle */
 layout(binding = 4) uniform sampler2D glass;        /* filtered */
-layout(binding = 11) uniform sampler2D phosphor_was;    /* the picture the beam drew before this one: not filtered, so blended here */
-layout(binding = 12) uniform sampler2D glass_was;
+layout(binding = 11) uniform sampler2D phosphor_was;    /* the picture the beam drew before this one: filtered */
+layout(binding = 12) uniform sampler2D glass_was;       /* and its glass, for the supply */
 
 /* how much of a pattern of `freq` cycles a pixel these pixels can show: all of it to about four pixels a
    cycle, none by two and a half, so it is gone before it could beat with them */
@@ -25,55 +28,45 @@ const float SLOTS = 2.5;            /* to a scanline of 224: a slot is about as 
 const float WIDEST = 0.76, TALLEST = 0.90;     /* the most of a slot that is lit: the matrix round it is there at any brightness */
 const float DEPTH = 0.21;           /* how much of the bare mask's contrast is left at a viewer's distance */
 const float GLOW_SHOWS = 2.0;       /* how much more of it, of DEPTH, is seen in the light the glass spreads */
-vec3 slots(vec2 at, vec3 lit, float height, float row, float above)
+mid3 slots(vec2 at, mid3 lit, float height, float row, float above)
 {
     float fx = TRIADS / height, fy = SLOTS / row;
-    vec3 drive = clamp(lit / (0.9 * min(above, 2.2)), 0.0, 1.0);
-    vec3 wide = min(mix(vec3(0.30), vec3(1.0), pow(drive, vec3(0.8))), WIDEST), tall = min(mix(vec3(0.70), vec3(1.0), drive), TALLEST);
-    /* every wave here is a multiple of one of three angles, so three sines and cosines give them all: half the triads' (the
-       guns' a sixth of a turn apart), and half of each lit part's width and its height, whose sinc(n w) = sin(n PI w) / (n PI w) */
-    float turn = PI * at.x * fx, cy = cos(2.0 * PI * at.y * fy);
-    vec3 half_ = cos(turn) * vec3(0.5, 1.0, 0.5) + sin(turn) * vec3(-0.8660254, 0.0, 0.8660254);     /* cos(x / 2) */
-    vec3 whole = 2.0 * half_ * half_ - 1.0;
-    vec3 s = sin(0.5 * PI * wide), c = cos(0.5 * PI * wide), ts = sin(PI * tall), tc = cos(PI * tall);
-    vec3 s2 = 2.0 * s * c, over_w = 1.0 / (PI * wide), over_t = 1.0 / (PI * tall);
-    vec3 bars = 2.0 * shows(fx) * s2 * over_w * whole
-              + 2.0 * shows(2.0 * fx) * s2 * (1.0 - 2.0 * s * s) * over_w * (2.0 * whole * whole - 1.0);
-    vec3 ends = 4.0 * ts * over_t * cy * (shows(length(vec2(0.5 * fx, fy))) * 2.0 * s * over_w * half_
-                                        + shows(length(vec2(1.5 * fx, fy))) * s * (3.0 - 4.0 * s * s) * over_w / 1.5 * half_ * (4.0 * half_ * half_ - 3.0));
-    vec3 bridges = 2.0 * shows(2.0 * fy) * ts * tc * over_t * (2.0 * cy * cy - 1.0);
-    return (DEPTH + 0.07 * min(above - 1.0, 2.0)) * (bars + ends + bridges);
+    mid3 drive = clamp(lit * mid(1.0 / (0.9 * min(above, 2.2))), mid(0.0), mid(1.0));
+    mid3 wide = min(mid(0.30) + mid(0.70) * pow(drive, mid3(0.8)), mid(WIDEST)), tall = min(mid(0.70) + mid(0.30) * drive, mid(TALLEST));
+    /* what the pixels cannot hold of it is not worked out. Every wave is a multiple of one of three angles: half the triads' (the
+       guns' a sixth of a turn apart), so a sine and a cosine give them all. The others are half of each lit part's width and its
+       height, whose sinc(n w) = sin(n PI w) / (n PI w) is a short polynomial in w w here, right to a part in four hundred */
+    mid bar = mid(shows(fx)), bar2 = mid(shows(2.0 * fx)), end = mid(shows(length(vec2(0.5 * fx, fy)))), end3 = mid(shows(length(vec2(1.5 * fx, fy)))), bridge = mid(shows(2.0 * fy));
+    if (max(bar, end) <= mid(0.0))
+        return mid3(0.0);
+    float turn = PI * at.x * fx;
+    mid3 half_ = mid(cos(turn)) * mid3(0.5, 1.0, 0.5) + mid(sin(turn)) * mid3(-0.8660254, 0.0, 0.8660254);     /* cos(x / 2) */
+    mid3 whole = mid(2.0) * half_ * half_ - mid(1.0), w = wide * wide;
+    mid3 sum = mid(2.0) * bar * (mid(0.99632) + w * (mid(-1.59649) + w * mid(0.63870))) * whole;
+    if (bar2 > mid(0.0))
+        sum += mid(2.0) * bar2 * (mid(0.97487) + w * (mid(-6.12695) + w * (mid(10.31624) - w * mid(5.64699)))) * (mid(2.0) * whole * whole - mid(1.0));
+    if (max(end, bridge) > mid(0.0)) {
+        mid cy = mid(cos(2.0 * PI * at.y * fy));
+        mid3 t = tall * tall;
+        sum += mid(4.0) * (mid(0.96195) + t * (mid(-1.45790) + t * mid(0.50050))) * cy * (end * (mid(0.99994) + w * (mid(-0.41040) + w * mid(0.04782))) * half_
+                                        + end3 * (mid(0.99685) + w * (mid(-3.64516) + w * (mid(3.78775) - w * mid(1.42280)))) * half_ * (mid(4.0) * half_ * half_ - mid(3.0)));
+        sum += mid(2.0) * bridge * (mid(0.58398) + t * (mid(-3.73039) + t * (mid(5.38644) - t * mid(2.25894)))) * (mid(2.0) * cy * cy - mid(1.0));
+    }
+    return mid(DEPTH + 0.07 * min(above - 1.0, 2.0)) * sum;
 }
 
-/* row n of what the beam left (gun.frag), at `along` it: a line's light in its even row, that light times the spot's height in the
-   odd one after it */
+/* row n of what the beam left (gun.frag), at `along` it: a line's light in the first half of its rows, that light times the spot's
+   height in the second */
 vec3 beam_at(bool was, float along, int n)
 {
-    vec2 size = vec2(textureSize(phosphor, 0));
-    if (!was)
-        return textureLod(phosphor, vec2(along, (float(n) + 0.5) / size.y), 0.0).rgb;
-    float x = along * size.x - 0.5, left = floor(x);
-    int last = int(size.x) - 1;
-    return mix(texelFetch(phosphor_was, ivec2(clamp(int(left), 0, last), n), 0).rgb,
-               texelFetch(phosphor_was, ivec2(clamp(int(left) + 1, 0, last), n), 0).rgb, x - left);
+    vec2 at = vec2(along, (float(n) + 0.5) / float(textureSize(phosphor, 0).y));
+    return was ? textureLod(phosphor_was, at, 0.0).rgb : textureLod(phosphor, at, 0.0).rgb;
 }
 
-/* the glass between its texels, smooth: a cubic B-spline, in four filtered reads where it can be */
-vec3 through_glass(bool was, vec2 uv)
+/* the glass between its texels, smooth: a cubic B-spline, in four filtered reads. Its glow is as good as still from one picture to
+   the next, and the one now is taken for both */
+vec3 through_glass(vec2 uv)
 {
-    if (was) {
-        vec2 at = uv * vec2(textureSize(glass_was, 0)) - 0.5, i = floor(at), f = at - i;
-        ivec2 last = textureSize(glass_was, 0) - 1;
-        vec4 x = vec4((1.0 - f.x) * (1.0 - f.x) * (1.0 - f.x) / 6.0, 2.0 / 3.0 - 0.5 * f.x * f.x * (2.0 - f.x), 0.0, f.x * f.x * f.x / 6.0);
-        vec4 y = vec4((1.0 - f.y) * (1.0 - f.y) * (1.0 - f.y) / 6.0, 2.0 / 3.0 - 0.5 * f.y * f.y * (2.0 - f.y), 0.0, f.y * f.y * f.y / 6.0);
-        x.z = 1.0 - x.x - x.y - x.w;
-        y.z = 1.0 - y.x - y.y - y.w;
-        vec3 sum = vec3(0.0);
-        for (int k = 0; k < 4; k++)
-            for (int j = 0; j < 4; j++)
-                sum += x[j] * y[k] * texelFetch(glass_was, clamp(ivec2(i) + ivec2(j - 1, k - 1), ivec2(0), last), 0).rgb;
-        return sum;
-    }
     vec2 size = vec2(textureSize(glass, 0)), at = uv * size - 0.5, i = floor(at), f = at - i;
     vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = 2.0 / 3.0 - 0.5 * f * f * (2.0 - f);
     vec2 w3 = f * f * f / 6.0, w2 = 1.0 - w0 - w1 - w3;
@@ -102,29 +95,30 @@ vec3 as_window(vec3 v)
    are steeper, and there is still a gap to the next line. Where the lines meet that costs white and the full colours a little:
    with the matrix (slots) they have about 250 of 255 left. */
 const float STEEPER = 0.9;          /* how much, for each part of the window's most that the middle is over it */
-vec3 lines_light(vec3 e, float d, vec3 narrow, vec3 above)
+mid3 lines_light(mid3 e, mid d, mid3 narrow, mid3 above)
 {
-    vec3 peak = 0.39894228 * e * narrow / above, over = max(peak - 1.0, 0.0);
-    vec3 steep = 1.0 + STEEPER * over, x = min(peak * steep - 1.0, 0.7);
-    x = max(x, 0.0);
+    mid3 peak = mid(0.39894228) * e * narrow / above, over = max(peak - mid(1.0), mid(0.0));
+    mid3 steep = mid(1.0) + mid(STEEPER) * over, x = min(peak * steep - mid(1.0), mid(0.7));
+    x = max(x, mid(0.0));
     /* so much higher the distribution has to be for what is left of it under the window's most to be all of the light */
-    vec3 up = 1.0 + x * (0.243 + x * (1.089 + x * 1.638));
+    mid3 up = mid(1.0) + x * (mid(0.243) + x * (mid(1.089) + x * mid(1.638)));
     narrow *= steep;
-    vec3 light = 0.39894228 * narrow * up * exp(-0.5 * d * d * narrow * narrow);
-    return min(light, above / max(e, vec3(0.000001)));
+    mid3 far = d * narrow;
+    mid3 light = mid(0.39894228) * narrow * up * exp(mid(-0.5) * far * far);
+    return min(light, above / max(e, mid3(0.0001)));
 }
 
 /* What the gaps, the lines' and the slots', cost a gun is near enough this share of its light, by how hard it is driven. A pale
    colour's strongest gun alone would lose it, and the colour some of its strength: so all three give up the strongest one's share, and it keeps it.
    cost: for a gun near its most, by what of either the pixels can show. */
-vec3 one_share(vec3 e, vec3 above, float cost)
+mid3 one_share(mid3 e, mid3 above, mid cost)
 {
-    vec3 near = max(e / above - 0.74, 0.0), left_ = 1.0 - cost * near * near;
+    mid3 near = max(e / above - mid(0.74), mid(0.0)), left_ = mid(1.0) - cost * near * near;
     return e * min(left_.r, min(left_.g, left_.b)) / left_;
 }
 
 /* the picture on the tube at a point of it, as a voltage: the one the beam draws now, or the one before */
-vec3 tube(bool was, vec2 at, vec4 view, float above)
+vec3 tube(bool was, vec2 at, vec4 view, float above, mid3 glow)
 {
     /* the raster as large as the supply has it now; the slots are the mask's, and stay */
     float out_ = supply_out(was ? texelFetch(glass_was, ivec2(0, 0), 0).a : texelFetch(glass, ivec2(0, 0), 0).a);
@@ -141,28 +135,29 @@ vec3 tube(bool was, vec2 at, vec4 view, float above)
     /* white's spot is under half a line of 224: a line and a half off nothing of it is left. Finer lines overlap more */
     int reach = count > 300.0 ? 3 : 1;
     /* the brightest a line can be here: what the glass brings lies on it, and has to fit under the window's most as well */
-    vec3 glow = through_glass(was, at / view.zw), room = max(above - glow, 0.5 * above);
-    vec3 lit = vec3(0.0);
+    mid3 room = max(mid(above) - glow, mid(0.5 * above));
+    mid3 lit = mid3(0.0);
+    mid thin = mid(half_pixel * half_pixel / 3.0), size_ = mid(focus * tight * SPOT_LEAST * count), beams_ = mid(beams), cost = mid(0.58 * beams + 0.30 * shows(TRIADS / view.w));
     for (int k = -reach; k <= reach; k++) {
         float n = middle + float(k), d = line - (n + 0.5), s = abs(d);
         /* the raster runs on past the picture's edge, as a set's does behind its frame */
-        int row = 2 * int(clamp(n, 0.0, count - 1.0));
-        vec3 e = beam_at(was, along, row), tall = SPOT_LEAST * beam_at(was, along, row + 1) / max(e, vec3(0.000001));
+        int row = int(clamp(n, 0.0, count - 1.0));
+        mid3 e = mid3(beam_at(was, along, row)), tall = mid3(beam_at(was, along, row + int(count))) / max(e, mid3(0.0001));
         /* the spot over this pixel's own height too, its area kept: half the width is half the line and twice the peak */
-        tall = clamp(tall, 0.9 * SPOT_LEAST, 3.0 * SPOT_LEAST) * focus * tight * count;
-        vec3 narrow = inversesqrt(tall * tall + half_pixel * half_pixel / 3.0);
-        vec3 beam = lines_light(e, d, narrow, room);
-        e = one_share(e, room, 0.58 * beams + 0.30 * shows(TRIADS / view.w));
-        float blend = s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0;
-        lit += e * mix(vec3(blend), beam, beams);
+        tall = clamp(tall, mid(0.9), mid(3.0)) * size_;
+        mid3 narrow = inversesqrt(tall * tall + thin);
+        mid3 beam = lines_light(e, mid(d), narrow, room);
+        e = one_share(e, room, cost);
+        mid blend = mid(s < 0.5 ? 0.75 - s * s : s < 1.5 ? 0.5 * (1.5 - s) * (1.5 - s) : 0.0);
+        lit += e * mix(mid3(blend), beam, beams_);
     }
     float row = view.w / 224.0;
     if (u.f[1].y <= 300.0)
         row = view.w / u.f[1].y;
     /* what the glass brings is seen by the phosphor it lands on, each gun's by its own; the matrix between takes it. It is dim, so
        it lights the middle of each slot alone, and nothing brighter beside it hides that */
-    vec3 pattern = slots(vec2(on_mask.x - 0.5 * view.z, on_mask.y), (lit + glow) * above / (room + glow), view.w, row, above);
-    vec3 light = lit * (1.0 + pattern) + glow * max(1.0 + GLOW_SHOWS * pattern, 0.0);
+    mid3 pattern = slots(vec2(on_mask.x - 0.5 * view.z, on_mask.y), (lit + glow) * mid(above) / (room + glow), view.w, row, above);
+    vec3 light = vec3(lit * (mid(1.0) + pattern) + glow * max(mid(1.0) + mid(GLOW_SHOWS) * pattern, mid(0.0)));
     return to_voltage(min(light, above));
 }
 
@@ -211,16 +206,17 @@ void main()
     }
     float above = max(u.f[6].x, 1.0);        /* the brightest light the window can show, of its white */
     vec3 shown;
+    mid3 glow = mid3(through_glass(at / view.zw));
     if (u.f[5].z < 0.5) {
-        shown = tube(false, at, view, above);
+        shown = tube(false, at, view, above, glow);
     } else {
         float reached = at.y / view.w, most = shone(to_voltage(vec3(min(above, BURST)))).r;
         vec3 sum = vec3(0.0);
         if (u.f[5].y > reached)
-            sum = burst(tube(false, at, view, above), most, reached);
+            sum = burst(tube(false, at, view, above, glow), most, reached);
         if (u.f[5].x < reached) {
             /* and what the crossing before still gives; the one before that too, where this refresh began in it */
-            vec3 v = tube(true, at, view, above);
+            vec3 v = tube(true, at, view, above, glow);
             sum += burst(v, most, reached - 1.0) + burst(v, most, reached - 2.0);
         }
         shown = to_shine(min(sum, shone(to_voltage(vec3(above)))));

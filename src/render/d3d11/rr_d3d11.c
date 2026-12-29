@@ -771,11 +771,11 @@ int rr_open(void)
     if (!programs_make())
         return open_failed("no program could be compiled");
     {
-        /* s2-s12, as Direct3D 12's static samplers: s3, s4 and s8-s10 filtered and anisotropic, s3 and s8 repeating, s4, s9
-           and s10 transparent outside the texture; the rest (s11 and s12 too) at texels, level 0 alone */
+        /* s2-s12, as Direct3D 12's static samplers: s3, s4 and s8-s11 filtered and anisotropic, s3 and s8 repeating, s4 and
+           s9-s11 transparent outside the texture; the rest (s12 too) at texels, level 0 alone */
         for (k = 0; k < SLOTS; k++) {
             D3D11_SAMPLER_DESC s;
-            int f = k == 1 || k == 2 || (k >= 6 && k < 9);
+            int f = k == 1 || k == 2 || (k >= 6 && k < 10);
             memset(&s, 0, sizeof s);
             s.Filter = f ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_POINT;
             s.MaxAnisotropy = f ? 16 : 1;
@@ -1501,7 +1501,8 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             }
             to->fresh[layer] = 0;
         }
-        for (i = ps->first; i < ps->first + ps->count; i++) {
+        /* what is seen only round the picture, where the picture fills the window: cleared and no more */
+        for (i = ps->first; i < ps->first + ps->count && !(ps->round && vx <= 0 && vy <= 0 && vx + vw >= tw && vy + vh >= th); i++) {
             const rr_cmd *c = &f->cmds[i];
             const Pipe *pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1, own);
             D3D11_VIEWPORT vp;
@@ -1511,7 +1512,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             if (!pl || !c->vertices || !c->instances)
                 continue;
             vp.TopLeftX = view ? (FLOAT)vx : 0.0f;
-            vp.TopLeftY = view ? (FLOAT)vy : 0.0f;
+            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)ps->down;
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
             vp.Height = view ? (FLOAT)vh : (FLOAT)th;
             vp.MinDepth = 0;

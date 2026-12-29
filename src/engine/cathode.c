@@ -10,15 +10,22 @@
 
 static rr_frame *F;             /* the picture being drawn (plan) */
 static const eng_picture *P;
-static int on_dots, on_points;  /* it is a texel a dot; or its raster is of single texels, many to a dot */
+static int on_dots, on_points;  /* its lines are a texel a dot; it is drawn on a raster of single texels, many to a dot one way or both */
 
 /* its light targets: the lines, the same with a layer on every other dot evened out, the guns' drive, what the beam left on the
    phosphor in this picture and the one before (they change places), the drive a texel a dot, the glass's spread along the lines
-   and down them too, all the glass gives back (two also), and where the picture is finer than its dots */
-enum { LINES, VEIL, DRIVE, PHOSPHOR, NEAR = PHOSPHOR + 2, ACROSS, SPREAD, GLASS, FINER = GLASS + 2 };
+   and down them too, all the glass gives back (two also), where the picture is finer than its dots, and what is looked at for
+   dithers: the dots, the wave of every other one, how much of one each is in, and what the trap made of them where the picture has edges between dots.
+   Then
+   the drive with what the game lays over it, and in place of the last from which dots of a line of whole ones that is reached */
+enum { LINES, VEIL, DRIVE, PHOSPHOR, NEAR = PHOSPHOR + 2, ACROSS, SPREAD, GLASS, FINER = GLASS + 2, WEAVE, WAVE, RAN, LAID, WOVEN, LAID_NEAR = RAN };
 #define LIGHT_OF(k) (RR_TEX_LIGHT0 - (k))
 enum { SAMPLES = 1920, LINES_MOST = 576 };      /* along a line, to a picture height; the most lines a set is given */
+enum { PARTS = 3 };             /* a dot is looked at in this many places where edges lie between dots: what is a third of one wide has one */
 enum { POINT_ROWS = 10 };       /* to a line, where the raster is of single texels: as there are samples to a dot along it */
+
+static int stretches;           /* the drawings of the scene that make up its lines, and how much of a line each is; 0: they are rows of one */
+static float part[ENG_STRETCHES];
 
 static int turn;                /* which of the two phosphor targets this picture draws */
 static int steady;              /* RR_STEADY: a supply without fault, for tests that compare pictures */
@@ -45,8 +52,12 @@ static struct {
     uint64_t was;               /* the update before's last hash */
 } scan;
 
+
+static struct { int there; uint64_t update, hash; } held;       /* the picture before (same_picture) */
+
 static void scan_reset(void)
 {
+    held.there = 0;
     memset(&scan, 0, sizeof scan);
     scan.wait = 600;
     scan.missed = eng_display_missed();
@@ -76,7 +87,7 @@ static void scan_watch(void)
     uint64_t h;
     if (scan.glides)
         return;
-    h = scene_hash();
+    h = held.hash;
     if (update == scan.update) {
         scan.repeated = 1;
         scan.differed |= h != scan.hash;
@@ -96,6 +107,18 @@ static void scan_watch(void)
         scan.update = update;
     }
     scan.hash = h;
+}
+
+/* Whether the picture is the very one before it: the same update's, drawn the same way, with nothing new in any texture. It is
+   on the tube already, and a set would not draw it twice either. */
+static int same_picture(void)
+{
+    const uint64_t update = eng_shader_time()->update, h = scene_hash();
+    const int same = held.there && update == held.update && h == held.hash && F->ntexops == 0;
+    held.there = 1;
+    held.update = update;
+    held.hash = h;
+    return same;
 }
 
 /* moves the beam on by a refresh; 1 if it starts a new picture, as every refresh does while it does not scan */
@@ -160,7 +183,7 @@ static int scan_step(void)
     return 1;
 }
 
-typedef struct { int wide, dots, lines; float units[2], seconds; int kept; } Tube;     /* wide: samples along a line; dots: the picture's own; units: the picture's, across and down */
+typedef struct { int wide, dots, lines; float units[2], seconds; int kept, sampled; } Tube;     /* wide: samples along a line; dots: the picture's own; units: the picture's, across and down; sampled: the glass has the dots' light from the raster's */
 
 /* a pass of the tube's, into light target `light` of w x h, or into the window (light < 0) */
 static rr_uniform *tube_pass(const Tube *t, int program, int light, int w, int h, const int32_t tex[3], int32_t other)
@@ -184,6 +207,7 @@ static void tube_glass(const Tube *t, int step, int light, int32_t from, int32_t
 {
     const int32_t tex[3] = { from, from, before };
     rr_uniform *u = tube_pass(t, RR_CATHODE_GLASS, light, t->dots, t->lines, tex, near);
+    u->f[4][0] = (float)!t->sampled;
     u->f[3][0] = wide;
     u->f[3][1] = (float)down;
     u->f[3][2] = (float)step;
@@ -228,26 +252,34 @@ static void tube_size(Tube *t)
     t->dots = t->dots < 16 ? 16 : t->dots > t->wide ? t->wide : t->dots;
 }
 
-/* How this picture is sent to the beam: a texel a dot where every layer is on whole ones and nothing finer lies over it. Else on
-   a raster of ten samples to a dot, so that a dot lies as near where it is. The beam takes either the same way (gun.frag), so a
+/* How this picture is sent to the beam: a texel a dot where every layer is on whole ones. Else on
+   a raster of ten samples to a dot, so that a dot lies as near where it is, and only the way that something is between dots:
+   what moves along the rows needs no more of those, and what moves down them no more samples in each. The beam takes either the same way (gun.frag), so a
    scene that scrolls may go from one to the other at any picture. */
 static void plan(rr_frame *f, const eng_picture *p)
 {
     Tube t;
+    int ways, rows;
     F = f;
     P = p;
-    on_dots = P->h <= LINES_MOST && eng_scene_dots();
-    on_points = !on_dots && P->h <= 300 && eng_scene_points();
+    ways = P->h <= LINES_MOST ? eng_scene_between() : 3;
+    on_points = ways && P->h <= 300 && eng_scene_points();
+    on_dots = !ways || (on_points && ways == 2);
     tube_size(&t);
-    if (on_dots)
+    if (!ways)
         eng_scene_dots_only();
-    eng_scene_raster(t.wide, t.lines * (on_points ? POINT_ROWS : t.lines > 300 ? 2 : 4), on_points);
+    rows = !on_points ? t.lines > 300 ? 2 : 4 : ways & 2 ? POINT_ROWS : 1;
+    eng_scene_raster(on_dots ? P->w : t.wide, t.lines * rows, on_points);
+    stretches = on_points && t.lines == P->h ? eng_scene_stretches(part) : 0;
+    if (stretches)
+        eng_scene_raster(on_dots ? P->w : t.wide, t.lines, on_points);
 }
 
 /* the scene is drawn: the beam, the phosphor and the glass */
 static void show(rr_frame *f, const eng_picture *p)
 {
     Tube t;
+    const int again = same_picture();
     int fresh = scan_step(), now, before;
     const double at = eng_shader_time()->at;
     rr_uniform *u;
@@ -256,6 +288,8 @@ static void show(rr_frame *f, const eng_picture *p)
 
     tube_size(&t);
     t.kept = shape[0] == t.wide && shape[1] == t.lines && shape[2] == t.dots;
+    if (again && !scan.on)
+        fresh = 0;
     if (!t.kept)
         fresh = first = 1;
     else if (fresh)
@@ -277,29 +311,48 @@ static void show(rr_frame *f, const eng_picture *p)
 
     eng_scene_divert(fresh);
     if (fresh) {
-        const int32_t picture[3] = { eng_scene_picture() };
+        const int32_t picture[3] = { eng_scene_picture(0), stretches > 1 ? eng_scene_picture(1) : 0, stretches > 2 ? eng_scene_picture(2) : 0 };
         eng_behind behind;
         int even = t.lines == P->h && eng_scene_behind(on_dots ? P->w : on_points ? t.wide : 4 * P->w, &behind);
         const int32_t finer = on_dots ? 0 : eng_scene_finer(FINER, t.wide, t.lines);
         const int across = on_dots ? t.dots : t.wide;
-        int32_t lines[3], drive[3], dots;
-        u = tube_pass(&t, RR_CATHODE_LINES, LINES, across, t.lines, picture, 0);
+        int32_t drive[3], dots, over = 0, reached = 0;
+        u = tube_pass(&t, RR_CATHODE_LINES, LINES, across, t.lines, picture, stretches > 3 ? eng_scene_picture(3) : 0);
         u->f[3][0] = (float)on_points;
+        u->f[3][1] = (float)stretches;
+        memcpy(u->f[5], part, sizeof part);
         if (even) {
             const int32_t veil[3] = { LIGHT_OF(LINES), behind.who, behind.under };
             u = tube_pass(&t, RR_CATHODE_VEIL, VEIL, across, t.lines, veil, behind.behind);
             u->f[3][0] = (float)(finer != 0);
             F->cmds[F->ncmds - 1].tex[10] = finer;
         }
-        lines[0] = lines[1] = LIGHT_OF(even ? VEIL : LINES);
-        lines[2] = finer;
-        u = tube_pass(&t, on_dots ? RR_CATHODE_DOTS : RR_CATHODE_VIDEO, DRIVE, across, t.lines, lines, 0);
-        u->f[3][0] = (float)(finer != 0);
-        drive[0] = drive[1] = LIGHT_OF(DRIVE);
-        drive[2] = 0;
-        tube_pass(&t, RR_CATHODE_GUN, PHOSPHOR + now, t.wide, 2 * t.lines, drive, LIGHT_OF(PHOSPHOR + before));
-        dots = LIGHT_OF(DRIVE);
-        if (!on_dots) {
+        {
+            const int parts = on_dots ? 1 : PARTS, grid = on_dots ? t.dots : PARTS * (int)(t.units[0] + 0.5f);
+            const int32_t lit = LIGHT_OF(even ? VEIL : LINES), weave[3] = { lit }, wave[3] = { LIGHT_OF(WEAVE) }, count[3] = { LIGHT_OF(WEAVE), LIGHT_OF(WAVE) }, trap[3] = { LIGHT_OF(WEAVE), LIGHT_OF(WAVE), LIGHT_OF(WOVEN) };
+            const int32_t lay[3] = { lit, LIGHT_OF(WEAVE), finer };
+            tube_pass(&t, RR_CATHODE_WEAVE, WEAVE, grid, t.lines, weave, 0)->f[3][0] = (float)parts;
+            tube_pass(&t, RR_CATHODE_WAVE, WAVE, grid, t.lines, wave, 0)->f[3][0] = (float)parts;
+            tube_pass(&t, RR_CATHODE_WOVEN, WOVEN, grid, t.lines, count, 0)->f[3][0] = (float)parts;
+            tube_pass(&t, RR_CATHODE_DOTS, on_dots ? DRIVE : RAN, grid, t.lines, trap, 0)->f[3][0] = (float)parts;
+            if (!on_dots)
+                tube_pass(&t, RR_CATHODE_VIDEO, DRIVE, t.wide, t.lines, lay, LIGHT_OF(RAN))->f[3][0] = (float)(finer != 0);
+        }
+        if ((over = eng_scene_over(t.wide, t.lines * (t.lines > 300 ? 2 : POINT_ROWS)))) {
+            const int32_t lay[3] = { over, 0, over }, mark[3] = { LIGHT_OF(LAID), LIGHT_OF(LAID) };
+            tube_pass(&t, RR_CATHODE_LAID, LAID, t.wide, t.lines, lay, LIGHT_OF(DRIVE));
+            if (on_dots) {
+                tube_pass(&t, RR_CATHODE_LAID, LAID_NEAR, t.dots, t.lines, mark, 0)->f[3][0] = 1.0f;
+                reached = LIGHT_OF(LAID_NEAR);
+            }
+        }
+        drive[0] = LIGHT_OF(DRIVE);
+        drive[1] = over ? LIGHT_OF(LAID) : LIGHT_OF(DRIVE);
+        drive[2] = reached;
+        tube_pass(&t, RR_CATHODE_GUN, PHOSPHOR + now, t.wide, 2 * t.lines, drive, LIGHT_OF(PHOSPHOR + before))->f[3][0] = (float)(over != 0);
+        dots = drive[1];
+        t.sampled = !on_dots || over;
+        if (t.sampled) {
             tube_glass(&t, GLASS_DOTS, NEAR, dots, 0, 0, 0.0f, 0);
             dots = LIGHT_OF(NEAR);
         }

@@ -22,7 +22,7 @@ have_dxc=1
 command -v "$DXC" >/dev/null || have_dxc=
 [ -n "$have_dxc" ] || echo "shaders/build.sh: warning: dxc is not installed: $here/../d3d12/rr_dxil.h is left as it was, out of date" >&2
 # in rr.h's order: the engine's programs (engine/shaders/programs.h), then the renderer's own, then the engine's later ones
-programs="$engine/fill $engine/tiles $engine/blocks $engine/mode7 $engine/sprites $engine/image $engine/list $engine/lines $engine/field $engine/plane $engine/tint $engine/overlay $engine/placed $engine/tiles_solid $engine/sprites_solid $engine/sprites_p2 $engine/sprites_solid_p2 $engine/list_mesh $engine/straight $here/show $here/mips $here/mips_layer $engine/image_dots $cathode/lines $cathode/video $cathode/gun $cathode/glass $cathode/screen $here/show_peel $cathode/veil $cathode/dots"
+programs="$engine/fill $engine/tiles $engine/blocks $engine/mode7 $engine/sprites $engine/image $engine/list $engine/lines $engine/field $engine/plane $engine/tint $engine/overlay $engine/placed $engine/tiles_solid $engine/sprites_solid $engine/sprites_p2 $engine/sprites_solid_p2 $engine/list_mesh $engine/straight $here/show $here/mips $here/mips_layer $engine/image_dots $cathode/lines $cathode/video $cathode/gun $cathode/glass $cathode/screen $here/show_peel $cathode/veil $cathode/dots $cathode/weave $cathode/wave $cathode/laid $cathode/woven"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 spv=$here/../vulkan/rr_spv.h
@@ -49,7 +49,9 @@ for p in $programs; do
     glslangValidator -V $d -I"$engine" --vn "$v" -o "$tmp/$v.h" "$src" > /dev/null
     glslangValidator -V $d -I"$engine" -o "$tmp/$v.spv" "$src" > /dev/null
     sed -n '/^const uint32_t/,$p' "$tmp/$v.h" | sed 's/^const/static const/' >> "$spv"
-    spirv-cross "$tmp/$v.spv" --msl --msl-version 20100 --msl-decoration-binding > "$tmp/$v.metal"
+    # Metal's with 16-bit numbers where a program says they do (cathode.glsl mid), which Apple's GPUs work faster in
+    glslangValidator -V $d -DHALVES -I"$engine" -o "$tmp/$v.half" "$src" > /dev/null
+    spirv-cross "$tmp/$v.half" --msl --msl-version 20100 --msl-decoration-binding > "$tmp/$v.metal"
     (cd "$tmp" && printf '\0' >> "$v.metal" && cp "$v.metal" "$v" && xxd -i "$v") | sed 's/^unsigned char/static const char/; s/^unsigned int.*$//' >> "$msl"
     spirv-cross "$tmp/$v.spv" --hlsl --shader-model 50 > "$tmp/$v.hlsl50"
     (cd "$tmp" && printf '\0' >> "$v.hlsl50" && cp "$v.hlsl50" "$v" && xxd -i "$v") | sed 's/^unsigned char/static const char/; s/^unsigned int.*$//' >> "$hlsl"
