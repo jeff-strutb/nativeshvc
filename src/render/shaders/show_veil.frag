@@ -49,13 +49,15 @@ void main()
         about += w * cover;
     }
     float evens = clamp((gap ? -1.0 : 1.0) * (band - about * skew / sum) / sum, 0.0, 0.5);
-    vec3 other;
     if (gap) {
+        /* The layer beside a gap may be of two colours, as a letter's edge and the shadow of the letter before it are. What a
+           set runs together is what stands out from the dots on both sides (show_dots): a dark gap beside a dark shadow does
+           not, however bright the stroke past it, and stays dark. */
         float dot_wide = float(size.x) / u.f[1].x;
         int l = clamp(int(float(p.x) + 0.5 - dot_wide), 0, size.x - 1), r = clamp(int(float(p.x) + 0.5 + dot_wide), 0, size.x - 1);
-        other = 0.5 * (texelFetch(lines, ivec2(l, p.y), 0).rgb + texelFetch(lines, ivec2(r, p.y), 0).rgb);
+        vec3 left_ = here - texelFetch(lines, ivec2(l, p.y), 0).rgb, right_ = here - texelFetch(lines, ivec2(r, p.y), 0).rgb;
+        result.rgb = here - evens * (max(min(left_, right_), 0.0) + min(max(left_, right_), 0.0));
     } else {
-        other = to_light(texelFetch(behind, at, 0).rgb);
+        result.rgb = mix(here, to_light(texelFetch(behind, at, 0).rgb), evens);
     }
-    result.rgb = mix(here, other, evens);
 }

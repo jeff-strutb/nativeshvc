@@ -1,4 +1,4 @@
-/* Run with --headless --updates 70, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
+/* Run with --headless --updates 80, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
    drawn on every other dot is see-through and what lies behind it stays as sharp as with nothing before it, whether the layer is
    of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
    RR_SAY=1 prints every number. */
@@ -7,11 +7,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, BETWEEN, CARDS };
-static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "between" };
+enum { BARE, BARE_MATHS, TILES, SPRITES, WINDOW, MATHS, CROPPED, COLUMNS, LETTERS, SHADOWED, SHADOWED_BETWEEN, BETWEEN, CARDS };
+static const char *const names[CARDS] = { "bare", "bare+", "tiles", "sprites", "window", "maths", "cropped", "columns", "letters", "shadowed", "shadowed, between", "between" };
 enum { HELD = 6 };
 static nshvc_tiles tiles;
-static nshvc_map behind, veil, columns, letters, plain;
+static nshvc_map behind, veil, columns, letters, shadowed, plain;
 static int drawn, read_so_far, w, h, say, failed;
 
 static void require(int ok, const char *card, const char *what, double got)
@@ -36,7 +36,7 @@ static nshvc_map all_of(uint16_t tile)
 
 static void init(void)
 {
-    static uint8_t t[5][64];
+    static uint8_t t[6][64];
     const uint16_t colours[4] = { 0, 0x7fff, 0, 0x294a };
     say = getenv("RR_SAY") != NULL;
     for (int k = 0; k < 64; ++k) {
@@ -45,10 +45,11 @@ static void init(void)
         t[2][k] = (x + y) & 1 ? 2 : 0;      /* a black shadow on every other dot */
         t[3][k] = x & 1 ? 2 : 0;            /* and in columns */
         t[4][k] = x == 3 ? 1 : 0;           /* a letter's stroke */
+        t[5][k] = (x & 3) < 2 ? 1 : (x & 3) == 2 ? 2 : 0;       /* strokes two dots wide, each with its shadow, and a clear dot */
     }
-    tiles = nshvc_tiles_create(4, 5, 1);
-    nshvc_tiles_write(tiles, 0, t, 5, NSHVC_TILES_PACKED);
-    behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), plain = all_of(0);
+    tiles = nshvc_tiles_create(4, 6, 1);
+    nshvc_tiles_write(tiles, 0, t, 6, NSHVC_TILES_PACKED);
+    behind = all_of(1), veil = all_of(2), columns = all_of(3), letters = all_of(4), shadowed = all_of(5), plain = all_of(0);
     nshvc_palette_write(0, 4, colours);
     nshvc_palette_write(128, 4, colours);
 }
@@ -69,10 +70,11 @@ static void draw(float between)
         screen.show_left = 32, screen.show_right = 224;
     nshvc_screen_set(&screen);
     nshvc_mode_set(1, 0, 0);
-    l.map = c == LETTERS ? plain : behind;
+    l.map = c >= LETTERS && c <= SHADOWED_BETWEEN ? plain : behind;
     nshvc_layer_set(1, &l);
-    l.map = c == BARE || c == BARE_MATHS || c == SPRITES ? plain : c == COLUMNS ? columns : c == LETTERS ? letters : veil;
-    if (c == BETWEEN)
+    l.map = c == BARE || c == BARE_MATHS || c == SPRITES ? plain : c == COLUMNS ? columns : c == LETTERS ? letters :
+            c == SHADOWED || c == SHADOWED_BETWEEN ? shadowed : veil;
+    if (c == BETWEEN || c == SHADOWED_BETWEEN)
         l.scroll_x_sub = 1;
     nshvc_layer_set(0, &l);
     if (c == WINDOW) {
@@ -141,6 +143,14 @@ static void update(const nshvc_input *in)
         for (int x = w / 4; x < w * 3 / 4; ++x)
             most = fmax(most, pow((p[(int)(112.5 * h / 224) * w + x] >> 8 & 255) / 255.0, 2.2));
         require(most > 0.55, names[c], "a letter's stroke, of white", most);
+    } else if (c == SHADOWED || c == SHADOWED_BETWEEN) {
+        /* the clear dot between a shadow and the next stroke stays as dark as the shadow: it is no gap in a dither */
+        double at[4] = { 0 };
+        for (int k = 64; k < 192; ++k)
+            for (int side = -1; side < 2; side += 2)        /* either side of the dot's middle, so that a dot of two pixels counts whole */
+                at[k & 3] += pow((p[(int)(112.5 * h / 224) * w + (int)((k + 0.5 + side * 0.1) * w / 256)] >> 8 & 255) / 255.0, 2.2) / 64;
+        require(fabs(at[3] - at[2]) < 0.03, names[c], "light of a clear dot, less its shadow's", at[3] - at[2]);
+        require(at[3] < 0.16, names[c], "light of a clear dot between strokes", at[3]);
     } else {
         const double *b = bare[c == MATHS];
         if (c == TILES)

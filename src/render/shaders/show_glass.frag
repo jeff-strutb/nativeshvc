@@ -15,7 +15,7 @@ layout(binding = 11) uniform sampler2D near;
    nearer than 1.75 thicknesses of the glass from where it left: a faint ring round a bright spot, sharp inside and
    fading outward as the way gets longer and the tinted glass takes more. */
 const float THICK = 0.025;          /* a 12 mm face on a 480 mm picture */
-const float RING = 0.2;             /* of the far light: no more, or what is dark or coloured beside white pales */
+const float RING = 0.05;             /* of the far light: no more, or the black round a page of writing turns grey, and what is coloured beside white pales */
 const int TAPS = 48;
 
 void main()
