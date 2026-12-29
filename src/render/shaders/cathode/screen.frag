@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D picture;
 layout(binding = 3) uniform sampler2D phosphor;     /* filtered: along the line only, read at a line's middle */
 layout(binding = 4) uniform sampler2D glass;        /* filtered */
@@ -45,7 +45,7 @@ vec3 slots(vec2 at, vec3 lit, float height, float row, float above)
     return (DEPTH + 0.07 * min(above - 1.0, 2.0)) * (bars + ends + bridges);
 }
 
-/* row n of what the beam left (show_gun), at `along` it: a line's light in its even row, that light times the spot's height in the
+/* row n of what the beam left (gun.frag), at `along` it: a line's light in its even row, that light times the spot's height in the
    odd one after it */
 vec3 beam_at(bool was, float along, int n)
 {

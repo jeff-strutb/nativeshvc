@@ -96,7 +96,7 @@ void sharp_at(vec2 t, vec2 span, out ivec2 k, out vec2 w)
 }
 
 /* the same, the pixel's span in texels from t itself; or none, and the pixel is the one texel at its centre, where the draw is
-   for the display filter's raster (u.i[7].y 1: compose.c tube_raster), which has a hundred such pixels to a dot and adds
+   for a picture shader's raster (u.i[7].y 1: compose.c eng_scene_raster), which has a hundred such pixels to a dot and adds
    them up as light. Mode 7 has another use for that word, and does not come here */
 void sharp(vec2 t, out ivec2 k, out vec2 w)
 {

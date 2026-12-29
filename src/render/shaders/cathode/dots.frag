@@ -1,13 +1,13 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D dots;     /* the light of each dot the console sends */
 
 /* What each dot drives the guns with, a texel a dot: nothing is enlarged and nothing is blurred. The beam's shape comes after
-   (show_gun, show_tube).
+   (gun.frag, screen.frag).
 
    What is left alternating every other dot, the two colours of one layer's own dither, runs together as a set's trap and comb
-   make it (show_video, and tube.glsl combed, say how): on the dots themselves it is their own two halves, exactly. */
+   make it (video.frag, and cathode.glsl combed, say how): on the dots themselves it is their own two halves, exactly. */
 vec3 at_dot(int x, int y)
 {
     return texelFetch(dots, clamp(ivec2(x, y), ivec2(0), textureSize(dots, 0) - 1), 0).rgb;

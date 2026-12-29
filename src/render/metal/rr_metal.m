@@ -354,7 +354,8 @@ static MTLPixelFormat kind_format(int kind)
     return kind == KIND_INDEX ? MTLPixelFormatR8Uint : kind == KIND_INDEX32 ? MTLPixelFormatR32Uint : kind == KIND_LIGHT ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
 }
 
-/* the window of the frame being encoded is of floats (rr_window.h rr_glow): the pass and the pipeline of show_tube, the one
+/* the window of the frame being encoded is of floats (rr_window.h rr_glow): the pass and the pipeline of a
+   picture shader's last program, the one
    program ever drawn into such a window */
 static int win_wide;
 static MTLPixelFormat window_format(void) { return win_wide ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm; }
@@ -371,7 +372,7 @@ static void blend_of(MTLRenderPipelineColorAttachmentDescriptor *a, int blend, i
 
 static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples)
 {
-    int glows = win_wide && kind == KIND_SCREEN && c->program == RR_TUBE_SCREEN;
+    int glows = win_wide && kind == KIND_SCREEN && rr_picture_shader_last(c->program);
     NSNumber *key = @((uint64_t)c->program | (uint64_t)c->shader << 8 | (uint64_t)c->blend << 24 | (uint64_t)kind << 32 | (uint64_t)glows << 39 |
                       (uint64_t)samples << 40);
     id found = pipes[key];
@@ -704,7 +705,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         e = [cb renderCommandEncoderWithDescriptor:rp];
         for (i = ps->first; i < ps->first + ps->count; i++) {
             const rr_cmd *c = &f->cmds[i];
-            size_t block = again && c->program == RR_TUBE_SCREEN ? f->nuniforms : c->uniform;    /* read, it is not wide */
+            size_t block = again && rr_picture_shader_last(c->program) ? f->nuniforms : c->uniform;    /* read, it is not wide */
             id<MTLRenderPipelineState> pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1);
             MTLViewport vp;
             MTLScissorRect scr = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
@@ -998,10 +999,10 @@ int rr_draw(rr_frame *f)
                 u.f[0][1] = (float)th;
                 u.f[0][2] = (float)samples;
                 u.f[0][3] = 0.0f;               /* the orientation code (rr.h): clip y up, not turned */
-                rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
                 memcpy((char *)[ubuf contents] + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-                if (f->cmds[i].program == RR_TUBE_SCREEN) {
-                    rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
+                if (rr_picture_shader_last(f->cmds[i].program)) {
+                    rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
                     memcpy((char *)[ubuf contents] + f->nuniforms * 256, &u, sizeof u);
                 }
             }

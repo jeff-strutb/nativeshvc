@@ -114,7 +114,7 @@ static uint32_t family;
 static VkFormat depth_format;
 static int have_d32;                    /* a 32-bit float depth attachment (rr_depth_own) */
 /* an NVIDIA GPU. On a GTX 1080 Ti (driver 582.28) a pass that cleared a one-sample depth and stencil, drew nothing and let
-   them go wrote past the end of their memory, and the GPU was lost: the display filter's surround, every picture. That pass
+   them go wrote past the end of their memory, and the GPU was lost: Cathode's surround, every picture. That pass
    has no depth now (flat_pass). In those that need one it is kept after the pass, with which that GPU ran on too */
 static int nvidia;
 #define VENDOR_NVIDIA 0x10DE
@@ -1324,7 +1324,7 @@ int rr_open(void)
     ii.enabledExtensionCount = windowed && iext[1] ? 2 : 0;
 #if defined(_WIN32)
     if (windowed) {
-        /* colour spaces past sRGB, for the display filter on a display that can go above white (host_display_light: Windows') */
+        /* colour spaces past sRGB, for a picture shader on a display that can go above white (host_display_light: Windows') */
         PFN_vkEnumerateInstanceExtensionProperties list =
             (PFN_vkEnumerateInstanceExtensionProperties)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceExtensionProperties");
         uint32_t ne = 0;
@@ -2079,8 +2079,8 @@ static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mir
             u.f[0][1] = (float)(wsized ? oh : th);
             u.f[0][2] = (float)samples;
             u.f[0][3] = (float)(1 | (wsized ? turns << 1 | mirror << 3 : 0));
-            rr_tube(&u, &f->cmds[i], aspect, ow, oh, 1 | turns << 1 | mirror << 3, glow);
-            if (again && only_window && f->cmds[i].program == RR_TUBE_SCREEN) {
+            rr_place(&u, &f->cmds[i], aspect, ow, oh, 1 | turns << 1 | mirror << 3, glow);
+            if (again && only_window && rr_picture_shader_last(f->cmds[i].program)) {
                 /* the picture it shows round the tube was drawn turned, and is not drawn again */
                 u.i[6][3] = 1 | was_turns << 1 | was_mirror << 3;
             }

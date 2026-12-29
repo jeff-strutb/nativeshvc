@@ -12,6 +12,8 @@ set -e
 cd "$(dirname "$0")"
 here=$(pwd)
 engine=$here/../../engine/shaders
+# the picture shaders, a directory each
+cathode=$here/cathode
 if [ -z "$DXC" ] && ! command -v dxc >/dev/null && [ -x "$here/../../../build/tools/dxc/bin/dxc" ]; then
   DXC=$here/../../../build/tools/dxc/bin/dxc
 fi
@@ -20,7 +22,7 @@ have_dxc=1
 command -v "$DXC" >/dev/null || have_dxc=
 [ -n "$have_dxc" ] || echo "shaders/build.sh: warning: dxc is not installed: $here/../d3d12/rr_dxil.h is left as it was, out of date" >&2
 # in rr.h's order: the engine's programs (engine/shaders/programs.h), then the renderer's own, then the engine's later ones
-programs="$engine/fill $engine/tiles $engine/blocks $engine/mode7 $engine/sprites $engine/image $engine/list $engine/lines $engine/field $engine/plane $engine/tint $engine/overlay $engine/placed $engine/tiles_solid $engine/sprites_solid $engine/sprites_p2 $engine/sprites_solid_p2 $engine/list_mesh $engine/straight $here/show $here/mips $here/mips_layer $engine/image_dots $here/show_lines $here/show_video $here/show_gun $here/show_glass $here/show_tube $here/show_peel $here/show_veil $here/show_dots"
+programs="$engine/fill $engine/tiles $engine/blocks $engine/mode7 $engine/sprites $engine/image $engine/list $engine/lines $engine/field $engine/plane $engine/tint $engine/overlay $engine/placed $engine/tiles_solid $engine/sprites_solid $engine/sprites_p2 $engine/sprites_solid_p2 $engine/list_mesh $engine/straight $here/show $here/mips $here/mips_layer $engine/image_dots $cathode/lines $cathode/video $cathode/gun $cathode/glass $cathode/screen $here/show_peel $cathode/veil $cathode/dots"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 spv=$here/../vulkan/rr_spv.h
@@ -34,10 +36,13 @@ echo "/* rr_hlsl.h: the HLSL (shader model 5.0) of the renderer's programs, writ
 n=0
 for p in $programs; do
   name=$(basename "$p")
+  case $p in "$cathode"/*) name=cathode/$name ;; esac
   for st in vert frag; do
     src=$p.$st
     # a program with no vertex stage of its own (tiles_solid, sprites_solid) shares its parent's, named before the first underscore
     [ -f "$src" ] || src=${p%%_*}.$st
+    # a picture shader's cover their target, as show does
+    [ -f "$src" ] || src=$here/show.$st
     s=vs; t=vs_6_0; d=
     [ $st = frag ] && { s=fs; t=ps_6_0; d=-DFRAG; }
     v=k_${n}_$s

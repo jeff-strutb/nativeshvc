@@ -60,8 +60,8 @@ on each platform.
 
   A draw's alpha is how much of a pixel it covers, kept as a whole number of the pixel's samples: exact for an edge, and
   for a see-through surface a step a sample (a quarter with 4 samples, an eighth with 8). There is no blended drawing.
-- **A television, when a game asks (6.37).** `nshvc_display_filter` shows the picture on a simulated consumer CRT: scanlines
-  whose width follows their brightness, a slot mask, phosphor and glass. The beam draws the scene's own dots, layer by layer,
+- **Picture shaders, when a game asks (6.41).** `nshvc_picture_shader_set` picks what the picture is shown through. The first is
+  **Cathode**, a simulated consumer CRT: scanlines whose width follows their brightness, a slot mask, phosphor and glass. The beam draws the scene's own dots, layer by layer,
   so it is the same at any window size, a layer drawn on every other dot is see-through over a sharp background, and flat
   colours keep their light and hue.
 - **Sound.** Voices, envelopes, noise, pitch modulation and echo by the SNES's rules and in its time, with the game's music
@@ -160,7 +160,7 @@ Build with `-DNSHVC_TESTS=ON`. Each check is made for one part of the engine; no
   `RR_SIZE=1024x896`).
 - `tests/scenes/list_place.c` checks a layer with both tiles and a draw list: which of them each line, or part of a line, has,
   and whether the list lies before a sprite or behind it (run at `RR_SIZE=256x224`).
-- `tests/scenes/crt.c`, `crt_look.c`, `crt_scan.c` and `crt_scroll.c` check the display filter: light, colour, dither, halo and
+- `tests/scenes/crt.c`, `crt_look.c`, `crt_scan.c` and `crt_scroll.c` check Cathode: light, colour, dither, halo and
   evenness in numbers, at any `RR_SIZE` and with `RR_HDR`, that a scanned picture adds up to the steady one, and that what
   scrolls between dots keeps its light and its place.
 - `tests/scenes/sound_native.py` runs `sound_native.c` and measures the native sound: tones as loud as the console's softening

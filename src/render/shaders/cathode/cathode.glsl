@@ -1,21 +1,20 @@
-/* tube.glsl: what the programs of the display filter share: a slot-mask
- * television, simulated in the order a real one works.
+/* cathode.glsl: what the programs of Cathode share, the picture shader that is
+ * a slot-mask television, simulated in the order a real one works.
  *
- *   show_lines   the scene as scanlines, turned from voltage to light: a
+ *   lines.frag   the scene as scanlines, turned from voltage to light: a
  *                texel a dot for one of whole dots, which is not enlarged at
  *                all, or the tube's own raster for anything finer
- *   show_peel    marks the dots that show a layer, so that a scene of tiles
- *                can be drawn again for what lies behind them
- *   show_veil    evens out a layer drawn on every other dot over that
- *   show_dots    the set's trap, for whole dots;
- *   show_video   the same for the raster
- *   show_gun     the beam along each line: the light each gun's spot lands,
+ *   veil.frag    evens out a layer drawn on every other dot over what lies
+ *                behind it (../show_peel.frag has the scene drawn for that)
+ *   dots.frag    the set's trap, for whole dots;
+ *   video.frag   the same for the raster
+ *   gun.frag     the beam along each line: the light each gun's spot lands,
  *                wider the harder it is driven, how tall that spot is, and
  *                the phosphor's last glow from the picture before
- *   show_glass   light spread inside the faceplate, in steps
- *   show_tube    the lines, the slots and the glass at the window's own pixels
+ *   glass.frag   light spread inside the faceplate, in steps
+ *   screen.frag  the lines, the slots and the glass at the window's own pixels
  *
- * All but show_tube work on the signal: their size is the raster's, the
+ * All but screen.frag work on the signal: their size is the raster's, the
  * dots' or the picture's shape's, never the window's, so the set is the same
  * set in any window. Only the last draws at the window's pixels, and each of
  * its patterns fades out as it nears what those pixels can hold.
@@ -24,15 +23,15 @@
  * are the documented ones (a Gaussian spot that grows with current, first and
  * second order phosphor decay, light trapped in the faceplate by total
  * internal reflection). Where a set's video would dull a colour the picture's
- * own is kept instead (show_video). The coefficients are estimates for a
+ * own is kept instead (video.frag). The coefficients are estimates for a
  * large, well kept consumer set: none was measured from one.
  *
  * Uniforms: f[1].xy the picture's units, f[1].z its scanlines; f[2].x
  * seconds since the picture before, f[2].y 1 when that one's phosphor is
  * there to read, f[2].z 1 for a supply without fault
  * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own; f[5] this refresh's part of the
- * beam's crossing and f[6] what the window can show, on show_tube alone, and
- * f[7] and i[6] the picture's place (rr_window.h rr_tube). */
+ * beam's crossing and f[6] what the window can show, on screen.frag alone, and
+ * f[7] and i[6] the picture's place (rr_window.h rr_place). */
 layout(std140, binding = 0) uniform D { vec4 f[8]; ivec4 i[8]; } u;
 layout(location = 0) out vec4 result;
 
@@ -105,7 +104,7 @@ vec3 left_after(vec3 n, float seconds)
 }
 
 const float WIDE = 0.00048;             /* the video amplifiers' band, as a standard deviation along the line */
-/* How far two dots beside each other run together (show_gun), a standard deviation along the line for each gun. The brighter the
+/* How far two dots beside each other run together (gun.frag), a standard deviation along the line for each gun. The brighter the
    brighter of the two, the larger the spot and the further it reaches; it grows gently, and by nothing else, so that no edge
    looks unlike the one beside it. The light of the two is only moved, evenly, across their boundary. */
 vec3 melts(vec3 a, vec3 b)
@@ -116,7 +115,7 @@ vec3 melts(vec3 a, vec3 b)
 
 /* The tube's high voltage. Its supply is regulated, but not at once: a picture suddenly brighter draws more current than it is
    ready for, and until it has made up for that the beam is slower: it bends further, so the raster grows, and it focuses worse,
-   so the spot does. Suddenly darker, the other way. show_glass keeps how far the supply is out, in parts of a white screen's
+   so the spot does. Suddenly darker, the other way. glass.frag keeps how far the supply is out, in parts of a white screen's
    whole load, in the alpha of its first texel, and the load itself in the next one's. What a set that was well kept leaves of
    a small change is nothing. */
 const float RECOVERS = 0.16;            /* seconds */
@@ -130,11 +129,11 @@ float supply_out(float kept) { return kept * smoothstep(0.02, 0.12, abs(kept)); 
 const float FLARE = 0.09;
 float flares(vec3 e) { float c = clamp(max(e.r, max(e.g, e.b)), 0.0, 1.0); return FLARE * 1.35 * c / (c + 0.35); }
 
-/* What of a point's light the glass puts elsewhere (show_glass) */
+/* What of a point's light the glass puts elsewhere (glass.frag) */
 const vec3 NEAR = vec3(0.028, 0.0264, 0.0296), FAR = vec3(0.012, 0.0111, 0.0129);     /* no more, or the black in and round small writing turns grey */
-vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and what is left where the beam put it (show_gun) */
+vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and what is left where the beam put it (gun.frag) */
 
-/* The trap (show_video, show_dots, show_veil): how far along the line it looks, a standard deviation: longer is narrower.
+/* The trap (video.frag, dots.frag, veil.frag): how far along the line it looks, a standard deviation: longer is narrower.
    A picture stretched wider is the same signal: it is as much wider on the screen. */
 const float RINGS = 0.016;
 const float DOT = 0.00521;              /* the widest dot a set is sent, a 256-dot line's at 4:3 */

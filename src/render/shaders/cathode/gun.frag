@@ -1,15 +1,15 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D dots;         /* f[4].x 1: the light of each dot, a texel a dot */
 layout(binding = 3) uniform sampler2D drive;        /* else the light of each of the raster's samples; filtered: read between two it is their mean */
 layout(binding = 11) uniform sampler2D before;      /* this pass's own, a picture ago */
 
 /* What the beam leaves along each line, straight from what the console sent: a row of the light that landed, and under it a row
    of that light times how tall the spot was that brought it (in SPOT_LEASTs), so that both can be read between two samples.
-   A line is worked out once here however many of the window's pixels it is tall (show_tube).
+   A line is worked out once here however many of the window's pixels it is tall (screen.frag).
 
-   Along the line two dots run together at their boundary by as much as their own light says (tube.glsl melts).
+   Along the line two dots run together at their boundary by as much as their own light says (cathode.glsl melts).
    Across it the spot has to be tall enough for white to come near
    to filling the gap to the next line within the brightness the window has. */
 vec3 edge(vec3 x)

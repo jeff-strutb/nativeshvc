@@ -1,14 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D lines;        /* the lines' light, some samples to a dot */
 layout(binding = 3) uniform sampler2D pairs;        /* the same, filtered: read between two samples it is their mean */
 layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here is sent finer than the picture's dots; there when f[3].x is 1 */
 
-/* For a scene with edges between dots (show_dots does the same for one of whole dots). All three guns pass about
+/* For a scene with edges between dots (dots.frag does the same for one of whole dots). All three guns pass about
    8 MHz (3 dB), as a good set's do from its component sockets: a narrower band
    for colour, which composite video and S-Video have, would dull every small
-   coloured thing. That is a Gaussian, and part of the beam's width along the line (show_gun).
+   coloured thing. That is a Gaussian, and part of the beam's width along the line (gun.frag).
 
    A composite set also has a trap, to keep the colour signal at 3.58 MHz out of
    the brightness, and it takes with it whatever detail alternates about as
@@ -17,7 +17,7 @@ layout(binding = 4) uniform sampler2D fine;         /* its alpha: how much here 
    for that: a narrow one, set to every other dot of the picture's own lines
    (2.7 MHz for 256 dots, 3.4 for 320) where a set's stands at the colour
    signal, and on all three guns alike so it mixes colours and never tints them.
-   A set's comb then says how much of that it may take (tube.glsl combed), and it
+   A set's comb then says how much of that it may take (cathode.glsl combed), and it
    is the same everywhere on the screen, whatever is drawn there. A letter's
    strokes are spread over many frequencies, so a narrow trap leaves them most
    of themselves: the narrower, the more, and the further into a striped area
@@ -44,7 +44,7 @@ vec3 stands(int x, int y, int step_)
     vec3 here = sample_(x, y), left = here - sample_(x - step_, y), right = here - sample_(x + step_, y);
     return 0.5 * (max(min(left, right), 0.0) + min(max(left, right), 0.0));
 }
-/* the wave of every other dot about a sample, by one sample a dot (show_dots) */
+/* the wave of every other dot about a sample, by one sample a dot (dots.frag) */
 vec3 wave_of(int x, int y, float dot_wide, float apart)
 {
     vec3 band = vec3(0.0), about = vec3(0.0);

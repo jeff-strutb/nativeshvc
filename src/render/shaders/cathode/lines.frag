@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D picture;
 
 vec3 pixel(ivec2 p) { return texelFetch(picture, clamp(p, ivec2(0), textureSize(picture, 0) - 1), 0).rgb; }

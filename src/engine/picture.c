@@ -1479,14 +1479,14 @@ static void build_lists(rr_frame *f)
     compose(f, &p);
 }
 
-/* ---- shades that go down the picture in steps, under the display filter or where the game asks for it ---- */
+/* ---- shades that go down the picture in steps, under a picture shader that wants it or where the game asks for it ---- */
 
-/* A console shades a window or a sky by adding to it a colour that goes by single steps of 32, so many lines each. The tube
-   shows each line for itself, and there such a step is as strong as the lines are, and reads as a beat between them. The
+/* A console shades a window or a sky by adding to it a colour that goes by single steps of 32, so many lines each. A television
+   (Cathode) shows each line for itself, and there such a step is as strong as the lines are, and reads as a beat between them. The
    shade meant is the one the steps stand for: a run of lines has its step in its middle, and where two runs meet the shade is
    halfway between theirs. So no line is more than half a step from what the game gave it. A change of more than one step is an
    edge, and stays one (more than nshvc_shades_smooth's, where the game has asked for that); a run with none beside it stays as
-   it is. Without the filter and without that call the picture is the game's own steps. */
+   it is. Without such a shader and without that call the picture is the game's own steps. */
 static int shades_most;         /* nshvc_shades_smooth's, 0 for none */
 void nshvc_shades_smooth(uint8_t most) { shades_most = most; }
 
@@ -1806,7 +1806,7 @@ static void build(rr_frame *f)
         rows[r].first = first;
         rows[r].count = cnt;
     }
-    sets = eng_tube_on() || shades_most ? shades_smooth(h, &nstates) : 0;
+    sets = eng_shader_smooths() || shades_most ? shades_smooth(h, &nstates) : 0;
 
     /* the palette's versions: a row of the palette texture each; past them (6.8) the pages of entries 256 on, once a game
        has any: the game's pages, then the copies line changes made. Only a page the game wrote since it was sent is

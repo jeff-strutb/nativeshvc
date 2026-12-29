@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D from;
 layout(binding = 3) uniform sampler2D round_;   /* the same, filtered */
 layout(binding = 4) uniform sampler2D before;    /* the sum's own, a picture ago: for the supply */
@@ -9,7 +9,7 @@ layout(binding = 11) uniform sampler2D near;
 /* Light spread in the glass, in steps. f[3].z says which:
    2     the light of each dot's place: the raster's samples in it, averaged
    0     one axis of a Gaussian, f[3].x its width; f[3].y: 0 along the lines, 1 down them
-   1     the sum, for show_tube to read with a cubic spline
+   1     the sum, for screen.frag to read with a cubic spline
    Near: light scattered in the phosphor powder and its aluminium backing, a dot or so: the spline is as wide as that.
    Far: light the faceplate's front reflects back at the phosphor. What meets it steeply mostly leaves; some is scattered on its
    way, and is the Gaussian. What meets it flatter than the critical angle, 41 degrees for glass, all comes back, and lands no
@@ -19,7 +19,7 @@ const float THICK = 0.025;          /* a 12 mm face on a 480 mm picture */
 const float RING = 0.10;             /* of the far light: no more, or the black round a page of writing turns grey, and what is coloured beside white pales */
 const int TAPS = 48;
 
-/* the supply's two numbers (tube.glsl) for texels 0 and 1 of the first row. The load is kept as less than nothing, which no
+/* the supply's two numbers (cathode.glsl) for texels 0 and 1 of the first row. The load is kept as less than nothing, which no
    target that was never drawn holds: what came before is then not known, and is taken to have been the same */
 float supply(int which)
 {

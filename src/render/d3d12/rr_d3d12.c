@@ -425,10 +425,11 @@ static void tex_make(Tex *t, DXGI_FORMAT f, int w, int h, int samples, D3D12_RES
 }
 
 static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : COLOUR; }
-/* the window of the frame being drawn is of floats (rr_window.h rr_glow), as are the pipeline and the target of show_tube, the
+/* the window of the frame being drawn is of floats (rr_window.h rr_glow), as are the pipeline and the target of
+   a picture shader's last program, the
    one program ever drawn into such a window */
 static int win_wide;
-static size_t read_block;               /* show_tube's uniforms for a read of the last frame */
+static size_t read_block;               /* a picture shader's last program's uniforms for a read of the last frame */
 static DXGI_FORMAT window_format(void) { return win_wide ? LIGHT : COLOUR; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
 
@@ -771,7 +772,7 @@ static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int 
         memcpy(&sb, &slope, sizeof sb);
         key2 = (UINT64)cull | (UINT64)(kind == KIND_SCREEN && c->front_ccw != 0) << 2 | (UINT64)own << 3 | (UINT64)(UINT16)(INT16)bias_i << 5 | (UINT64)sb << 21;
     }
-    int glows = win_wide && kind == KIND_SCREEN && c->program == RR_TUBE_SCREEN;
+    int glows = win_wide && kind == KIND_SCREEN && rr_picture_shader_last(c->program);
     UINT64 key = (UINT64)c->program | (UINT64)c->shader << 8 | (UINT64)c->blend << 24 | (UINT64)depth << 28 | (UINT64)stencil << 30 |
                  (UINT64)kind << 33 | (UINT64)(stencil ? c->read_mask : 0) << 40 | (UINT64)(stencil ? c->write_mask : 0) << 48 | (UINT64)glows << 63 | (UINT64)samples << 56;
     PipeSlot *slot = pipe_slot(key, key2);
@@ -1494,7 +1495,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             }
             ID3D12GraphicsCommandList_SetPipelineState(list, pl);
             ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(S->ubuf.r) +
-                                                                            (UINT64)(again && c->program == RR_TUBE_SCREEN ? read_block : c->uniform) * 256);
+                                                                            (UINT64)(again && rr_picture_shader_last(c->program) ? read_block : c->uniform) * 256);
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2, table);
             ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
             ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sr);
@@ -1693,11 +1694,11 @@ int rr_draw(rr_frame *f)
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
             u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
-            rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
             memcpy((char *)S->ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-            if (f->cmds[i].program == RR_TUBE_SCREEN) {
+            if (rr_picture_shader_last(f->cmds[i].program)) {
                 /* the frame's last block, past the mips': the same, for a read */
-                rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
+                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
                 memcpy((char *)S->ubuf.at + (f->nuniforms + mip_blocks) * 256, &u, sizeof u);
                 read_block = f->nuniforms + mip_blocks;
             }

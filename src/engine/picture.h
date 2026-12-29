@@ -114,8 +114,8 @@ typedef struct {
     uint32_t over;              /* 0xAARRGGBB blended over them by its alpha */
 } eng_picture;
 
-/* the display filter is on for this picture */
-int eng_tube_on(void);
+/* the picture shader that is on, if any, has stepped shades drawn smooth (picture_shader.c) */
+int eng_shader_smooths(void);
 
 /* a texture's id, never used before */
 uint32_t eng_texture_id(void);

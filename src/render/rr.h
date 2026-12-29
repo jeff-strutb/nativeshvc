@@ -91,11 +91,11 @@
  *   RR_DRAW=1     with no window: every frame's passes run as for a window, the window's
  *                 into a texture kept for it and never read or shown (to time the drawing
  *                 without a display); read once, at rr_open; a window ignores it
- *   RR_HDR=N      with no window: the display filter drawn as for a display that shows N times its
+ *   RR_HDR=N      with no window: a picture shader drawn as for a display that shows N times its
  *                 white, and dimmed N times so that a read holds all of it; a window ignores it
- *   RR_SCAN=N     with no window: the display filter's beam takes N pictures to cross the screen, as on
+ *   RR_SCAN=N     with no window: Cathode's beam takes N pictures to cross the screen, as on
  *                 a display that shows N to one of the tube's, and a read holds each; a window ignores it
- *   RR_STEADY=1   the display filter's picture does not swell when it is suddenly brighter, for tests that compare
+ *   RR_STEADY=1   Cathode's picture does not swell when it is suddenly brighter, for tests that compare
  *                 pictures; read once, at nshvc_run
  */
 #ifndef RR_H
@@ -111,16 +111,21 @@
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
 #define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
 #define RR_MIPS_LAYER 21        /* the same for a layer of an array (binding 2, an array of one layer) */
-/* the display filter's, the television (shaders/tube.glsl), in the order the engine runs them. The backend gives each of their
-   draws the picture's place in the window (rr_window.h rr_tube) */
-#define RR_TUBE_LINES 23        /* the picture as the tube's lines, continuous along each, and turned to light */
-#define RR_TUBE_VIDEO 24        /* the set's trap, for a scene with anything finer than the picture's dots */
-#define RR_TUBE_GUN 25          /* the beam along each line: the light that lands and how tall its spot is, and what the phosphor still holds */
-#define RR_TUBE_GLASS 26        /* light spread in the faceplate, in steps */
-#define RR_TUBE_SCREEN 27       /* the lines, the slots and the glass at the window's own pixels */
-#define RR_TUBE_PEEL 28         /* the dots that show one layer, marked for the scene to be drawn again without it there */
-#define RR_TUBE_VEIL 29         /* a layer's cover of every other dot evened out over what lies behind it */
-#define RR_TUBE_DOTS 30         /* the set's trap, for a scene of whole dots, a texel a dot */
+/* The picture shaders' (nshvc_picture_shader_set), each one's together, in the order the engine runs them. Cathode's, the television
+   (shaders/cathode/cathode.glsl): */
+#define RR_CATHODE_LINES 23     /* the picture as the tube's lines, continuous along each, and turned to light */
+#define RR_CATHODE_VIDEO 24     /* the set's trap, for a scene with anything finer than the picture's dots */
+#define RR_CATHODE_GUN 25       /* the beam along each line: the light that lands and how tall its spot is, and what the phosphor still holds */
+#define RR_CATHODE_GLASS 26     /* light spread in the faceplate, in steps */
+#define RR_CATHODE_SCREEN 27    /* the lines, the slots and the glass at the window's own pixels */
+#define RR_PEEL 28              /* no shader's own: the dots that show one layer, marked for the scene to be drawn again without it there */
+#define RR_CATHODE_VEIL 29      /* a layer's cover of every other dot evened out over what lies behind it */
+#define RR_CATHODE_DOTS 30      /* the set's trap, for a scene of whole dots, a texel a dot */
+/* what a backend has to know of them, and all it does: whether a program is one of a picture shader's, whose draws it gives the
+   picture's place in the window (rr_window.h rr_place), and whether it is the last of one, which draws the window, and is given
+   what that can show */
+static inline int rr_picture_shader_program(int program) { return program >= RR_CATHODE_LINES && program <= RR_CATHODE_DOTS; }
+static inline int rr_picture_shader_last(int program) { return program == RR_CATHODE_SCREEN; }
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
 /* texture formats */
@@ -161,9 +166,9 @@ enum { RR_CULL_NONE, RR_CULL_BACK, RR_CULL_FRONT };
    MARK      drawn where (stencil & read_mask) == (ref & read_mask), and where drawn (depth passed too), stencil = ref under
              write_mask: what a draw covered, marked (6.21) */
 enum { RR_STENCIL_OFF, RR_STENCIL_EQUAL, RR_STENCIL_EQUAL_INC, RR_STENCIL_SET, RR_STENCIL_MARK, RR_STENCILS };
-/* RR_SPACE_RASTER: the display filter's, an overlay (programs.h P_OVERLAY) in a target that holds the picture's view alone,
+/* RR_SPACE_RASTER: a picture shader's, an overlay (programs.h P_OVERLAY) in a target that holds the picture's view alone,
    whatever its size: the backend turns its corners, f[4] and f[5].xy, from the window's pixels to the target's (rr_window.h
-   rr_tube) */
+   rr_place) */
 enum { RR_SPACE_VIEW, RR_SPACE_TARGET, RR_SPACE_RASTER };
 
 /* a draw's uniform block: 256 bytes. f[0] is the backend's: the target's

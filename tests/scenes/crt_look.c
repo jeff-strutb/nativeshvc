@@ -133,7 +133,7 @@ static void draw(float between)
     if (c >= CARDS)
         return;
     /* the colour cards begin with the filter off, so it is also turned on again */
-    nshvc_display_filter(c >= COLOURS && drawn % HELD == 0 ? NSHVC_FILTER_NONE : NSHVC_FILTER_CRT);
+    nshvc_picture_shader_set(c >= COLOURS && drawn % HELD == 0 ? NSHVC_SHADER_NONE : NSHVC_SHADER_CATHODE);
     if (c == FIELDS) {
         uint16_t half = 0x4210;
         nshvc_palette_write(0, 1, &half);

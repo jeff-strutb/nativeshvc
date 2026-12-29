@@ -25,6 +25,12 @@ static void init(void)
 {
     uint32_t pixels[256];
     int i;
+    /* every picture shader has a name, and nothing past them does. This test asks for Cathode by the names it had
+       before 6.41, the others by its own */
+    for (i = 0; i < NSHVC_SHADERS; ++i)
+        require(nshvc_picture_shader_name((nshvc_picture_shader)i) != NULL, "a picture shader without a name");
+    require(!nshvc_picture_shader_name(NSHVC_SHADERS), "a name past the last picture shader");
+    require(!strcmp(nshvc_picture_shader_name(NSHVC_SHADER_CATHODE), "Cathode"), "Cathode's name");
     for (i = 0; i < 256; ++i)
         pixels[i] = i < 64 ? 0xff808080u : i < 128 ? 0xffffffffu : 0xff000000u;
     card = nshvc_image_create(256, 1, NSHVC_IMAGE_RGBA);

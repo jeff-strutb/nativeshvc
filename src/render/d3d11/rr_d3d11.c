@@ -565,10 +565,11 @@ static void tex_make(Tex *t, DXGI_FORMAT f, int w, int h, int samples, UINT bind
 }
 
 static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : COLOUR; }
-/* the window of the frame being drawn is of floats (rr_window.h rr_glow), as is the target show_tube, the one
+/* the window of the frame being drawn is of floats (rr_window.h rr_glow), as is the target of a display
+   shader's last program, the one
    program ever drawn into such a window, draws into */
 static int win_wide;
-static size_t read_block;               /* show_tube's uniforms for a read of the last frame */
+static size_t read_block;               /* a picture shader's last program's uniforms for a read of the last frame */
 static DXGI_FORMAT window_format(void) { return win_wide ? LIGHT : COLOUR; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
 
@@ -1542,7 +1543,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 last_ref = c->ref;
             }
             views_bind(v);
-            uniform_bind(again && c->program == RR_TUBE_SCREEN ? read_block : c->uniform);
+            uniform_bind(again && rr_picture_shader_last(c->program) ? read_block : c->uniform);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
             ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
             ID3D11DeviceContext_DrawInstanced(ctx, c->vertices, c->instances, 0, 0);
@@ -1740,11 +1741,11 @@ int rr_draw(rr_frame *f)
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
             u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
-            rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
             memcpy(ublocks + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-            if (f->cmds[i].program == RR_TUBE_SCREEN) {
+            if (rr_picture_shader_last(f->cmds[i].program)) {
                 /* the frame's last block, past the mips': the same, for a read */
-                rr_tube(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
+                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
                 memcpy(ublocks + (f->nuniforms + mips) * 256, &u, sizeof u);
                 read_block = f->nuniforms + mips;
             }

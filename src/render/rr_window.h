@@ -43,11 +43,11 @@ static inline void rr_scissor(const float r[4], int uw, int uh, int vx, int vy, 
     if (*y1 < *y0) *y1 = *y0;
 }
 
-/* What the window can show of the display filter's picture this frame. wide: the display takes light above its white, so the
-   window is made of floats (its colour space `code`'s, below) while the filter is on it; any other picture's window, and one a
-   game reads, is as it ever was. code, how show_tube writes a colour: 0 as a voltage, 1 as scRGB with white at `white`, 2 a
+/* What the window can show of a picture shader's picture this frame. wide: the display takes light above its white, so the
+   window is made of floats (its colour space `code`'s, below) while the shader is on it; any other picture's window, and one a
+   game reads, is as it ever was. code, how its last program writes a colour: 0 as a voltage, 1 as scRGB with white at `white`, 2 a
    test's (RR_HDR=N with no window: a display that shows N times its white, dimmed N times to be read). scans: the beam may
-   cross the screen in steps (compose.c tube_picture), which a picture a game reads never shows. curve: how that display turns
+   cross the screen in steps (cathode.c scan_step), which a picture a game reads never shows. curve: how that display turns
    a voltage to light, 1 sRGB's own curve, 0 a power of 2.2 */
 typedef struct {
     int wide, code;
@@ -62,7 +62,7 @@ static inline rr_glow rr_glow_of(const rr_frame *f, int windowed, int code)
     const char *e = getenv("RR_HDR");
     float forced = e ? (float)atof(e) : 0.0f;
     host_light l;
-    if (!last || last->target != RR_TARGET_WINDOW || !last->count || f->cmds[last->first].program != RR_TUBE_SCREEN)
+    if (!last || last->target != RR_TARGET_WINDOW || !last->count || !rr_picture_shader_last(f->cmds[last->first].program))
         return g;
     if (!windowed) {
         if (forced > 1.0f) {
@@ -87,10 +87,10 @@ static inline rr_glow rr_glow_of(const rr_frame *f, int windowed, int code)
     return g;
 }
 
-/* where the picture is in the window, for the display filter's programs, which read the finished picture and draw over the
+/* where the picture is in the window, for the picture shaders' programs, which read the finished picture and draw over the
    whole window: f[7] the view (rr_view, the picture's orientation), i[6] the window's width and height the same way up and
    the orientation code its pixels are drawn with (rr.h f[0].w). The last also gets what the window can show: f[6] */
-static inline void rr_tube(rr_uniform *u, const rr_cmd *c, float aspect, int ow, int oh, int code, rr_glow g)
+static inline void rr_place(rr_uniform *u, const rr_cmd *c, float aspect, int ow, int oh, int code, rr_glow g)
 {
     int x, y, w, h, k;
     if (c->space == RR_SPACE_RASTER) {
@@ -102,7 +102,7 @@ static inline void rr_tube(rr_uniform *u, const rr_cmd *c, float aspect, int ow,
         }
         return;
     }
-    if (c->program < RR_TUBE_LINES || c->program > RR_TUBE_DOTS)
+    if (!rr_picture_shader_program(c->program))
         return;
     rr_view(aspect, ow, oh, &x, &y, &w, &h);
     u->f[7][0] = (float)x;
@@ -112,7 +112,7 @@ static inline void rr_tube(rr_uniform *u, const rr_cmd *c, float aspect, int ow,
     u->i[6][0] = ow;
     u->i[6][1] = oh;
     u->i[6][2] = u->i[6][3] = code;
-    if (c->program == RR_TUBE_SCREEN) {
+    if (rr_picture_shader_last(c->program)) {
         u->f[6][0] = g.headroom;
         u->f[6][1] = g.white;
         u->f[6][2] = (float)g.code;

@@ -1,4 +1,4 @@
-/* shades_smooth.c: nshvc_shades_smooth, without the display filter: shading that goes down the picture in steps of the console's
+/* shades_smooth.c: nshvc_shades_smooth, without a picture shader: shading that goes down the picture in steps of the console's
  * 32, drawn smooth at the window's own pixels. Headless, at four rows to a line:
  *
  *   RR_SIZE=1024x896 shades_smooth --headless --updates 4

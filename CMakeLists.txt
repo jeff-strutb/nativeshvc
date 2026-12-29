@@ -41,6 +41,8 @@ add_library(nshvc STATIC
   src/engine/jobs.c
   src/engine/picture.c
   src/engine/compose.c
+  src/engine/picture_shader.c
+  src/engine/cathode.c
   src/engine/report.c
   src/engine/sound.c
   src/engine/input.c

@@ -54,20 +54,20 @@
  * mixed (common.glsl, and the samples at geometry's edges). Nothing of a layer
  * is worked out per pixel but the texels the pixel shows. */
 #include <math.h>
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "engine.h"
 #include "host.h"
 #include "picture.h"
+#include "picture_shader.h"
 #include "shaders/programs.h"
 
 static rr_frame *F;
 static const eng_picture *P;
 static uint32_t rows_at;        /* each row's palette versions in the frame's words (common.glsl row_palette) */
-static int raster_points;       /* the raster is of single texels, many to a dot (tube_points) */
-static int raster_w, raster_h;  /* the size the scene is drawn at for the display filter (tube_raster); 0 the window's */
+static int raster_points;       /* the raster is of single texels, many to a dot (eng_scene_points) */
+static int raster_w, raster_h;  /* the size the scene is drawn at for a picture shader (eng_scene_raster); 0 the window's */
 static int32_t sub_tex;         /* the texture the colour maths read the sub screen from (dots_picture has one of its own) */
 static uint32_t win_at;         /* the colour window's bit table in the frame's words (maths.glsl); its first word is stored in the word before the rows table */
 
@@ -260,7 +260,7 @@ enum {
     V_MAIN,     /* the main screen, into the frame (odd half-columns on a hires row) */
     V_SUBM,     /* the sub screen, into the frame's even half-columns on a hires row */
     V_SUB,      /* the sub screen, into extra target 0, for the colour maths */
-    V_WHO,      /* the main screen, for the display filter: its colours without the maths, and as its alpha the layer each dot shows, from 1, in eighths */
+    V_WHO,      /* the main screen, for a picture shader: its colours without the maths, and as its alpha the layer each dot shows, from 1, in eighths */
     V_AUX       /* the main screen, into extra target 1: on a hires row an even half-column's partner and flag (alpha: whether its layer takes part in the maths) */
 };
 
@@ -961,7 +961,8 @@ static void emit_image(int v, const eng_state *s, int n, int x0, int y0, int x1,
 
 /* ---- lists with fewer samples than the screens: a side target each ---- */
 #define LIST_SIDES 8                    /* the side targets the layers' lists have; those up to IMAGE_SIDES are the images' (image_passes) */
-#define IMAGE_SIDES 16                  /* and those from there the display filter's (tube_raster) */
+#define IMAGE_SIDES 16                  /* and those from there the scene's on a picture shader's raster (below) */
+enum { SCENE_MAIN = IMAGE_SIDES, SCENE_SUB, SCENE_AUX, SCENE_ROUND };
 static uint8_t list_side[ENG_LISTS];    /* by list: 1 + its side target, or 0 (drawn in the screens' passes) */
 static uint8_t side_samples[LIST_SIDES], side_own[LIST_SIDES];     /* side_own: 0 none, 1 a depth of its own with NEAR_0, 2 with NEAR_1 */
 static uint32_t side_list[LIST_SIDES];
@@ -2014,7 +2015,7 @@ static void target_pass(int target, int v)
             window_bits(L, SB_LAYER0 << L);
     for (L = 0; peeling && L < 5; L++) {
         rr_uniform *u;
-        rr_cmd *d = draw(RR_TUBE_PEEL, &u);
+        rr_cmd *d = draw(RR_PEEL, &u);
         d->tex[0] = peel_from;
         d->space = RR_SPACE_TARGET;
         d->blend = RR_BLEND_NOCOLOUR;
@@ -2914,8 +2915,8 @@ static void lists_picture(void)
 /* ---- a picture of whole dots ---- */
 
 /* the side targets it is drawn into: the lists' first two, as a picture of whole dots shows no list */
-enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND };     /* the last three the display filter's: the layer each dot shows, the one behind it, and its colour */
-static int dots_only;       /* the display filter's: this picture is DOTS_MAIN and no more */
+enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND };     /* the last three a picture shader's: the layer each dot shows, the one behind it, and its colour */
+static int dots_only;       /* a picture shader's: this picture is DOTS_MAIN and no more */
 
 /* whether state s shows anything that is not on whole dots, or finer than one: that is drawn at the window's resolution */
 static int finer(const eng_state *s)
@@ -2953,7 +2954,7 @@ static int finer(const eng_state *s)
 static int whole_dots(void)
 {
     uint32_t i;
-    if (P->interlace || P->obj_interlace || (P->fade_steep && !eng_tube_on()) || any_state(finer))
+    if (P->interlace || P->obj_interlace || (P->fade_steep && !eng_shader_smooths()) || any_state(finer))
         return 0;
     for (i = 0; i < P->nsprites; i++) {
         const nshvc_sprite *s = &P->sprites[i];
@@ -2981,7 +2982,7 @@ static void dots_pass(uint32_t k, int v, int wide)
     for (i = ps->first; i < ps->first + ps->count; i++) {
         F->cmds[i].space = RR_SPACE_TARGET;
         if (raster_points)
-            F->uniforms[F->cmds[i].uniform].i[7][1] = 1;        /* the raster's own samples (tube_raster) */
+            F->uniforms[F->cmds[i].uniform].i[7][1] = 1;        /* the raster's own samples (eng_scene_raster) */
     }
 }
 
@@ -3079,32 +3080,17 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
     pass_end();
 }
 
-/* ---- the display filter: the finished picture shown on a television (render/shaders/tube.glsl) ---- */
-/* its light targets: the lines, the same with a layer on every other dot evened out, the guns' drive, what the beam left on the
-   phosphor in this picture and the one before (they change places), the drive a texel a dot, the glass's spread along the lines
-   and down them too, and all the glass gives back (two also) */
-enum { TUBE_LINES, TUBE_VEIL, TUBE_DRIVE, TUBE_PHOSPHOR, TUBE_NEAR = TUBE_PHOSPHOR + 2, TUBE_ACROSS, TUBE_SPREAD, TUBE_GLASS, TUBE_FINE = TUBE_GLASS + 2 };
-enum { TUBE_SAMPLES = 1920, TUBE_LINES_MOST = 576 };    /* along a line, to a picture height; the most lines a set is given */
-static int tube_on;
-int eng_tube_on(void) { return tube_on; }
-
-/* Whether this picture can be sent to the beam a texel a dot: every layer is on whole ones, and nothing finer lies over it.
-   Else it is drawn with ten samples to a dot (tube_raster), so that a dot lies as near where it is. The beam takes either the
-   same way (show_gun), so a scene that scrolls may go from one to the other at any picture. */
-static int tube_dots(void)
+/* ---- for the picture shaders (picture_shader.h) ---- */
+int eng_scene_dots(void)
 {
-    int k, dots = !P->plain && P->h <= TUBE_LINES_MOST;
-    nany_seen = 0;
-    dots = dots && whole_dots();
+    int k, dots = !P->plain && whole_dots();
     for (k = 0; k < NSHVC_OVERLAYS; k++)
         dots &= !(P->overlays[k].image && P->overlays[k].alpha > 0);
     return dots;
 }
 
-/* Whether a scene that is not on whole dots is tiles and sprites between them and nothing else. Then the raster needs no
-   smoothed edges: it has more rows, one sample a pixel, and each pixel is a dot's own colour. A list, a turned plane, a hires
-   row or an image with an alpha is drawn with samples on fewer. */
-enum { POINT_ROWS = 10 };       /* to a line, as there are samples to a dot along it */
+/* Tiles and sprites between dots need no smoothed edges on a raster: it has more rows, one sample a pixel, and each pixel is a
+   dot's own colour. A list, a turned plane, a hires row or an image with an alpha is drawn with samples on fewer. */
 static int not_points(const eng_state *s)
 {
     int n;
@@ -3122,10 +3108,10 @@ static int not_points(const eng_state *s)
     }
     return 0;
 }
-static int tube_points(void)
+int eng_scene_points(void)
 {
     uint32_t i;
-    if (P->plain || P->interlace || P->obj_interlace || P->h > 300 || any_state(not_points))
+    if (P->plain || P->interlace || P->obj_interlace || any_state(not_points))
         return 0;
     for (i = 0; i < P->nsprites; i++) {
         const nshvc_sprite *s = &P->sprites[i];
@@ -3135,346 +3121,18 @@ static int tube_points(void)
     return 1;
 }
 
-/* What lies behind each dot, for the display filter: the main screen drawn again without the layer each dot shows. `wide` pixels
-   along each row: the dots, or more where layers sit between them. 0 where the scene is not one of rows of tiles. */
-static int hires_or_list(const eng_state *s)
+void eng_scene_raster(int w, int h, int points)
 {
-    int n;
-    if (s->blank)
-        return 0;
-    for (n = 0; n < 4; n++)
-        if ((s->l[n].enabled_main || s->l[n].enabled_sub) && kind_of(s, n) == K_LIST)
-            return 1;
-    return hires_of(s) != 0;
-}
-static int dots_behind(int wide)
-{
-    int32_t sub = sub_tex;
-    if (P->plain || P->interlace || P->obj_interlace || any_state(hires_or_list))
-        return 0;
-    if (wide > P->w && any_state(need_sub)) {
-        sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
-        dots_pass(DOTS_SUB, V_SUB, wide);
-    }
-    dots_pass(DOTS_WHO, V_WHO, wide);
-    peeling = 1;
-    peel_from = RR_TEX_SIDE0 - DOTS_WHO;
-    dots_pass(DOTS_UNDER, V_WHO, wide);
-    dots_pass(DOTS_BEHIND, V_MAIN, wide);
-    peeling = 0;
-    sub_tex = sub;
-    return 1;
-}
-static int tube_turn;           /* which of the two phosphor targets this picture draws */
-static int tube_steady;         /* RR_STEADY: a supply without fault, for tests that compare pictures */
-static int tube_first;          /* the picture on the tube is the first at its size */
-static int tube_shape[3];       /* the size the other was drawn at in the picture before; 0 none was */
-static double tube_now, tube_before;    /* the game's time at this picture and at the one before, in seconds */
-static double tube_hz;
-
-/* The beam's crossing. On a display that shows at least two pictures while the game makes one, and shows the game's twice, the
-   television draws each as a set does, from the top down, over a whole number of refreshes (a fraction would pulse), so what
-   moves stays sharp. Off wherever that cannot be kept up or would not help: a picture held is then steady. */
-#define SCAN_LEAST_HZ 50.0      /* a crossing seen fewer times a second than this flickers: a slower game's pictures are each drawn more than once */
-#define SCAN_MOST 16            /* refreshes to a crossing */
-#define SCAN_CREEPS 960.0       /* crossings in which the beam's start moves on by one refresh, so that no row of a liquid crystal
-                                   screen is always lit on the same one of two refreshes, which can leave a ghost of the picture on it */
-#define PACE 32                 /* the refreshes the display's rate is taken from */
-static _Atomic uint64_t pace_ns;        /* one refresh of the display, from how the pictures are taken; 0 not known, or not steady */
-static _Atomic unsigned pace_missed;    /* refreshes that showed the picture before again */
-static struct {
-    int on, over;               /* over: the refreshes a crossing takes */
-    double end, step;           /* the refresh being drawn's end, in crossings from this one's start, and how long it is */
-    unsigned missed;            /* pace_missed as last seen */
-    int steady, rest, wait;     /* pictures in a row that could be scanned; pictures to wait before another try, and how long the next wait is */
-    int seen, lost;             /* pictures and missed refreshes, of the last few seconds */
-    uint64_t update, hash;      /* the picture before: its game update, and what it drew */
-    int moves, holds, glides;   /* updates whose pictures differed among themselves, and did not; the game draws between its updates */
-    int differed, repeated;
-    uint64_t was;               /* the update before's last hash */
-} scan;
-static uint64_t tube_update;
-
-static void scan_reset(void)
-{
-    memset(&scan, 0, sizeof scan);
-    scan.wait = 600;
-    scan.missed = atomic_load(&pace_missed);
+    raster_w = w;
+    raster_h = h;
+    raster_points = points;
 }
 
-/* The render thread. The rate is the middle one of the last PACE intervals, if their mean agrees: pictures handed on in bursts,
-   or a machine that keeps up only now and then, give none. */
-void eng_tube_shown(uint64_t ns, int paced)
-{
-    static uint64_t ring[PACE], last;
-    static double due;
-    static unsigned n, late;
-    uint64_t sorted[PACE], sum = 0, middle;
-    unsigned i, k;
-    uint64_t gap = ns - last;
-    last = ns;
-    if (!paced || gap > 250000000u) {
-        n = late = 0;
-        atomic_store(&pace_ns, 0);
-        return;
-    }
-    ring[n++ % PACE] = gap;
-    if (n < PACE)
-        return;
-    if (n == PACE)
-        due = (double)ns;
-    for (i = 0; i < PACE; i++) {
-        uint64_t v = ring[i];
-        sum += v;
-        for (k = i; k && sorted[k - 1] > v; k--)
-            sorted[k] = sorted[k - 1];
-        sorted[k] = v;
-    }
-    middle = (sorted[PACE / 2 - 1] + sorted[PACE / 2]) / 2;
-    if (!middle || fabs((double)sum / PACE / (double)middle - 1.0) > 0.2) {
-        atomic_store(&pace_ns, 0);
-        due = (double)ns;
-        return;
-    }
-    atomic_store(&pace_ns, middle);
-    /* one late by most of a refresh, and the next as late: a refresh went by with nothing new (one alone is the thread woken late) */
-    due += (double)middle;
-    {
-        double behind = ((double)ns - due) / (double)middle;
-        late = behind > 0.6 ? late + 1 : 0;
-        if (late >= 2) {
-            atomic_fetch_add(&pace_missed, (unsigned)(behind + 0.4));
-            due = (double)ns;
-            late = 0;
-        } else if (behind < -0.6) {
-            due = (double)ns;
-        } else if (!late) {
-            due += 0.05 * behind * (double)middle;
-        }
-    }
-}
+void eng_scene_dots_only(void) { dots_only = 1; }
 
-/* what the picture being composed draws, not how: the same for two pictures of one update of a game that only repeats it */
-static uint64_t scene_hash(void)
-{
-    uint64_t h = 1469598103934665603u, v;
-    const void *from[2] = { F->uniforms, F->data };
-    size_t size[2] = { F->nuniforms * sizeof *F->uniforms, F->data_words * 4 }, i;
-    int k;
-    for (k = 0; k < 2; k++)
-        for (i = 0; i + 8 <= size[k]; i += 8) {
-            memcpy(&v, (const char *)from[k] + i, 8);
-            h = (h ^ v) * 1099511628211u;
-            h ^= h >> 29;
-        }
-    return h;
-}
-
-/* A game that places what moves for each refresh is as sharp as the display allows already, and the beam would show only some of
-   its pictures. Known by its pictures: of the updates that moved anything, most have pictures that differ. */
-static void scan_watch(void)
-{
-    uint64_t h;
-    if (scan.glides)
-        return;
-    h = scene_hash();
-    if (tube_update == scan.update) {
-        scan.repeated = 1;
-        scan.differed |= h != scan.hash;
-    } else {
-        if (scan.repeated && (scan.differed || scan.hash != scan.was)) {
-            if (scan.differed)
-                scan.moves++;
-            else
-                scan.holds++;
-            if (scan.moves + scan.holds >= 60) {
-                scan.glides = scan.moves > scan.holds;
-                scan.moves = scan.holds = 0;
-            }
-        }
-        scan.was = scan.hash;
-        scan.repeated = scan.differed = 0;
-        scan.update = tube_update;
-    }
-    scan.hash = h;
-}
-
-/* moves the beam on by a refresh; 1 if it starts a new picture, as every refresh does while it does not scan */
-static int scan_step(void)
-{
-    const char *e = getenv("RR_SCAN");
-    unsigned missed = atomic_load(&pace_missed), lost = missed - scan.missed;
-    uint64_t ns = atomic_load(&pace_ns);
-    double crossings = tube_hz;
-    int over = 0;
-    scan.missed = missed;
-    if (ns) {
-        while (crossings < SCAN_LEAST_HZ)
-            crossings += tube_hz;
-        over = (int)(1.03 * 1e9 / (double)ns / crossings);
-        if (over > 1)
-            scan_watch();
-    } else if (e) {
-        over = atoi(e);
-        lost = 0;
-    }
-    if (over > SCAN_MOST)
-        over = SCAN_MOST;
-    if (scan.glides)
-        over = 0;
-    /* more than a missed refresh a second or so, each a flash, is a machine that does not keep up: steady for a while, longer each time */
-    scan.lost += scan.on ? (int)lost : 0;
-    if (++scan.seen >= 480)
-        scan.seen = scan.lost = 0;
-    if (scan.on && !e && (over < 2 || scan.lost > 6)) {
-        scan.on = scan.steady = scan.lost = 0;
-        if (!scan.glides) {
-            scan.rest = scan.wait;
-            scan.wait = scan.wait < 100000 ? 2 * scan.wait : scan.wait;
-        }
-    }
-    if (scan.rest > 0) {
-        scan.rest--;
-        return 1;
-    }
-    if (over < 2) {
-        scan.on = scan.steady = 0;
-        return 1;
-    }
-    if (!scan.on || over != scan.over) {
-        scan.steady = over == scan.over ? scan.steady + 1 : 0;
-        scan.over = over;
-        if (scan.steady < (e && !ns ? 0 : 120)) {
-            scan.on = 0;
-            return 1;
-        }
-        scan.on = 1;
-        scan.step = 1.0 / ((double)over * (1.0 + (ns ? 1.0 / ((double)over * SCAN_CREEPS) : 0.0)));
-        scan.end = scan.step;
-        return 1;
-    }
-    scan.end += scan.step * (double)(1 + lost);
-    if (scan.end <= 1.0 + 1e-6)
-        return 0;
-    scan.end -= floor(scan.end - 1e-6);
-    return 1;
-}
-
-void eng_tube_start(unsigned hz)
-{
-    tube_on = tube_turn = 0;
-    tube_steady = getenv("RR_STEADY") != NULL;
-    tube_shape[0] = tube_shape[1] = 0;
-    tube_now = tube_before = 0;
-    tube_hz = hz ? hz : 60;
-    scan_reset();
-}
-
-void eng_tube_time(uint64_t update, float between)
-{
-    tube_update = update;
-    tube_now = ((double)update + (double)between) / tube_hz;
-}
-
-void nshvc_display_filter(nshvc_filter filter)
-{
-    if (!eng_on("nshvc_display_filter", ENG_GAME) || eng_ahead)
-        return;
-    if (filter != NSHVC_FILTER_CRT && filter != NSHVC_FILTER_NONE) {
-        eng_report("nshvc_display_filter", "unknown filter %d", (int)filter);
-        return;
-    }
-    tube_on = filter == NSHVC_FILTER_CRT;
-}
-
-typedef struct { int wide, dots, lines; float units[2], seconds; int kept; } Tube;     /* wide: samples along a line; dots: the picture's own; units: the picture's, across and down */
-
-/* a pass of the tube's, into light target `slot` of w x h, or into the window (slot < 0) */
-static rr_uniform *tube_pass(const Tube *t, int program, int slot, int w, int h, const int32_t tex[3], int32_t other)
-{
-    rr_uniform *u;
-    rr_cmd *d;
-    rr_pass *ps;
-    pass_begin(slot < 0 ? RR_TARGET_WINDOW : RR_TARGET_LIGHT, 0);
-    ps = &F->passes[F->npasses - 1];
-    ps->clear[3] = 1.0f;
-    if (slot >= 0) {
-        ps->layer = (uint32_t)slot;
-        ps->width = (uint32_t)w;
-        ps->height = (uint32_t)h;
-    }
-    d = draw(program, &u);
-    d->space = RR_SPACE_TARGET;
-    memcpy(d->tex, tex, 3 * sizeof *tex);
-    d->tex[9] = other;
-    memcpy(u->f[1], t->units, sizeof t->units);
-    u->f[1][2] = (float)t->lines;
-    u->f[2][0] = t->seconds;
-    u->f[2][1] = (float)t->kept;
-    u->f[2][2] = (float)tube_steady;
-    u->f[4][0] = (float)(dots_only != 0);
-    pass_end();
-    return u;
-}
-
-/* one axis of the glass's spread: `wide` its standard deviation in picture heights */
-enum { GLASS_AXIS, GLASS_SUM, GLASS_DOTS };     /* or, show_glass's others: all of it added up, and the samples of each dot */
-static void tube_glass(const Tube *t, int step, int slot, int32_t from, int32_t near, int32_t before, float wide, int down)
-{
-    const int32_t tex[3] = { from, from, before };
-    rr_uniform *u = tube_pass(t, RR_TUBE_GLASS, slot, t->dots, t->lines, tex, near);
-    u->f[3][0] = wide;
-    u->f[3][1] = (float)down;
-    u->f[3][2] = (float)step;
-}
-
-/* A picture of lists drawn in the window's own pixels, filling it: a movie, say. The screen's units then say nothing of
-   rows, and what a game lays over it has the size its screen has, 256 x 224 at 4:3, in the middle and as large as fits.
-   The set's lines are that screen's, on past it where the window is taller. */
-static int tube_fills(Tube *t)
-{
-    const eng_list *l;
-    float shape;
-    if (!P->plain || !P->nlists || F->aspect >= 0.0f)
-        return 0;
-    l = &eng_lists_of[P->lists[0]];
-    if (!l->w || !l->h || (l->w == (uint32_t)P->w && l->h == (uint32_t)P->h))
-        return 0;
-    shape = (float)l->w / (float)l->h;
-    t->lines = shape >= 4.0f / 3.0f ? 224 : 2 * (int)(112.0f * (4.0f / 3.0f) / shape + 0.5f);
-    if (t->lines > TUBE_LINES_MOST)
-        t->lines = TUBE_LINES_MOST;
-    t->units[0] = (float)t->lines * shape * (256.0f / 224.0f) / (4.0f / 3.0f);
-    t->units[1] = (float)t->lines;
-    return 1;
-}
-
-/* the tube's raster for this picture: its lines, and the samples along each */
-static void tube_size(Tube *t)
-{
-    float shape = F->aspect > 0.0f ? F->aspect : 4.0f / 3.0f;
-    /* a scanline for each row of the picture (two, interlaced: the finer rows modes 5 and 6 have); more rows than any set has lines are drawn on a set's 480 */
-    if (!tube_fills(t)) {
-        t->lines = P->interlace && !P->plain ? 2 * P->h : P->h;
-        if (t->lines > TUBE_LINES_MOST)
-            t->lines = 480;
-        t->units[0] = (float)P->w;
-        t->units[1] = (float)P->h;
-    }
-    t->wide = (int)(shape * (float)TUBE_SAMPLES / 64.0f + 0.5f) * 64;
-    t->wide = t->wide < 512 ? 512 : t->wide > 4096 ? 4096 : t->wide;
-    t->dots = dots_only ? P->w : (int)(t->units[0] + 0.5f);
-    t->dots = t->dots < 16 ? 16 : t->dots > t->wide ? t->wide : t->dots;
-}
-
-/* The scene drawn on the tube's own raster in place of the window: `wide` samples a line, some rows to each, the picture's
-   view and nothing round it. The window has no part in it: not its size, nor its shape, nor where its pixels fall. Every
-   pass that draws a part of the scene at the window's size (the screens, the lists' sides, the window's own) is drawn at
-   the raster's instead, and what reads them reads those. Then what lies over the window round the picture, at the window's
-   pixels: the last program shows it as it is. fresh 0: the beam is still crossing with the picture before, and none of the
-   scene is drawn. */
-enum { RASTER_MAIN = IMAGE_SIDES, RASTER_SUB, RASTER_AUX, RASTER_ROUND };
-static void tube_raster(int fresh)
+/* Every pass that draws a part of the scene at the window's size (the screens, the lists' sides, the window's own) is drawn at
+   the raster's instead, and what reads them reads those. */
+void eng_scene_divert(int fresh)
 {
     size_t p, i, kept = 0;
     int k;
@@ -3483,8 +3141,8 @@ static void tube_raster(int fresh)
         if (!fresh && ps->target == RR_TARGET_SIDE && ps->layer <= DOTS_BEHIND && ps->width)
             continue;
         if (dots_only && ps->target == RR_TARGET_WINDOW)
-            continue;       /* the dots enlarged: the beam draws them itself */
-        int side = ps->target == RR_TARGET_WINDOW ? RASTER_MAIN : ps->target == RR_TARGET_EXTRA0 ? RASTER_SUB : ps->target == RR_TARGET_EXTRA1 ? RASTER_AUX : -1;
+            continue;       /* the dots enlarged: the shader reads them as they are */
+        int side = ps->target == RR_TARGET_WINDOW ? SCENE_MAIN : ps->target == RR_TARGET_EXTRA0 ? SCENE_SUB : ps->target == RR_TARGET_EXTRA1 ? SCENE_AUX : -1;
         if (side >= 0 || (ps->target == RR_TARGET_SIDE && !ps->width)) {
             if (!fresh)
                 continue;
@@ -3501,18 +3159,53 @@ static void tube_raster(int fresh)
                 if (raster_points && d->program != P_MODE7)
                     F->uniforms[d->uniform].i[7][1] = 1;        /* common.glsl sharp */
                 for (k = 0; k < RR_TEX_SLOTS; k++)
-                    d->tex[k] = d->tex[k] == RR_TEX_EXTRA0 ? RR_TEX_SIDE0 - RASTER_SUB : d->tex[k] == RR_TEX_EXTRA1 ? RR_TEX_SIDE0 - RASTER_AUX : d->tex[k];
+                    d->tex[k] = d->tex[k] == RR_TEX_EXTRA0 ? RR_TEX_SIDE0 - SCENE_SUB : d->tex[k] == RR_TEX_EXTRA1 ? RR_TEX_SIDE0 - SCENE_AUX : d->tex[k];
             }
         }
         F->passes[kept++] = *ps;
     }
     F->npasses = kept;
     pass_begin(RR_TARGET_SIDE, 0);
-    F->passes[F->npasses - 1].layer = RASTER_ROUND;
+    F->passes[F->npasses - 1].layer = SCENE_ROUND;
     F->passes[F->npasses - 1].samples = 1;
     F->passes[F->npasses - 1].clear[3] = 1.0f;
     overlay_draws();
     pass_end();
+}
+
+int32_t eng_scene_picture(void) { return RR_TEX_SIDE0 - (dots_only ? DOTS_MAIN : SCENE_MAIN); }
+int32_t eng_scene_round(void) { return RR_TEX_SIDE0 - SCENE_ROUND; }
+
+static int hires_or_list(const eng_state *s)
+{
+    int n;
+    if (s->blank)
+        return 0;
+    for (n = 0; n < 4; n++)
+        if ((s->l[n].enabled_main || s->l[n].enabled_sub) && kind_of(s, n) == K_LIST)
+            return 1;
+    return hires_of(s) != 0;
+}
+int eng_scene_behind(int wide, eng_behind *b)
+{
+    int32_t sub = sub_tex;
+    if (P->plain || P->interlace || P->obj_interlace || any_state(hires_or_list))
+        return 0;
+    if (wide > P->w && any_state(need_sub)) {
+        sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
+        dots_pass(DOTS_SUB, V_SUB, wide);
+    }
+    dots_pass(DOTS_WHO, V_WHO, wide);
+    peeling = 1;
+    peel_from = RR_TEX_SIDE0 - DOTS_WHO;
+    dots_pass(DOTS_UNDER, V_WHO, wide);
+    dots_pass(DOTS_BEHIND, V_MAIN, wide);
+    peeling = 0;
+    sub_tex = sub;
+    b->who = RR_TEX_SIDE0 - DOTS_WHO;
+    b->under = RR_TEX_SIDE0 - DOTS_UNDER;
+    b->behind = RR_TEX_SIDE0 - DOTS_BEHIND;
+    return 1;
 }
 
 /* a layer it shows is of tiles with more than one texel to a dot */
@@ -3527,11 +3220,7 @@ static int fine_tiles(const eng_state *s)
     return 0;
 }
 
-/* Where the picture is sent finer than its dots, into a light target of the raster's lines: a hires row, a row with a layer of
-   tiles finer than them, and an overlay, which has pixels of its own (a menu lettered at two columns to a dot, say). What
-   alternates every other dot there is strokes and the gaps between them, and no dither: show_video's trap leaves it.
-   0: nowhere, and nothing is drawn. */
-static int32_t tube_fine(const Tube *t)
+int32_t eng_scene_finer(int light, int w, int h)
 {
     int r, k, any = 0;
     rr_uniform *u;
@@ -3547,9 +3236,9 @@ static int32_t tube_fine(const Tube *t)
     if (!nrects && !any)
         return 0;
     pass_begin(RR_TARGET_LIGHT, 0);
-    F->passes[F->npasses - 1].layer = TUBE_FINE;
-    F->passes[F->npasses - 1].width = (uint32_t)t->wide;
-    F->passes[F->npasses - 1].height = (uint32_t)t->lines;
+    F->passes[F->npasses - 1].layer = (uint32_t)light;
+    F->passes[F->npasses - 1].width = (uint32_t)w;
+    F->passes[F->npasses - 1].height = (uint32_t)h;
     d = fill_rects(&u);
     if (d) {
         u->f[3][3] = 1.0f;
@@ -3562,100 +3251,40 @@ static int32_t tube_fine(const Tube *t)
             F->cmds[i].space = RR_SPACE_RASTER;
     }
     pass_end();
-    return RR_TEX_LIGHT0 - TUBE_FINE;
+    return RR_TEX_LIGHT0 - light;
 }
 
-static void tube_picture(void)
+rr_cmd *eng_shader_pass(int program, int light, int w, int h, rr_uniform **u)
 {
-#define LIGHT_OF(k) (RR_TEX_LIGHT0 - (k))
-    Tube t;
-    int fresh = scan_step(), now, before;
-    rr_uniform *u;
-
-    tube_size(&t);
-    t.kept = tube_shape[0] == t.wide && tube_shape[1] == t.lines && tube_shape[2] == t.dots;
-    if (!t.kept)
-        fresh = tube_first = 1;
-    else if (fresh)
-        tube_first = 0;
-    t.seconds = 0.0f;
-    if (fresh) {
-        /* the time the phosphor has had to fade. Pictures drawn at one moment are still a refresh apart on the screen */
-        t.seconds = (float)(tube_now - tube_before);
-        if (!(t.seconds > 1.0f / 240.0f))
-            t.seconds = 1.0f / 240.0f;
-        tube_before = tube_now;
-        tube_shape[0] = t.wide;
-        tube_shape[1] = t.lines;
-        tube_shape[2] = t.dots;
-        tube_turn = !tube_turn;
+    rr_cmd *d;
+    rr_pass *ps;
+    pass_begin(light < 0 ? RR_TARGET_WINDOW : RR_TARGET_LIGHT, 0);
+    ps = &F->passes[F->npasses - 1];
+    ps->clear[3] = 1.0f;
+    if (light >= 0) {
+        ps->layer = (uint32_t)light;
+        ps->width = (uint32_t)w;
+        ps->height = (uint32_t)h;
     }
-    now = !tube_turn;
-    before = tube_turn;
-
-    tube_raster(fresh);
-    if (fresh) {
-        const int32_t picture[3] = { RR_TEX_SIDE0 - (dots_only ? DOTS_MAIN : RASTER_MAIN) };
-        const int32_t veil[3] = { LIGHT_OF(TUBE_LINES), RR_TEX_SIDE0 - DOTS_WHO, RR_TEX_SIDE0 - DOTS_UNDER };
-        int even = t.lines == P->h && dots_behind(dots_only ? P->w : raster_points ? t.wide : 4 * P->w);
-        const int32_t finer = dots_only ? 0 : tube_fine(&t);
-        const int across = dots_only ? t.dots : t.wide;
-        int32_t lines[3], drive[3], dots;
-        u = tube_pass(&t, RR_TUBE_LINES, TUBE_LINES, across, t.lines, picture, 0);
-        u->f[3][0] = (float)raster_points;
-        if (even) {
-            u = tube_pass(&t, RR_TUBE_VEIL, TUBE_VEIL, across, t.lines, veil, RR_TEX_SIDE0 - DOTS_BEHIND);
-            u->f[3][0] = (float)(finer != 0);
-            F->cmds[F->ncmds - 1].tex[10] = finer;
-        }
-        lines[0] = lines[1] = LIGHT_OF(even ? TUBE_VEIL : TUBE_LINES);
-        lines[2] = finer;
-        u = tube_pass(&t, dots_only ? RR_TUBE_DOTS : RR_TUBE_VIDEO, TUBE_DRIVE, across, t.lines, lines, 0);
-        u->f[3][0] = (float)(finer != 0);
-        drive[0] = drive[1] = LIGHT_OF(TUBE_DRIVE);
-        drive[2] = 0;
-        tube_pass(&t, RR_TUBE_GUN, TUBE_PHOSPHOR + now, t.wide, 2 * t.lines, drive, LIGHT_OF(TUBE_PHOSPHOR + before));
-        dots = LIGHT_OF(TUBE_DRIVE);
-        if (!dots_only) {
-            tube_glass(&t, GLASS_DOTS, TUBE_NEAR, dots, 0, 0, 0.0f, 0);
-            dots = LIGHT_OF(TUBE_NEAR);
-        }
-        tube_glass(&t, GLASS_AXIS, TUBE_ACROSS, dots, 0, 0, 0.0095f, 0);
-        tube_glass(&t, GLASS_AXIS, TUBE_SPREAD, LIGHT_OF(TUBE_ACROSS), 0, 0, 0.0095f, 1);
-        tube_glass(&t, GLASS_SUM, TUBE_GLASS + now, LIGHT_OF(TUBE_SPREAD), dots, LIGHT_OF(TUBE_GLASS + before), 0.0f, 0);
-    }
-    {
-        const int32_t shown[3] = { RR_TEX_SIDE0 - RASTER_ROUND, LIGHT_OF(TUBE_PHOSPHOR + now), LIGHT_OF(TUBE_GLASS + now) };
-        int was = tube_first ? now : before;    /* none before it at this size: as if it had been there already */
-        u = tube_pass(&t, RR_TUBE_SCREEN, -1, 0, 0, shown, LIGHT_OF(TUBE_PHOSPHOR + was));
-        F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(TUBE_GLASS + was);
-        if (scan.on) {
-            u->f[5][0] = (float)(scan.end - scan.step);
-            u->f[5][1] = (float)scan.end;
-            u->f[5][2] = 1.0f;
-        }
-    }
-#undef LIGHT_OF
+    d = draw(program, u);
+    d->space = RR_SPACE_TARGET;
+    pass_end();
+    return d;
 }
 
 void eng_compose(rr_frame *f, const eng_picture *p)
 {
+    const eng_picture_shader *shader = eng_shader_now();
     F = f;
     P = p;
     raster_w = raster_h = raster_points = dots_only = 0;
-    if (tube_on) {
-        Tube t;
-        dots_only = tube_dots();
-        tube_size(&t);
-        raster_w = t.wide;
-        raster_points = !dots_only && tube_points();
-        raster_h = t.lines * (raster_points ? POINT_ROWS : t.lines > 300 ? 2 : 4);
-    }
+    nany_seen = 0;
+    if (shader)
+        shader->plan(f, p);
     compose_scene(f, p);
-    if (tube_on && f->npasses && f->passes[f->npasses - 1].target == RR_TARGET_WINDOW)
-        tube_picture();
-    else if (tube_shape[0]) {
-        tube_shape[0] = tube_shape[1] = 0;
-        scan_reset();
-    }
+    if (shader && f->npasses && f->passes[f->npasses - 1].target == RR_TARGET_WINDOW)
+        shader->show(f, p);
+    else
+        shader = NULL;
+    eng_shader_shown(shader);
 }

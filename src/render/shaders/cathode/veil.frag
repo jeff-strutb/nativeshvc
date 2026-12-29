@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-#include "tube.glsl"
+#include "cathode.glsl"
 layout(binding = 2) uniform sampler2D lines;        /* the lines' light */
 layout(binding = 3) uniform sampler2D shown;        /* alpha: the layer each dot shows, in eighths */
 layout(binding = 4) uniform sampler2D under;        /* alpha: the layer behind that */
@@ -15,7 +15,7 @@ layout(binding = 12) uniform sampler2D fine;        /* its alpha: where the pict
    out: half of it on every dot, over a background as sharp as it was drawn.
 
    How much of the cover alternates is what the trap and the comb of a set would find
-   (show_dots; tube.glsl combed), and it is the same everywhere: a letter is on its layer too. */
+   (dots.frag; cathode.glsl combed), and it is the same everywhere: a letter is on its layer too. */
 int layer(sampler2D of, ivec2 p)
 {
     return int(texelFetch(of, ivec2(clamp(p.x, 0, textureSize(of, 0).x - 1), p.y), 0).a * 8.0 + 0.5);
@@ -78,7 +78,7 @@ void main()
     evens *= combed(opposed, tall);
     if (gap) {
         /* The layer beside a gap may be of two colours, as a letter's edge and the shadow of the letter before it are. What a
-           set runs together is what stands out from the dots on both sides (show_dots): a dark gap beside a dark shadow does
+           set runs together is what stands out from the dots on both sides (dots.frag): a dark gap beside a dark shadow does
            not, however bright the stroke past it, and stays dark. */
         float dot_wide = float(size.x) / u.f[1].x;
         int l = clamp(int(float(p.x) + 0.5 - dot_wide), 0, size.x - 1), r = clamp(int(float(p.x) + 0.5 + dot_wide), 0, size.x - 1);

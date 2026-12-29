@@ -1,4 +1,4 @@
-/* Run with --headless --updates 110, at any RR_SIZE >= 512x448. What the display filter does with the scene's own layers: one
+/* Run with --headless --updates 110, at any RR_SIZE >= 512x448. What Cathode does with the scene's own layers: one
    drawn on every other dot is see-through and what lies behind it stays as sharp as with nothing before it, whether the layer is
    of tiles or of sprites, kept to a window, over colour maths, in a picture cropped at its sides, or between dots.
    RR_SAY=1 prints every number. */
@@ -89,7 +89,7 @@ static void draw(float between)
     (void)between;
     if (c >= CARDS)
         return;
-    nshvc_display_filter(NSHVC_FILTER_CRT);
+    nshvc_picture_shader_set(NSHVC_SHADER_CATHODE);
     if (c == CROPPED)
         screen.show_left = 32, screen.show_right = 224;
     nshvc_screen_set(&screen);
@@ -200,8 +200,8 @@ static void update(const nshvc_input *in)
         if (c == TILES)
             own = wave(p, 72, 184, 2, 0, &unused);
         require(left < (c == COLUMNS ? own : 0) + 0.02, names[c], "the veil's own dots left", left);
-        /* a little over: the bare one, twice as bright, pays for the gaps in white (show_tube one_share) and
-           flares more (tube.glsl), the covered one less */
+        /* a little over: the bare one, twice as bright, pays for the gaps in white (screen.frag one_share) and
+           flares more (cathode.glsl), the covered one less */
         require(bars / b[0] > 0.97 && bars / b[0] < 1.09, names[c], "sharpness of what lies behind, kept", bars / b[0]);
         require(fabs(mean / b[1] - 0.5) < 0.04, names[c], "light let through", mean / b[1]);
         if (c == WINDOW) {

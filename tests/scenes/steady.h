@@ -1,4 +1,4 @@
-/* steady.h: for tests that compare the display filter's pictures to a hair: a supply without fault (rr.h RR_STEADY).
+/* steady.h: for tests that compare Cathode's pictures to a hair: a supply without fault (rr.h RR_STEADY).
    Call it before nshvc_run. crt_surge looks at the fault itself. */
 #include <stdlib.h>
 static void steady(int on)

@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 40
-#define NSHVC_VERSION_PATCH 3
+#define NSHVC_VERSION_MINOR 41
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -309,12 +309,25 @@ typedef struct nshvc_screen {
 #define NSHVC_ASPECT_FILL (-1.0f)
 void nshvc_screen_set(const nshvc_screen *s);
 
-/* Game thread, off by default. Show the finished picture, overlays included,
-   on a simulated slot-mask television, at any window size. What lies round the
-   screen's shape stays as it is. No change to the game's coordinate space. On a
-   display that can go brighter than its white (HDR) the filter uses that by itself,
-   and on one of 120 Hz or more it draws the picture as a beam does, for sharper motion. */
-typedef enum nshvc_filter { NSHVC_FILTER_NONE, NSHVC_FILTER_CRT } nshvc_filter;
+/* (6.41) Game thread. The picture shader the finished picture is shown through, overlays included, from the next
+   picture on; none by default, and a game may change it at any time. A picture shader has the game's own dots and
+   layers to work from, not the finished window. What lies round the screen's shape stays as it is, and the game's
+   coordinate space does not change. */
+typedef enum nshvc_picture_shader {
+    NSHVC_SHADER_NONE,          /* the plain picture */
+    NSHVC_SHADER_CATHODE,       /* Cathode: a slot-mask television, at any window size. On a display that can go brighter than
+                                   its white (HDR) it uses that by itself, and on one of 120 Hz or more it draws the
+                                   picture as a beam does, for sharper motion */
+    NSHVC_SHADERS               /* how many there are */
+} nshvc_picture_shader;
+void nshvc_picture_shader_set(nshvc_picture_shader shader);
+/* its name, for a game that lists them: "None", "Cathode"; NULL past the last. Any thread */
+const char *nshvc_picture_shader_name(nshvc_picture_shader shader);
+
+/* the same by the names it had before 6.41 */
+typedef nshvc_picture_shader nshvc_filter;
+#define NSHVC_FILTER_NONE NSHVC_SHADER_NONE
+#define NSHVC_FILTER_CRT NSHVC_SHADER_CATHODE
 void nshvc_display_filter(nshvc_filter filter);
 
 typedef struct nshvc_limits {
@@ -605,7 +618,7 @@ void nshvc_fixed_fade(uint32_t first, uint32_t count, const uint32_t *colours);
 /* (6.39) a fixed colour that goes by steps from line to line (NSHVC_LINE_FIXED, with NSHVC_LINE_SUBTRACT), as the shade of a
    menu's window, drawn as the smooth shade the steps stand for, at the window's own pixels: never more than half a step from
    what the game gave. `most`: how many steps of 32 two lines beside each other may be apart in one shade; what is further
-   apart is an edge and stays one. 0, as it is at first: the steps are drawn as they are, but under the display filter, which
+   apart is an edge and stays one. 0, as it is at first: the steps are drawn as they are, but under Cathode, which
    has shades of single steps smooth in any case. Kept until the next call. */
 void nshvc_shades_smooth(uint8_t most);
 

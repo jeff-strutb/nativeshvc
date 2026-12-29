@@ -1,4 +1,4 @@
-/* The display filter's supply (tube.glsl): a picture suddenly brighter swells until the supply has caught up.
+/* Cathode's supply (cathode.glsl): a picture suddenly brighter swells until the supply has caught up.
      RR_SIZE=1191x893 crt_surge --headless --updates 130        (RR_HDR=2.2: a display that goes brighter)
    Bars of black, greys, white and the three guns are held first: every picture is the one before, to the bit. Then the
    screen's lower half turns white, stays, and turns black: a mark near the side goes outward and comes back, then inward and
@@ -52,7 +52,7 @@ static void draw(float between)
     p[8] = drawn >= HELD && drawn < OUT ? 0xffffff : 0;
     nshvc_palette_write_rgb(0, 9, p);
     nshvc_screen_set(&s);
-    nshvc_display_filter(NSHVC_FILTER_CRT);
+    nshvc_picture_shader_set(NSHVC_SHADER_CATHODE);
     nshvc_mode_set(3, 0, 0);
     nshvc_layer_set(0, &layer);
     drawn++;

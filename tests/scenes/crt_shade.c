@@ -52,7 +52,7 @@ static void draw(float between)
     nshvc_blend b = { .use_fixed = 1, .layers = 1 << 5, .half = sc == 3 };
 
     (void)between;
-    nshvc_display_filter(sc ? NSHVC_FILTER_CRT : NSHVC_FILTER_NONE);
+    nshvc_picture_shader_set(sc ? NSHVC_SHADER_CATHODE : NSHVC_SHADER_NONE);
     nshvc_screen_set(&s);
     nshvc_mode_set(1, 0, 0);
     nshvc_blend_set(&b);

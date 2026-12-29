@@ -1,8 +1,8 @@
-/* Run with --headless --updates 132, at any RR_SIZE >= 512x448. A scene that scrolls between dots under the display filter:
+/* Run with --headless --updates 132, at any RR_SIZE >= 512x448. A scene that scrolls between dots under Cathode:
    a stroke one dot wide and one a line tall, of tiles that cover all behind them, of see-through ones and of sprites, is as
    bright at every sixteenth of a dot as on one, and lies where it was put; so nothing pulses or jumps as it moves, nor as
    the scene comes to rest on whole dots, which the beam is sent another way. A white line as tall as a scanline is over the
-   window's white in its middle and gives up a little of its light there (show_tube lines_light): 4 hundredths at most, where
+   window's white in its middle and gives up a little of its light there (screen.frag lines_light): 4 hundredths at most, where
    nothing else may lose 2. RR_SAY=1 prints every number. */
 #include "nshvc/nshvc.h"
 #include "steady.h"
@@ -58,7 +58,7 @@ static void draw(float between)
     (void)between;
     if (kind >= KINDS)
         return;
-    nshvc_display_filter(NSHVC_FILTER_CRT);
+    nshvc_picture_shader_set(NSHVC_SHADER_CATHODE);
     nshvc_screen_set(&screen);
     nshvc_mode_set(1, 0, 0);
     l.map = kind == SPRITE ? plain : maps[kind][upright];

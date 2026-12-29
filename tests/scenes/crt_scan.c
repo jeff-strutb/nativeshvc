@@ -1,4 +1,4 @@
-/* crt_scan.c: the television's beam crossing the screen over several refreshes (compose.c, show_tube.frag), checked as a
+/* crt_scan.c: the television's beam crossing the screen over several refreshes (cathode.c, screen.frag), checked as a
    display would add it up. Each picture read is one refresh. Over a whole crossing every pixel gives the light the steady
    picture has; at any moment a lit pixel has the steady one's hue; and no point is lit for longer than its own light asks.
      RR_SCAN=4 RR_SIZE=1371x893 crt_scan --headless --updates 40        (RR_HDR=2.2: a display that goes brighter) */
@@ -78,7 +78,7 @@ static void look(const uint32_t *p, int w, int h)
     }
     if (at < over - 1)
         return;
-    /* a burst is as bright as the display goes, but no more than twice white (show_tube.frag BURST) */
+    /* a burst is as bright as the display goes, but no more than twice white (screen.frag BURST) */
     const char *e = getenv("RR_HDR");
     double above = e && atof(e) > 1 ? atof(e) : 1, longer = above > 2 ? above / 2 : 1;
     double worst = 0, mean = 0, all = 0;
@@ -125,7 +125,7 @@ static void draw(float between)
     const nshvc_rect r = { 0, 0, W, H };
     (void)between;
     nshvc_screen_set(&s);
-    nshvc_display_filter(NSHVC_FILTER_CRT);
+    nshvc_picture_shader_set(NSHVC_SHADER_CATHODE);
     nshvc_draw_list_clear(list, W, H);
     nshvc_draw_image(list, image, &r, NULL);
     nshvc_picture_lists(&list, 1, 0);
