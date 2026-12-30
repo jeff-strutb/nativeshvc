@@ -36,6 +36,7 @@ typedef struct {
     enum { RR_KEEP_FREE, RR_KEEP_DRAWN, RR_KEEP_SHOWN } state;
     uint64_t no, mark, last;        /* in the order they were drawn; the backend's; the last refresh that reads it */
     int refreshes, count;
+    float from_hz;
     rr_cmd cmds[RR_SCAN_CMDS];
     rr_uniform uniforms[RR_SCAN_CMDS];      /* without what the backend adds (rr_scan_uniform) */
     float clear[4], aspect;
@@ -122,6 +123,7 @@ static inline void rr_scan_give(const rr_frame *f, const rr_pass *ps, float aspe
     k->no = ++rr_scan.drawn;
     k->mark = mark;
     k->refreshes = ps->refreshes;
+    k->from_hz = ps->from_hz;
     k->count = (int)ps->count;
     for (i = 0; i < ps->count; i++) {
         k->cmds[i] = f->cmds[ps->first + i];
@@ -208,7 +210,7 @@ static inline int rr_scan_next(int (*finished)(uint64_t mark), rr_scan_picture *
     }
     *from = (float)(rr_scan.end - rr_scan.step);
     *till = (float)rr_scan.end;
-    if (end || host_display_rate() < RR_SCAN_FROM_HZ) {
+    if (end || (rr_scan.now >= 0 && host_display_rate() < rr_scan.keep[rr_scan.now].from_hz)) {
         /* the last, or the display is slower as of now: all of a crossing's light at once, as bright and steady, until a picture comes
            without a beam */
         *from = 0.0f;

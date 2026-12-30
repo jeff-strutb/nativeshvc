@@ -2680,8 +2680,9 @@ int rr_draw(rr_frame *f)
 {
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, k, turns = 0, mirror = 0, iw, ih, sink, window;
     float aspect = f->aspect;
-    rr_glow glow = rr_glow_of(f, windowed, 1);
-    const rr_pass *beam = windowed ? rr_scan_pass(f) : NULL;
+    const int shown = windowed && !f->try_w;        /* for the window; else with none, or only tried */
+    rr_glow glow = rr_glow_of(f, shown, 1);
+    const rr_pass *beam = shown ? rr_scan_pass(f) : NULL;
     uint32_t image = 0;
     size_t i;
     VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -2715,7 +2716,7 @@ int rr_draw(rr_frame *f)
     }
     f->nshaders = 0;
 
-    if (windowed) {
+    if (shown) {
         /* the window this frame, held until the frame is shown: when it went or is another
            (Android's, after the app was away), its surface let go, and one made on a new one */
         int ww = 0, wh = 0;
@@ -2745,6 +2746,10 @@ int rr_draw(rr_frame *f)
                 sc_h = wh;
                 sc_failed = 0;
                 sc_ok = swapchain_make(ww, wh, glow.wide && have_spaces, beam != NULL);
+#if defined(__ANDROID__)
+                if (sc_ok)
+                    host_turn_ask(sc_window);
+#endif
                 if (sc_lost)
                     window_drop();      /* made again from the window next frame */
                 /* a display just turned: the window already has its new size while the surface may still
@@ -2772,16 +2777,12 @@ int rr_draw(rr_frame *f)
             oh = last_w ? last_h : f->height;
         }
     } else {
-        const char *e = getenv("RR_SIZE");
-        if (e)
-            sscanf(e, "%dx%d", &ow, &oh);
-        else
-            aspect = 0;
+        rr_unshown(f, &ow, &oh, &aspect);
     }
     if (ow < 1 || oh < 1)
         ow = oh = 1;
 
-    if (windowed && !(show && sc_wide)) {
+    if (shown && !(show && sc_wide)) {
         const rr_glow none = { 0, 0, 1.0f, 1.0f, 0 };
         glow = none;
     }
@@ -2797,8 +2798,9 @@ int rr_draw(rr_frame *f)
     iw = image_w(ow, oh, turns);            /* the window-sized targets' own size: the display's orientation */
     ih = image_h(ow, oh, turns);
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
-    /* with no window at all and RR_DRAW, the window's pass runs into an image kept for it, never read or shown */
-    sink = draw_all && !windowed && has_window(f);
+    /* with no window at all and RR_DRAW, or in a frame that is tried, the window's pass runs into an image kept for it, never read or
+       shown */
+    sink = ((draw_all && !windowed) || f->try_w) && has_window(f);
     window = show || sink;
     others = window || beam || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
     rr_lights_fit(f, aspect, ow, oh);
@@ -2827,6 +2829,10 @@ int rr_draw(rr_frame *f)
         memcpy((char *)F->ubuf.at + f->nuniforms * 256, &u, sizeof u);
     }
 
+#if defined(__ANDROID__)
+    if (show)
+        host_turn_wait();
+#endif
     if (show) {
         VkResult r = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, F->acquire, VK_NULL_HANDLE, &image);
         /* an index is always one of the images made (as many as there are) */
@@ -2879,7 +2885,14 @@ int rr_draw(rr_frame *f)
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &sc_done[image];
     }
-    submit(&si);
+    if (f->try_w) {
+        const uint64_t from = host_ticks_ns();      /* the frame before it was waited for as well */
+        submit(&si);
+        wait_frame(F);
+        f->try_ms = (double)(host_ticks_ns() - from) / 1e6;
+    } else {
+        submit(&si);
+    }
     if (beam) {
         in_pieces = 0;
         wait_frame(F);                  /* its last two: the beam's now */
@@ -2901,7 +2914,7 @@ int rr_draw(rr_frame *f)
         else if (r != VK_SUCCESS)
             sc_ok = 0;
     }
-    if (windowed)
+    if (shown)
         host_window_give(sc_window);    /* kept: a surface on it, or its having been tried */
     ever = 1;
     last_w = ow;

@@ -36,7 +36,7 @@ The engine owns the loop. It calls your game only through these functions, and n
 
 **`draw` sets the whole picture** (sections 3 to 5). The engine takes what you set when `draw` returns, and the render thread draws it while your game goes on. Since 6.23 two pictures are in flight. The next one is asked for as soon as the render thread takes one, so your game updates and draws it while the one before is being recorded and is on the GPU. The game is never more than one picture ahead, so a picture is drawn at most one picture longer before it's shown than it was before 6.23.
 
-**Displays that refresh at `update_hz`** (6.34). This is for macOS, on a display with one rate that's within 1 in 100 of yours. Each picture there is one update on from the one before, and `between` is 1. If updates went by the clock alone, a late picture would be followed by one that's two updates on and then one that's none on, and you'd see that as a jump.
+**Displays that refresh at `update_hz`** (6.34). This is for macOS, on a display with one rate that's within 1 in 100 of yours, and for iPhones, iPads and Android, which always show 60 pictures a second (section 10). Each picture there is one update on from the one before, and `between` is 1. If updates went by the clock alone, a late picture would be followed by one that's two updates on and then one that's none on, and you'd see that as a jump.
 
 The clock still keeps this within bounds. An update runs without a picture once it's 2.5 updates late. Time the display lost is let go at 1 part in 50 at most, but not while the game's socket is open (section 8.1), because networked machines have to keep to one time. While pictures come late the engine takes a third drawable, which costs a refresh of lag. It gives that back after a minute without a late picture.
 
@@ -262,15 +262,17 @@ How far it goes follows what the display can show at that moment, and with no he
 
 Because it's narrow, it leaves most of a letter's strokes alone. It takes no more from a place than stands out there from the dots on both sides, so it doesn't draw faint columns beside a strong edge the way a narrow filter alone does. For the same reason, the outermost few columns of a striped area keep some of their stripes.
 
-**The beam (motion).** If a display shows at least two pictures for each of the tube's, the picture is drawn from the top down over that many refreshes, like a TV's is. You see moving things for less long, so they stay sharp as your eye follows them. There's no setting.
+**The beam (motion).** If a display shows at least two pictures for each of the tube's, the picture is drawn from the top down over that many refreshes, like a TV's is. You see moving things for less long, so they stay sharp as your eye follows them.
 
 Each point gives exactly the light it would have had, in one burst no brighter than the window's white (twice that at most in HDR). All three guns' bursts are the same length, so brightness and hue stay put. A dim point's burst is short. In SDR full white never goes out, so the brightest things gain the least. The method follows the CRT beam simulator by Mark Rejhon (Blur Busters) and Timothy Lottes (blurbusters.com/crt). The code is this engine's own.
 
 - It takes a whole number of refreshes to a crossing, because a fraction would pulse: 2 at 120, 144 and 165 Hz, and 4 at 240. A game under 50 updates a second has each picture drawn more than once.
-- If the display is at 120 Hz or more, the beam is on. If it's under that, it's off. It changes with the very next picture, and nothing else decides: the engine never watches how the game is running. HDR works the same way, on when the display offers it and off when it doesn't.
+- When the game starts, the engine finds out once whether the computer can do it. The display has to be at 120 Hz or more, and the GPU has to draw Cathode's most expensive picture, at the display's full size, inside a 120th of a second three times in a row. You don't see any of it. It takes half a second at the most, and nothing at all on a slower display.
+- The answer stands for as long as the game runs. The engine never watches how the game is doing. The one thing that turns the beam off later is the display itself: move the window to one under 120 Hz and it's gone with the next refresh, and it's back when you move it back.
+- Players can overrule the test in `settings.txt` (section 8), which has `beam=auto`, `on` or `off`. It isn't meant for your settings menu.
 - The beam doesn't wait for the game. It runs on its own thread, at every refresh, from the last picture the GPU finished. If a picture is late, the one before it gets another whole crossing. You'd see something move a moment late, but the light stays the same, so a slow game can't make it flash. To make room, the screen has one more picture waiting than it would without the beam, which is one refresh of extra lag.
-- iPhones and iPads with a 120 Hz screen have it. Android doesn't yet, because I haven't tested it there. Everything else in Cathode is the same.
-- The rate is the one the system gives for the display. On a Mac with ProMotion it's the most the display can do. Linux needs RandR (`libXrandr`), and without it the beam is off.
+- Phones and tablets don't have it, because they run at 60. Everything else in Cathode is the same there.
+- The rate is the one the system gives for the display. On a Mac with ProMotion it's the most the display can do, or 60 in Low Power Mode. Linux needs RandR (`libXrandr`), and without it the beam is off.
 - The beam goes ahead of the game's own drawing on the GPU. Direct3D 12 has a queue for work that comes first, and on Metal it has a queue to itself. Direct3D 11 and Vulkan have no such thing, so there each picture is sent a pass at a time, with at most two waiting. The beam is never behind more than that.
 - A game that draws in between its updates with `between` shows one of those pictures for each crossing.
 - A 60 Hz tube flickers a little, and so does this. If the system itself misses a refresh, the beam carries on from where it was, so nothing goes unlit. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
@@ -1057,6 +1059,11 @@ changed. If a copy fails, the marker isn't written and the next start tries agai
 **`PORT_SAVEDIR`**, where a host has it, names the save folder outright and wins over all of this. Nothing is chosen, carried
 over or reported.
 
+**`settings.txt`** (6.43) is in the same folder on macOS, Windows and Linux. The engine writes it the first time the game
+starts and never changes it after that. It's for settings a player changes by hand in a text editor, and there's one so far:
+`beam=auto` lets the engine decide whether Cathode's beam can run (section 3.1), `beam=on` skips the test and `beam=off` leaves
+the beam out. Turned on, it still needs a display that refreshes fast enough. The game reads it when it starts.
+
 **If you package a game**, keep its save folder when you replace a build. That's `save` beside the program on Windows and
 Linux, and `<id>-save` beside the `.app` on macOS. A rebuild or update that clears the output folder deletes the player's
 records. Ship the game without that folder, since it's made on the first start, and never ship one with your own saves in it.
@@ -1127,8 +1134,12 @@ drawn. Metal on macOS does this with two drawables, Vulkan with the surface's fe
 and 11 with a frame latency of 1 through the swap chain's waitable object.
 
 Metal on iOS keeps three drawables, CAMetalLayer's own number. A picture there is on screen two refreshes after it's handed
-on, so with two drawables the pictures came half as often as the display refreshed. An iPhone app can refresh above 60 Hz
-because `nshvc_game` writes `CADisableMinimumFrameDurationOnPhone` in its Info.plist.
+on, so with two drawables the pictures came half as often as the display refreshed.
+
+iPhones, iPads and Android show 60 pictures a second, however fast the screen is (6.43). Phones don't like
+to keep a game at 120, and an even 60 looks better than a 120 that comes and goes. The engine asks the system to
+run the screen at 60. If Android leaves it faster, a picture still goes out only every 60th of a second. On a 120 Hz phone
+this costs some lag, because each of those two refreshes is twice as long.
 
 If the display isn't showing any of the pictures, because the window is covered, the engine draws once an update at most, the
 same as for a minimized window. It can tell from Metal's presented time being 0 three times in a row, or from Direct3D 12's
@@ -1142,7 +1153,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.2.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.43.0.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1157,6 +1168,10 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.43.0: iPhones, iPads and Android are held to 60 pictures a second, each exactly one update on from the last, and Cathode's beam
+  is off there. Everywhere else the engine tests once, as the game starts and out of sight, whether the display and the GPU
+  can do the beam at 120 Hz, and that settles it until the game is closed. `settings.txt` in the save folder can force the beam on or
+  off. `nshvc_game` doesn't write `CADisableMinimumFrameDurationOnPhone` any more. No API change.
 - 6.42.2: Cathode's beam no longer depends on how fast the game draws. It has its own thread and shows every refresh of a 120 Hz
   or faster display from the last finished picture, so a late picture isn't a flash any more. That needs one more refresh of lag. It works
   that way on Metal, Direct3D 11, Direct3D 12 and Vulkan, and it's off on Android until I've tested it there. If the display

@@ -241,7 +241,7 @@ static void render_thread(void *arg)
     for (;;) {
         rr_frame *p;
         uint64_t drawn, began;
-        int paced;
+        int paced, tried;
         host_mutex_lock(hs_lock);
         for (;;) {
             /* the renderer is the game thread's while it reads the picture: a
@@ -271,6 +271,7 @@ static void render_thread(void *arg)
         hs_busy = 1;
         p = hs_packet;
         drawn = p->update;
+        tried = p->try_w;
         /* the next picture asked for now (6.23): the game updates and draws it while this one is drawn and on the GPU */
         hs_want = 1;
         host_cond_broadcast(game_wake);
@@ -287,7 +288,7 @@ static void render_thread(void *arg)
            the window has changed, or a game update's time has passed since
            this one began, so pictures go on while paused at the game's own
            rate, never faster */
-        if (!paced && !headless) {
+        if (!paced && !headless && !tried) {
             uint64_t until = began + NS_PER_S / game.update_hz, now;   /* at least 1 ns: nshvc_run takes no faster rate */
             while (hs_updates == drawn && !hs_window && !hs_quit && (now = host_ticks_ns()) < until)
                 host_cond_wait(render_wake, hs_lock, until - now);
@@ -450,6 +451,7 @@ static void one_draw(float between)
     last_engine_ms = (double)(host_ticks_ns() - t1) / 1e6;
     p->update = updates;
     p->between = between;
+    p->try_w = 0;
     host_mutex_lock(hs_lock);
     hs_packet = p;
     hs_ready = 1;
@@ -617,6 +619,58 @@ static void run_live(void)
 #undef DUE
 }
 
+/* Whether Cathode's beam can be had here, found once as the game starts and never again: settings.txt has it as somebody wants it, or
+   else the display is looked at and the computer tried. Cathode's whole work for a picture is drawn as large as the display, some
+   times over, and not shown. If the GPU gets through it in a refresh of 120 Hz, with a scene that costs as much as any, it can do
+   that all day: in play it has two of those for each picture. A GPU at rest runs slowly, so it is given a while to wake up. */
+#define TRY_MS (1000.0 / 120.0)
+#define TRY_RUN 3               /* so many in a row, which one lucky one is not */
+#define TRY_NS 500000000ull     /* the longest it takes, from the first on, whose programs are made ready first */
+static int beam_try(int w, int h)
+{
+    uint64_t since = 0;
+    int run = 0;
+    eng_shader_try(1);
+    while (run < TRY_RUN && (!since || host_ticks_ns() - since < TRY_NS) && wait_for_render()) {
+        rr_frame *p;
+        eng_picture_begin();
+        eng_shader_at(updates, 0);
+        p = eng_picture_end();
+        p->update = updates;
+        p->between = 0;
+        p->try_w = w;
+        p->try_h = h;
+        p->try_ms = 0;
+        host_mutex_lock(hs_lock);
+        hs_packet = p;
+        hs_ready = 1;
+        host_cond_broadcast(render_wake);
+        while ((hs_ready || hs_busy) && !hs_gone)
+            host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
+        host_mutex_unlock(hs_lock);
+        run = p->try_ms > 0 && p->try_ms < TRY_MS ? run + 1 : 0;
+        if (!since)
+            since = host_ticks_ns();
+    }
+    eng_shader_try(0);
+    return run >= TRY_RUN;
+}
+
+static void beam_find(void)
+{
+    eng_beam_asked how = ENG_BEAM_OFF;
+    if (!headless && !host_phone()) {
+        how = eng_settings_beam();
+        if (how == ENG_BEAM_AUTO) {
+            int w, h;
+            host_display_pixels(&w, &h);
+            if (host_display_rate() < RR_SCAN_FROM_HZ || w < 1 || h < 1 || !beam_try(w, h))
+                how = ENG_BEAM_OFF;
+        }
+    }
+    eng_beam_is(how);
+}
+
 static void game_thread(void *arg)
 {
     (void)arg;
@@ -633,6 +687,7 @@ static void game_thread(void *arg)
             host_cond_wait(game_wake, hs_lock, HOST_WAIT_FOREVER);
         host_mutex_unlock(hs_lock);
     }
+    beam_find();
     eng_sound_start(&game.music, headless, sound_path, heard_path);
     if (headless)
         run_headless();

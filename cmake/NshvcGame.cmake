@@ -73,9 +73,7 @@ ${_network}  <application android:label=\"${G_TITLE}\" ${_icon}android:hasCode=\
       set(_add "\t<key>NSLocalNetworkUsageDescription</key><string>${G_NETWORK}</string>\n")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-      # CMake's own Info.plist with keys added: CADisableMinimumFrameDurationOnPhone, without which an iPhone's
-      # display shows an app at 60 Hz at most (iPads have no such limit); with an icon, its asset catalog, named
-      string(APPEND _add "\t<key>CADisableMinimumFrameDurationOnPhone</key><true/>\n")
+      # CMake's own Info.plist, with an icon's asset catalog named
       if(G_ICON)
         set(_sdk iphoneos)
         if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")

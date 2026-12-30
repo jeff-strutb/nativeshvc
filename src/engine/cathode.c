@@ -42,9 +42,9 @@ static int shape[3];            /* the size the other was drawn at in the pictur
 static double before_at;        /* the game's time at the picture before, in seconds */
 
 /* The beam's crossing. On a display at 120 Hz or more the television draws each picture as a set does, from the top down, over a
-   whole number of refreshes (a fraction would pulse), so what moves stays sharp. The display's rate now is all that says so
-   (host_display_rate): at 120 the beam is there from the next picture, and under it gone. How the pictures come in play is not
-   looked at.
+   whole number of refreshes (a fraction would pulse), so what moves stays sharp. Whether this computer does it is found once, as the
+   game starts (loop.c beam_find), and how the pictures come in play is not looked at. After that only the display's rate counts
+   (host_display_rate), as a window can be moved to a slower one: under 120 the beam is gone from the next picture.
    A refresh longer than the others is a flash, some of the screen lit twice and some not at all, so none may be late. The renderer
    therefore runs the beam's pass at every refresh by itself, from the last pictures finished, and a picture that is late is only
    late (render/rr_scan.h). With no window, a test's RR_SCAN=N has a picture here for each refresh. */
@@ -54,6 +54,8 @@ static struct {
     int on, over;               /* over: the refreshes a crossing takes */
     int at;                     /* a test's: the refresh of the crossing this picture is, from 1 */
 } scan;
+static eng_beam_asked beam = ENG_BEAM_OFF;      /* eng_beam_is */
+void eng_beam_is(eng_beam_asked how) { beam = how; }
 
 
 static struct { int there, times; uint64_t update, hash; } held;    /* the picture before (same_picture); times: how often it has been asked for again */
@@ -182,7 +184,7 @@ static int same_picture(void)
             laid.there &= laid.tex[k] != wrote[i];
     scene.since++;
     laid.since++;
-    return held.times > 0 && held.times < KEPT_FOR;
+    return held.times > 0 && held.times < KEPT_FOR && !eng_shader_trying;
 }
 
 /* The scene's passes, all there are so far, are in the frame. If they draw what the last ones drawn did, to the bit, what those
@@ -197,7 +199,7 @@ static int scene_still(void)
     host_window_sizes(&size[0], &size[1], &points[0], &points[1]);      /* the picture's shape can be the window's */
     h = hash_on(hash_on(hash_on(h, F->cmds, F->ncmds * sizeof *F->cmds), F->passes, F->npasses * sizeof *F->passes), size, sizeof size);
     h = hash_on(h, &F->aspect, sizeof F->aspect);
-    if (scene.there && !scene.changed && h == scene.hash && scene.since < KEPT_FOR) {
+    if (scene.there && !eng_shader_trying && !scene.changed && h == scene.hash && scene.since < KEPT_FOR) {
         for (i = 0; i < F->npasses; i++)
             if (!F->passes[i].width)            /* those of a size of their own are the scene's: what lies round it is the window's */
                 F->passes[kept++] = F->passes[i];
@@ -253,12 +255,15 @@ static int scan_test(void)
 }
 static int scan_over(void)
 {
-    const double hz = eng_shader_time()->hz, shows = host_display_rate();
+    const double hz = eng_shader_time()->hz, rate = host_display_rate();
+    const double shows = beam == ENG_BEAM_OFF ? 0 : beam == ENG_BEAM_AUTO && rate < RR_SCAN_FROM_HZ ? 0 : rate > 0 ? rate : 120.0;
     double crossings = hz;
     int over;
+    if (eng_shader_trying)
+        return 2;
     while (crossings < SCAN_LEAST_HZ)
         crossings += hz;
-    over = !host_windowed() ? scan_test() : shows >= RR_SCAN_FROM_HZ ? (int)(1.03 * shows / crossings) : 0;
+    over = !host_windowed() ? scan_test() : (int)(1.03 * shows / crossings);
     return over > SCAN_MOST ? SCAN_MOST : over;
 }
 
@@ -428,8 +433,8 @@ static void plan(rr_frame *f, const eng_picture *p)
     int ways, rows, coarse;
     F = f;
     P = p;
-    ways = P->h <= LINES_MOST ? eng_scene_between() : 3;
-    on_points = ways && P->h <= 300 && eng_scene_points();
+    ways = P->h <= LINES_MOST && !eng_shader_trying ? eng_scene_between() : 3;
+    on_points = ways && P->h <= 300 && !eng_shader_trying && eng_scene_points();
     on_dots = !ways || (on_points && ways == 2);
     tube_size(&t);
     if (!ways)
@@ -563,6 +568,7 @@ static void show(rr_frame *f, const eng_picture *p)
         ps->when = RR_SHOWN;
         ps->refreshes = (uint8_t)scan.over;
         ps->keep = (uint8_t)keep;
+        ps->from_hz = beam == ENG_BEAM_ON ? 0.0f : RR_SCAN_FROM_HZ;
         u->f[5][0] = (float)(scan.at - 1) / (float)scan.over;
         u->f[5][1] = (float)scan.at / (float)scan.over;
         u->f[3][0] = 1.0f;

@@ -22,7 +22,7 @@ Section 11 of [docs/api.md](docs/api.md) lists what every version added. [docs/n
 
 The engine runs the main loop. It calls your `update` at whatever rate you pick, and your `draw` once per picture. `draw` is told how far it is between two updates, and sprites, layers and Mode 7 can all sit between pixels (in 256ths), so movement can be smooth on a fast display.
 
-- On a Mac whose display refreshes at your game's own rate, every picture is exactly one update after the last one. If pictures start coming in late, the engine keeps an extra one ready.
+- On phones, and on a Mac whose display refreshes at your game's own rate, every picture is exactly one update after the last one. If pictures start coming in late on a Mac, the engine keeps an extra one ready.
 - Run-ahead is there if you want it. The engine steps your game up to 8 updates ahead for the picture, then puts everything back, so the player sees a button press sooner. You tell it what your game's state is, and `--ahead-check` catches anything you forgot.
 - The system, game, renderer and audio each get their own thread, and there's a job pool for your own work. Your game makes the next picture while the last one is being drawn.
 - Game state only depends on the updates that ran and their input, so a recorded run plays back the same.
@@ -55,7 +55,7 @@ Other CRT shaders filter a finished picture. Cathode works from the game's own d
 - Dithered shadows and waterfalls turn see-through, and what's behind them stays sharp. Small text keeps its holes.
 - Flat colors keep their brightness and hue.
 - It turns HDR on by itself if the display supports it (macOS, iOS 16 and up, and Windows).
-- At 120 Hz or more it draws the picture the way a beam does, over several refreshes, so motion is sharper. The beam keeps its own time, so a slow game can't make it flash.
+- On a 120 Hz display it draws the picture the way a beam does, over several refreshes, so motion is sharper. The game tests for that by itself when it starts. The beam keeps its own time, so a slow game can't make it flash. Phones run at 60 and don't have it.
 
 Your game turns it on with `nshvc_picture_shader_set`, and can change it at any time. It's off by default. The engine can hold any number of picture shaders and knows each one's name, so your settings menu can list them all.
 

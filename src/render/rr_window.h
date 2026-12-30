@@ -41,6 +41,20 @@ static inline void rr_lights_fit(rr_frame *f, float aspect, int ow, int oh)
         }
 }
 
+/* the size of a picture that goes into no window, and its shape: a frame's that is tried, else RR_SIZE's, else its own units, filled */
+static inline void rr_unshown(const rr_frame *f, int *w, int *h, float *aspect)
+{
+    const char *e = getenv("RR_SIZE");
+    *w = f->try_w ? f->try_w : f->width;
+    *h = f->try_w ? f->try_h : f->height;
+    if (f->try_w)
+        return;
+    if (e)
+        sscanf(e, "%dx%d", w, h);
+    else
+        *aspect = 0;
+}
+
 /* whether a pass is left out for when it is run (rr_pass.when). read: the frame is run again for a game to read the picture of a window */
 static inline int rr_not_now(const rr_pass *p, int read) { return p->when == (read ? RR_SHOWN : RR_READ); }
 

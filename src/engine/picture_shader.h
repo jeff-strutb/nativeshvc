@@ -23,6 +23,7 @@ typedef struct eng_picture_shader {
     void (*stop)(void);         /* the picture after its last is shown some other way */
 } eng_picture_shader;
 extern const eng_picture_shader eng_cathode;
+extern int eng_shader_trying;   /* eng_shader_try */
 
 /* picture_shader.c */
 typedef struct { uint64_t update; double at, hz; } eng_time;    /* the game's update, its time in seconds, and its updates a second */

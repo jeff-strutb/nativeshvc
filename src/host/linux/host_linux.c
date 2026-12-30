@@ -69,6 +69,7 @@ static void (*pXRRFreeCrtcInfo)(XRRCrtcInfo *);
 static void (*pXRRFreeScreenResources)(XRRScreenResources *);
 static int (*pXTranslateCoordinates)(Display *, XWindow, XWindow, int, int, int *, int *, XWindow *);
 static _Atomic double rate_now;       /* host_display_rate */
+static _Atomic int across_now, down_now;      /* host_display_pixels */
 static void rate_read(void);
 
 static Display *(*pXOpenDisplay)(const char *);
@@ -308,6 +309,8 @@ float host_display_scale(void) { return atomic_load(&scale_now); }
 void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
 double host_display_rate(void) { return atomic_load(&rate_now); }
+void host_display_pixels(int *w, int *h) { *w = atomic_load(&across_now); *h = atomic_load(&down_now); }
+int host_phone(void) { return 0; }
 
 /* on the event thread, as the window is shown, moved or sized: the rate of the display its middle is on, by that display's mode */
 static void rate_read(void)
@@ -323,12 +326,15 @@ static void rate_read(void)
         XRRCrtcInfo *c = pXRRGetCrtcInfo(dpy, all, all->crtcs[i]);
         if (!c)
             continue;
-        if (c->mode && x >= c->x && y >= c->y && x < c->x + (int)c->width && y < c->y + (int)c->height)
+        if (c->mode && x >= c->x && y >= c->y && x < c->x + (int)c->width && y < c->y + (int)c->height) {
+            atomic_store(&across_now, (int)c->width);
+            atomic_store(&down_now, (int)c->height);
             for (k = 0; k < all->nmode; k++) {
                 const XRRModeInfo *m = &all->modes[k];
                 if (m->id == c->mode && m->htotal && m->vtotal)
                     hz = (double)m->dot_clock / ((double)m->htotal * m->vtotal) * (m->flags & 0x10 ? 2 : 1) / (m->flags & 0x20 ? 2 : 1);  /* interlaced; each line twice */
             }
+        }
         pXRRFreeCrtcInfo(c);
     }
     pXRRFreeScreenResources(all);

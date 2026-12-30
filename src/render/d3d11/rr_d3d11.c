@@ -1906,7 +1906,7 @@ static void scan_give(const rr_frame *f, const rr_pass *ps, float aspect, rr_glo
 static int frame_draw(rr_frame *f, const rr_pass *beam);
 int rr_draw(rr_frame *f)
 {
-    const rr_pass *beam = swapchain ? rr_scan_pass(f) : NULL;
+    const rr_pass *beam = swapchain && !f->try_w ? rr_scan_pass(f) : NULL;
     int paced;
     if (!turn_made) {
         InitializeCriticalSection(&turn);
@@ -1937,9 +1937,11 @@ int rr_draw(rr_frame *f)
 static int frame_draw(rr_frame *f, const rr_pass *beam)
 {
     size_t i, p, mips;
+    uint64_t from;
+    const int shown = swapchain && !f->try_w;       /* for the window; else with none, or only tried */
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, sink, window;
     float aspect = f->aspect;
-    rr_glow glow = rr_glow_of(f, swapchain != NULL, 1), plain = glow;
+    rr_glow glow = rr_glow_of(f, shown, 1), plain = glow;
 
     if (!swapchain && done_ended[done_at % INFLIGHT])
         wait_gpu(done[done_at % INFLIGHT]);
@@ -1966,7 +1968,7 @@ static int frame_draw(rr_frame *f, const rr_pass *beam)
         f->shaders[i].code = NULL;
     }
     f->nshaders = 0;
-    if (swapchain) {
+    if (shown) {
         int ww = 0, wh = 0;
         host_window_pixels(&ww, &wh);
         if (ww >= 1 && wh >= 1) {
@@ -1987,27 +1989,24 @@ static int frame_draw(rr_frame *f, const rr_pass *beam)
             oh = last_h;
         }
     } else {
-        const char *e = getenv("RR_SIZE");
-        if (e)
-            sscanf(e, "%dx%d", &ow, &oh);
-        else
-            aspect = 0;
+        rr_unshown(f, &ow, &oh, &aspect);
     }
     if (ow < 1 || oh < 1)
         ow = oh = 1;
 
-    if (swapchain) {
+    if (shown) {
         const rr_glow none = { 0, 0, 1.0f, 1.0f, 0 };
         plain = none;                       /* read, the picture is what a plain window has */
         if (beam ? !glow.wide : !sc_wide)
             glow = none;
     }
-    win_wide = beam ? glow.wide : sc_wide;
+    win_wide = beam ? glow.wide : shown && sc_wide;
 
     /* everything this frame makes, made before anything reads a size */
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
-    /* with no window at all and RR_DRAW, the window's pass runs into a texture kept for it, never read or shown */
-    sink = draw_all && !swapchain && has_window(f);
+    /* with no window at all and RR_DRAW, or in a frame that is tried, the window's pass runs into a texture kept for it, never read or
+       shown */
+    sink = ((draw_all && !swapchain) || f->try_w) && has_window(f);
     if (sink && (!draw_tex.r || draw_tex.w != ow || draw_tex.h != oh))
         tex_make(&draw_tex, COLOUR, ow, oh, 1, 0);
     else if (!sink && draw_tex.r)
@@ -2053,6 +2052,7 @@ static int frame_draw(rr_frame *f, const rr_pass *beam)
     mip_at = 0;
     frame_state(f->nuniforms + mips + 1);
 
+    from = host_ticks_ns();
     put_texops(f);
     run_passes(f, ow, oh, aspect, window, others, 0, show ? sc_img : sink ? draw_tex.r : NULL);
     if (show) {
@@ -2077,6 +2077,10 @@ static int frame_draw(rr_frame *f, const rr_pass *beam)
     done_ended[done_at++ % INFLIGHT] = 1;
     if (!show)
         ID3D11DeviceContext_Flush(ctx);     /* nothing shown: the work sent now, as a present would have sent it */
+    if (f->try_w) {
+        wait_gpu(done[(done_at - 1) % INFLIGHT]);
+        f->try_ms = (double)(host_ticks_ns() - from) / 1e6;     /* the frame before it was waited for as well */
+    }
     {
         HRESULT why = ID3D11Device_GetDeviceRemovedReason(dev);
         if (FAILED(why))

@@ -1890,11 +1890,13 @@ static void scan_give(const rr_frame *f, const rr_pass *ps, float aspect, rr_glo
 int rr_draw(rr_frame *f)
 {
     size_t i, p;
-    const rr_pass *beam = swapchain ? rr_scan_pass(f) : NULL;
+    uint64_t from;
+    const rr_pass *beam = swapchain && !f->try_w ? rr_scan_pass(f) : NULL;
+    const int shown = swapchain && !f->try_w;       /* for the window; else with none, or only tried */
     int ow = f->width, oh = f->height, paced = 0, back = 0, show = 0, others, sink, window;
     float aspect = f->aspect;
     ID3D12CommandList *lists[1];
-    rr_glow glow = rr_glow_of(f, swapchain != NULL, 1), plain = glow;
+    rr_glow glow = rr_glow_of(f, shown, 1), plain = glow;
 
     if (beam) {
         int ww = 0, wh = 0;
@@ -1925,7 +1927,7 @@ int rr_draw(rr_frame *f)
         f->shaders[i].code = NULL;
     }
     f->nshaders = 0;
-    if (swapchain) {
+    if (shown) {
         int ww = 0, wh = 0;
         host_window_pixels(&ww, &wh);
         if (ww >= 1 && wh >= 1) {
@@ -1947,27 +1949,24 @@ int rr_draw(rr_frame *f)
             oh = last_h;
         }
     } else {
-        const char *e = getenv("RR_SIZE");
-        if (e)
-            sscanf(e, "%dx%d", &ow, &oh);
-        else
-            aspect = 0;
+        rr_unshown(f, &ow, &oh, &aspect);
     }
     if (ow < 1 || oh < 1)
         ow = oh = 1;
 
-    if (swapchain) {
+    if (shown) {
         const rr_glow none = { 0, 0, 1.0f, 1.0f, 0 };
         plain = none;                       /* read, the picture is what a plain window has */
         if (beam ? !glow.wide : !sc_wide)
             glow = none;
     }
-    win_wide = beam ? glow.wide : sc_wide;
+    win_wide = beam ? glow.wide : shown && sc_wide;
 
     /* everything this frame makes, made before anything reads a size */
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
-    /* with no window at all and RR_DRAW, the window's pass runs into a texture kept for it, never read or shown */
-    sink = draw_all && !swapchain && has_window(f);
+    /* with no window at all and RR_DRAW, or in a frame that is tried, the window's pass runs into a texture kept for it, never read or
+       shown */
+    sink = ((draw_all && !swapchain) || f->try_w) && has_window(f);
     if (sink && (!draw_tex.r || draw_tex.w != ow || draw_tex.h != oh))
         tex_make(&draw_tex, COLOUR, ow, oh, 1, D3D12_RESOURCE_FLAG_NONE, SHADER_READ);
     else if (!sink && draw_tex.r)
@@ -2021,6 +2020,7 @@ int rr_draw(rr_frame *f)
                   show ? D3D12_RESOURCE_STATE_PRESENT : SHADER_READ);
     check("ID3D12GraphicsCommandList_Close", ID3D12GraphicsCommandList_Close(list));
     lists[0] = (ID3D12CommandList *)list;
+    from = host_ticks_ns();
     ID3D12CommandQueue_ExecuteCommandLists(work, 1, lists);
     if (show) {
         HRESULT hr = IDXGISwapChain3_Present(swapchain, 1, 0);
@@ -2035,6 +2035,10 @@ int rr_draw(rr_frame *f)
     }
     check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(work, fence, ++fence_at));
     S->done_at = fence_at;
+    if (f->try_w) {
+        wait_gpu();
+        f->try_ms = (double)(host_ticks_ns() - from) / 1e6;     /* the frame before it was waited for as well */
+    }
     if (beam)
         scan_give(f, beam, aspect, glow);
     ever = 1;

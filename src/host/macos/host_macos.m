@@ -209,6 +209,7 @@ static _Atomic int s_pw, s_ph;
 static _Atomic float s_ptw, s_pth;
 static _Atomic double s_hz;           /* the refreshes a second of the display the window is on (0: not known, or not one rate) */
 static _Atomic double s_rate_hz;      /* the most it shows, one rate or not (host_display_rate) */
+static _Atomic int s_all_w, s_all_h;  /* host_display_pixels */
 static _Atomic float s_scale = 1;     /* the window's backingScaleFactor, published with the sizes */
 
 /* the display's light (host_display_light), looked at on the main thread, read on any; under s_light_lock */
@@ -255,7 +256,15 @@ static void rate_publish(void)
     double hz = 0;
     if (@available(macOS 12.0, *)) {
         NSScreen *on = [s_win screen];
-        atomic_store_explicit(&s_rate_hz, on ? (double)on.maximumFramesPerSecond : 0, memory_order_relaxed);
+        double most = on ? (double)on.maximumFramesPerSecond : 0;
+        /* a laptop's own display is held to 60 in Low Power Mode, and still says 120 */
+        if (on && on.minimumRefreshInterval != on.maximumRefreshInterval && most > 60 && [NSProcessInfo processInfo].lowPowerModeEnabled)
+            most = 60;
+        atomic_store_explicit(&s_rate_hz, most, memory_order_relaxed);
+        if (on) {
+            atomic_store_explicit(&s_all_w, (int)(on.frame.size.width * on.backingScaleFactor + 0.5), memory_order_relaxed);
+            atomic_store_explicit(&s_all_h, (int)(on.frame.size.height * on.backingScaleFactor + 0.5), memory_order_relaxed);
+        }
         /* one rate only: a display that varies it shows a picture when it comes */
         if (on && on.minimumRefreshInterval == on.maximumRefreshInterval)
             hz = (double)on.maximumFramesPerSecond;
@@ -475,7 +484,11 @@ void host_window_show(void)
     if (!s_win || s_shown)
         return;
     s_shown = 1;
+    if (@available(macOS 12.0, *))
+        [[NSNotificationCenter defaultCenter] addObserverForName:NSProcessInfoPowerStateDidChangeNotification object:nil
+                                                           queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) { (void)n; rate_publish(); }];
     [s_win makeKeyAndOrderFront:nil];
+    rate_publish();             /* known before the first picture */
     if (!getenv("PORT_NOACTIVATE"))       /* a test run launched in the background stays there */
         [NSApp activateIgnoringOtherApps:YES];
     if (atomic_load(&s_full) && !([s_win styleMask] & NSWindowStyleMaskFullScreen))
@@ -634,6 +647,12 @@ void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, 
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
 double host_display_hz(void) { return atomic_load_explicit(&s_hz, memory_order_relaxed); }
 double host_display_rate(void) { return atomic_load_explicit(&s_rate_hz, memory_order_relaxed); }
+void host_display_pixels(int *w, int *h)
+{
+    *w = atomic_load_explicit(&s_all_w, memory_order_relaxed);
+    *h = atomic_load_explicit(&s_all_h, memory_order_relaxed);
+}
+int host_phone(void) { return 0; }
 
 void host_window_points(float *w, float *h)
 {

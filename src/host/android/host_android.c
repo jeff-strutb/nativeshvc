@@ -5,6 +5,7 @@
  * on a thread of its own.
  */
 #include <stdatomic.h>
+#include <android/choreographer.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/asset_manager.h>
@@ -36,8 +37,8 @@ static void scale_read(void)
 float host_display_scale(void) { return atomic_load(&s_scale); }
 /* not asked of Android yet: never brighter than white */
 void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
-double host_display_hz(void) { return 0; }
-double host_display_rate(void) { return 0; }
+void host_display_pixels(int *w, int *h) { *w = *h = 0; }
+int host_phone(void) { return 1; }
 /* the window, set and taken under w_lock: w_taken while the renderer draws a
    frame with it, w_kept the window the renderer keeps a surface on; w_gone a
    window that went while the renderer still kept a surface on it (it did not
@@ -57,6 +58,105 @@ static pthread_mutex_t w_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t w_cond = PTHREAD_COND_INITIALIZER;
 static char save_dir[1024];
 static volatile int surface_ready;
+
+/* ---- 60 pictures a second, in step with the display (host_phone) ---- */
+/* Android is asked to have the display at 60 for this window (from Android 11). It may not, and older ones have nothing to ask, so
+   the pictures are held to it here too: the display's refreshes come from the choreographer, on the activity's thread, and every so
+   many of them is a picture's turn: each at 60, every second at 120. Of a rate that is no multiple, 90 or 144, those are taken that
+   come nearest. A turn nobody took is kept, but not two. */
+#define SHOWN_HZ 60.0
+static pthread_mutex_t t_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t t_cond = PTHREAD_COND_INITIALIZER;
+static int t_turn, t_asked;             /* a picture's turn has come; the next refresh is asked for (the activity's thread's own) */
+static double t_last, t_due, t_gaps[8]; /* the refresh before, when the next turn is, and the last times between two, in seconds */
+static unsigned t_n;
+static _Atomic double t_hz;             /* the turns a second */
+
+static void refresh_ask(void);
+static void refresh_came(long ns, void *data)
+{
+    const double at = (double)ns / 1e9;
+    double each, in_order[8];
+    int k, j, turn;
+    (void)data;
+    t_asked = 0;
+    if (at - t_last > 0.25)             /* the first, or the first in a while */
+        t_n = 0;
+    else
+        t_gaps[t_n++ % 8] = at - t_last;
+    t_last = at;
+    for (k = 0; k < 8 && k < (int)t_n; k++) {   /* the middle one of a few: one may have been missed, and none is exact */
+        for (j = k; j > 0 && in_order[j - 1] > t_gaps[k]; j--)
+            in_order[j] = in_order[j - 1];
+        in_order[j] = t_gaps[k];
+    }
+    each = k ? in_order[k / 2] : 0;
+    if (!(each > 0.001)) {
+        turn = 1;
+        t_due = at + 1.0 / SHOWN_HZ;
+    } else {
+        const double times = 1.0 / (SHOWN_HZ * each);
+        const int whole = times < 1.0 ? 1 : (int)(times + 0.5);
+        const int fits = times / whole > 0.97 && times / whole < 1.03;
+        /* its own rate where that is near enough, or a turn would be missed or be one too many now and then */
+        const double step = times < 1.0 || fits ? whole * each : 1.0 / SHOWN_HZ;
+        turn = at + 0.5 * each >= t_due;
+        if (turn)
+            t_due = (at - t_due > step ? at : fits || times < 1.0 ? at : t_due) + step;
+        atomic_store(&t_hz, times < 1.0 && !fits ? 1.0 / step : SHOWN_HZ);
+    }
+    if (turn) {
+        pthread_mutex_lock(&t_lock);
+        t_turn = 1;
+        pthread_cond_signal(&t_cond);
+        pthread_mutex_unlock(&t_lock);
+    }
+    refresh_ask();
+}
+
+/* the activity's thread, while there is a window */
+static void refresh_ask(void)
+{
+    AChoreographer *c = AChoreographer_getInstance();
+    if (!c || t_asked || !window)
+        return;
+    t_asked = 1;
+    AChoreographer_postFrameCallback(c, refresh_came, NULL);
+}
+
+/* the render thread, once it has made what it shows its pictures with on this window: making it takes back what was asked before */
+void host_turn_ask(void *w)
+{
+    static int32_t (*ask)(ANativeWindow *, float, int8_t);
+    static int looked;
+    if (!looked) {
+        void *h = dlopen("libnativewindow.so", RTLD_NOW);       /* Android 11's; not found by its name alone */
+        ask = h ? (int32_t (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate") : NULL;
+    }
+    looked = 1;
+    if (ask && w)
+        ask((ANativeWindow *)w, (float)SHOWN_HZ, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+}
+
+void host_turn_wait(void)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 50000000L;         /* none comes while the system shows no window of the app's */
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&t_lock);
+    while (!t_turn)
+        if (pthread_cond_timedwait(&t_cond, &t_lock, &until))
+            break;
+    t_turn = 0;
+    pthread_mutex_unlock(&t_lock);
+}
+
+double host_display_hz(void) { return atomic_load(&t_hz); }
+double host_display_rate(void) { return atomic_load(&t_hz); }
 
 /* ---- events, from the activity's thread to the system thread ---- */
 #define QUEUE 512
@@ -592,6 +692,7 @@ static void on_cmd(struct android_app *a, int32_t cmd)
         pthread_mutex_lock(&w_lock);
         window = a->window;
         pthread_mutex_unlock(&w_lock);
+        refresh_ask();
         safe_read();
         surface_ready = 1;
         watch_tell();

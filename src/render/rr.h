@@ -138,7 +138,7 @@ static inline int rr_picture_shader_lit(int program) { return rr_picture_shader_
 static inline int rr_picture_shader_packs(int program) { return program == RR_CATHODE_TUBE; }     /* its light target has 10 bits a channel, 0 to 1, and not the others' 16-bit floats */
 static inline int rr_picture_shader_fills(int program) { return program == RR_CATHODE_BEAM ? 3 : program == RR_CATHODE_GUN ? 2 : 1; }  /* the light targets it draws at once (rr_pass.more) */
 #define RR_KEEPS 4              /* the sets of targets a pass run at every refresh has to read from (rr_pass.keep) */
-#define RR_SCAN_FROM_HZ 119.0   /* the display is at 120 or more (119.88 is a television's), or no pass is run at every refresh */
+#define RR_SCAN_FROM_HZ 119.0f  /* the display is at 120 or more (119.88 is a television's), or no pass is run at every refresh */
 #define RR_LIGHTS_AT_ONCE 3     /* the most light targets one pass fills */
 enum { RR_ALWAYS, RR_SHOWN, RR_READ };  /* rr_pass.when */
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
@@ -252,6 +252,7 @@ typedef struct rr_pass {
                                    scissor. The light and side targets it reads are the set `keep`'s, of RR_KEEPS: no frame may draw into them
                                    but one whose own such pass has the same `keep`, and it waits until they are no longer shown. rr_draw
                                    returns once a crossing begins. With no window it is run once, as it is */
+    float from_hz;              /* and only while the display is at this many refreshes a second or more (host_display_rate) */
     uint32_t tall;              /* the height its draws in RR_SPACE_TARGET have there, in pixels; 0: the target's. It then holds some of them, one
                                    below another (rr_cmd.down) */
     float clear[4];             /* the colour it is cleared to */
@@ -299,6 +300,9 @@ typedef struct rr_frame {
     float aspect;               /* the shape they are shown at, width over height; <= 0 the whole target */
     uint64_t update;
     float between;
+    int try_w, try_h;           /* 0, or the size it is only tried at: drawn all through, the window's pass too, with nothing shown, and finished
+                                   when rr_draw returns, which then has put here: */
+    double try_ms;              /* how long the GPU was at it, in milliseconds */
 } rr_frame;
 
 /* whether a light target's pass is of a program whose light is packed (rr_picture_shader_packs) */

@@ -47,6 +47,7 @@ add_library(nshvc STATIC
   src/engine/sound.c
   src/engine/input.c
   src/engine/files.c
+  src/engine/settings.c
   src/engine/inspect.c
   src/engine/net.c
   src/dsp/resample.c src/dsp/curve.c)

@@ -262,6 +262,7 @@ static void pointer_event(HWND h, WPARAM wp, LPARAM lp)
 }
 
 static volatile LONG s_rate_hz;        /* host_display_rate */
+static volatile LONG s_across, s_down; /* host_display_pixels */
 static int s_rate_changed;              /* the displays did, since it was looked at */
 
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
@@ -384,12 +385,14 @@ int host_window_open(int width, int height, const char *title)
     return 1;
 }
 
+static void rate_look(void);
 void host_window_show(void)
 {
     if (!s_win)
         return;
     ShowWindow(s_win, SW_SHOW);
     SetForegroundWindow(s_win);
+    rate_look();                /* known before the first picture */
 }
 
 void host_window_close(void)
@@ -444,6 +447,12 @@ void host_window_sizes(int *pw, int *ph, float *tw, float *th)
 
 double host_display_hz(void) { return 0; }
 double host_display_rate(void) { return (double)InterlockedCompareExchange(&s_rate_hz, 0, 0); }
+void host_display_pixels(int *w, int *h)
+{
+    *w = (int)InterlockedCompareExchange(&s_across, 0, 0);
+    *h = (int)InterlockedCompareExchange(&s_down, 0, 0);
+}
+int host_phone(void) { return 0; }
 
 /* (6.9) the dots per inch of the monitor the window is on, over 96 */
 float host_display_scale(void)
@@ -590,10 +599,16 @@ static void rate_look(void)
 {
     static HMONITOR of;
     HMONITOR on = s_win ? MonitorFromWindow(s_win, MONITOR_DEFAULTTONEAREST) : NULL;
+    MONITORINFO mi;
     if (!on || (on == of && !s_rate_changed))
         return;
     of = on;
     s_rate_changed = 0;
+    mi.cbSize = sizeof mi;
+    if (GetMonitorInfoW(on, &mi)) {
+        InterlockedExchange(&s_across, mi.rcMonitor.right - mi.rcMonitor.left);
+        InterlockedExchange(&s_down, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    }
     InterlockedExchange(&s_rate_hz, rate_of(on));
 }
 

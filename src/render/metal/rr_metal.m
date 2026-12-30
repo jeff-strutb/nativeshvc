@@ -74,6 +74,7 @@ static id<MTLTexture> draw_tex;
 static int pass_samples, samples_have;  /* the screens' samples a pixel; the counts the device has (a bit each) */
 static int picture_fresh, memoryless;
 static int windowed;                    /* drawn for a window's layer, not headless */
+static int trying;                      /* the frame being drawn is only tried (rr_frame.try_w): none of it is for the window */
 static id<MTLTexture> light[RR_LIGHTS];
 static uint8_t light_fresh[RR_LIGHTS];  /* not drawn into yet */
 static uint64_t screen_used[SCREENS], light_used[RR_LIGHTS], picture_used, frame_no;
@@ -633,7 +634,7 @@ static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps-
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
-    if (rr_not_now(ps, again && windowed) || (windowed && ps->refreshes > 1))        /* the last, the beam's thread's */
+    if (rr_not_now(ps, again && windowed) || (windowed && !trying && ps->refreshes > 1))        /* the last, the beam's thread's */
         return 1;
     if (ps->when == RR_READ)
         return 0;
@@ -960,6 +961,9 @@ static _Atomic unsigned handed_on, seen_to;             /* the pictures handed t
    30.0 a second, the render thread waiting 32.6 ms of each 33.3 for its drawable). */
 #if TARGET_OS_IPHONE
 #define DRAWABLES 3
+/* A picture is on screen for a 60th of a second at least (host_phone), whatever the display is at: a touch can have a ProMotion one
+   at 120 for a while. A little less is asked for, or one that comes a hair early would be held for a refresh more */
+#define EACH_AT_LEAST (1.0 / 60.0 - 0.002)
 #else
 #define DRAWABLES 2
 #endif
@@ -1188,14 +1192,15 @@ static void scan_stop(void)
 int rr_draw(rr_frame *f)
 {
     int paced = 0;
-    const rr_pass *beam = windowed ? rr_scan_pass(f) : NULL;
+    const rr_pass *beam = windowed && !f->try_w ? rr_scan_pass(f) : NULL;
+    trying = f->try_w != 0;
     if (beam)
         scan_room(beam->keep);
     else
         scan_stop();                /* the layer is this thread's again */
     @autoreleasepool {
         /* the layer, held until the frame is committed (iOS lets none be drawn while the app is away) */
-        CAMetalLayer *ml = windowed ? (__bridge CAMetalLayer *)host_window_take(NULL, NULL) : nil;
+        CAMetalLayer *ml = windowed && !trying ? (__bridge CAMetalLayer *)host_window_take(NULL, NULL) : nil;
         if (ml && !beam && ml.maximumDrawableCount != drawables_now())
             ml.maximumDrawableCount = drawables_now();
         id<CAMetalDrawable> dr = nil;
@@ -1246,7 +1251,7 @@ int rr_draw(rr_frame *f)
             f->shaders[i].code = NULL;
         }
         f->nshaders = 0;
-        glow = plain = rr_glow_of(f, windowed, 0);
+        glow = plain = rr_glow_of(f, windowed && !trying, 0);
         if (windowed)                   /* read, the picture is what a plain window has */
             plain = (rr_glow){ 0, 0, 1.0f, 1.0f, 0 };
         win_wide = ml != nil && glow.wide;
@@ -1256,19 +1261,13 @@ int rr_draw(rr_frame *f)
                 host_metal_layer_wide(win_wide);
         }
         if (ow < 1 || oh < 1) {
-            if (windowed) {
+            if (windowed && !trying) {
                 /* no window to show in now: drawn as before (at the frame's own
                    units before any), not shown; texture targets drawn all the same */
                 ow = last_w ? last_w : f->width;
                 oh = last_h ? last_h : f->height;
             } else {
-                const char *e = getenv("RR_SIZE");
-                ow = f->width;
-                oh = f->height;
-                if (e)
-                    sscanf(e, "%dx%d", &ow, &oh);
-                else
-                    aspect = 0;
+                rr_unshown(f, &ow, &oh, &aspect);
             }
             ml = nil;
         }
@@ -1280,8 +1279,9 @@ int rr_draw(rr_frame *f)
             ow = oh = 1;
         /* the window's passes run only where a drawable of this size can be had */
         show = ml && !beam && CGSizeEqualToSize([ml drawableSize], CGSizeMake(ow, oh));
-        /* with no window at all and RR_DRAW, the window's pass runs into a texture kept for it, never read or shown */
-        if (draw_all && !windowed && has_window(f))
+        /* with no window at all and RR_DRAW, or in a frame that is tried, the window's pass runs into a texture kept for it, never
+           read or shown */
+        if (((draw_all && !windowed) || trying) && has_window(f))
             draw_tex = target(draw_tex, MTLPixelFormatBGRA8Unorm, ow, oh, 1, MTLTextureUsageRenderTarget, 0);
         else
             draw_tex = nil;
@@ -1341,14 +1341,22 @@ int rr_draw(rr_frame *f)
             }
 #endif
             present_watch(dr, f->update, f->between);
+#if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR          /* the simulator's Metal has no such call, and its display is at 60 */
+            [cb presentDrawable:dr afterMinimumDuration:EACH_AT_LEAST];
+#else
             [cb presentDrawable:dr];
+#endif
             /* paced by the display, but not while it shows none of them (the loop then asks once an update) */
             paced = atomic_load(&unseen) < UNSEEN_UNPACED;
         }
         [cb commit];
+        if (trying) {
+            [cb waitUntilCompleted];
+            f->try_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+        }
         if (beam)
             scan_give(f, beam, aspect, glow);
-        if (windowed)
+        if (windowed && !trying)
             host_window_give(NULL);     /* the layer is the host's for good: nothing kept on it */
     }
     if (beam && rr_scan_on())

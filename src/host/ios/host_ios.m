@@ -581,16 +581,12 @@ static void *game_thread(void *p)
     exit(nshvc_game_main(1, argv));
 }
 
-/* ---- the refresh rate: up to 120 Hz on a ProMotion display ---------------------------- */
-/* Core Animation picks a ProMotion display's refresh rate from the rates the app's display
-   links and animations ask for; asked for none, it shows the app at 60 Hz at most (Apple,
-   "Optimizing iPhone and iPad apps to support ProMotion displays"). The pictures are drawn
-   and paced on the render thread, by the layer's drawables (render/metal); this display link
-   draws nothing, it asks for Apple's range for a full-motion game, 80 to 120 Hz,
-   preferring 120, and looks now and then at how bright the display can go. An iPhone also needs CADisableMinimumFrameDurationOnPhone in Info.plist
-   (nshvc_game writes it). Asked only while the app is active; the system still lowers the
-   rate in Low Power Mode or when the device is hot. (main thread) */
-static _Atomic double s_rate_hz;        /* host_display_rate: what the display is at, by the last tick */
+/* ---- the refresh rate: 60, on every display ------------------------------------------- */
+/* Core Animation picks a ProMotion display's refresh rate from the rates the app's display links and animations ask for
+   (Apple, "Optimizing iPhone and iPad apps to support ProMotion displays"). The pictures are drawn and paced on the render
+   thread, by the layer's drawables (render/metal); this display link draws nothing. It asks for 60 and nothing else
+   (host_phone), and looks now and then at how bright the display can go. Asked only while the app is active. (main thread) */
+#define SHOWN_HZ 60.0
 @interface PortRate : NSObject
 - (void)tick:(CADisplayLink *)link;
 @end
@@ -600,9 +596,7 @@ static void light_look(void);
 - (void)tick:(CADisplayLink *)link
 {
     static int n;
-    const double each = link.targetTimestamp - link.timestamp;
-    if (each > 0)
-        atomic_store(&s_rate_hz, 1.0 / each);
+    (void)link;
     if (n++ % 30 == 0)
         light_look();
 }
@@ -615,7 +609,7 @@ static void rate_ask(int on)
     if (!s_rate && on) {
         s_rate = [CADisplayLink displayLinkWithTarget:[PortRate new] selector:@selector(tick:)];
         if (@available(iOS 15.0, *))
-            s_rate.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+            s_rate.preferredFrameRateRange = CAFrameRateRangeMake(SHOWN_HZ, SHOWN_HZ, SHOWN_HZ);
         [s_rate addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     }
     if (s_rate)
@@ -780,8 +774,10 @@ void host_window_give(void *kept)
 void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
-double host_display_hz(void) { return 0; }
-double host_display_rate(void) { return atomic_load(&s_rate_hz); }
+double host_display_hz(void) { return SHOWN_HZ; }
+double host_display_rate(void) { return SHOWN_HZ; }
+void host_display_pixels(int *w, int *h) { *w = *h = 0; }
+int host_phone(void) { return 1; }
 
 /* the display's light, looked at on the main thread (PortRate, a few times a second), read on any */
 static os_unfair_lock s_light_lock = OS_UNFAIR_LOCK_INIT;
