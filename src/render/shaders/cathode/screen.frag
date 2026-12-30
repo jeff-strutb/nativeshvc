@@ -6,7 +6,8 @@
 #include "cathode.glsl"
 layout(binding = 2) uniform sampler2D picture;
 layout(binding = 11) uniform sampler2D tube_was;        /* the light (tube.frag) of the picture the beam drew before this one */
-layout(binding = 12) uniform sampler2D tube_now;        /* and of this one: read where the beam scans, f[5].z 1 */
+layout(binding = 12) uniform sampler2D tube_now;        /* and of this one: read where the beam scans, f[5].z 1.
+   Each is the half of it that this draw covers, f[3].x 1 the upper and 2 the lower */
 #include "tube.glsl"
 
 /* A voltage as the window takes it. f[6].z 0: as it is, on past 1 for light
@@ -52,14 +53,15 @@ void main()
     }
     float above = max(u.f[6].x, 1.0);        /* the brightest light the window can show, of its white */
     mid3 shown;
-    if (u.f[5].z > 0.5 && textureSize(tube_now, 0) == ivec2(view.zw)) {
+    ivec2 half_ = ivec2(int(view.z), (int(view.w) + 1) / 2), texel = ivec2(at) - ivec2(0, u.f[3].x > 1.5 ? half_.y : 0);
+    if (u.f[5].z > 0.5 && textureSize(tube_was, 0) == half_ && (u.f[5].y <= at.y / view.w || textureSize(tube_now, 0) == half_)) {
         float reached = at.y / view.w, most = float(shone(mid3(min(above, BURST))).r);
         mid3 sum = mid3(0.0);
         if (u.f[5].y > reached)
-            sum = burst(mid3(texelFetch(tube_now, ivec2(at), 0).rgb), most, reached);
+            sum = burst(mid3(texelFetch(tube_now, texel, 0).rgb), most, reached);
         if (u.f[5].x < reached) {
             /* and what the crossing before still gives; the one before that too, where this refresh began in it */
-            mid3 l = mid3(textureSize(tube_was, 0) == ivec2(view.zw) ? texelFetch(tube_was, ivec2(at), 0).rgb : texelFetch(tube_now, ivec2(at), 0).rgb);
+            mid3 l = mid3(texelFetch(tube_was, texel, 0).rgb);
             sum += burst(l, most, reached - 1.0) + burst(l, most, reached - 2.0);
         }
         shown = to_shine(min(sum, shone(mid3(above))));

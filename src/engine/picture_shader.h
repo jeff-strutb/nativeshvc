@@ -29,8 +29,6 @@ typedef struct { uint64_t update; double at, hz; } eng_time;    /* the game's up
 const eng_picture_shader *eng_shader_now(void);     /* the game's, NULL for none */
 void eng_shader_shown(const eng_picture_shader *d); /* the picture was shown through d */
 const eng_time *eng_shader_time(void);              /* when the picture being composed is */
-uint64_t eng_display_refresh_ns(void);              /* one refresh of the display; 0 not known, or not steady */
-unsigned eng_display_missed(void);                  /* refreshes that showed the picture before again, so far */
 
 /* compose.c: the scene. In plan */
 int eng_scene_between(void);    /* 0 every layer and sprite is on whole dots; else some lie between them, or are finer: 1 along the rows, 2 down them, 3 both */
@@ -42,6 +40,7 @@ void eng_scene_raster(int w, int h, int points);    /* else on a raster of w x h
    eng_scene_raster (whose h is then the lines), only for points */
 #define ENG_STRETCHES 4
 int eng_scene_stretches(float *part);
+void eng_scene_apart(void);         /* last in plan, for points on a raster finer than the dots along a line: where only some sprites are between dots, only their part of the scene is drawn on it. The scene is the same */
 /* and in show. The textures they give are for a draw's `tex` */
 void eng_scene_divert(int fresh);   /* the scene into a target of its own, and what lies over the window round the picture into another, at the
                                        window's pixels. fresh 0: the scene is not drawn, and the one before is still there */
@@ -53,5 +52,6 @@ int32_t eng_scene_over(int w, int h);   /* what the game lays over the picture (
 int32_t eng_scene_finer(int light, int w, int h);   /* where the picture is finer than its dots (a hires row, finer tiles), into light target `light`; 0 nowhere */
 /* a pass of one draw that covers its target: light target `light`, of w x h, or the window (light < 0). Its other uniforms are 0 */
 rr_cmd *eng_shader_pass(int program, int light, int w, int h, rr_uniform **u);
+rr_cmd *eng_shader_more(rr_uniform **u);        /* the last pass's draw once more in it, all as it has been set so far */
 
 #endif

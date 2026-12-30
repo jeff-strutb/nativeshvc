@@ -211,7 +211,6 @@ static int show(rr_frame *p)
     uint64_t t = host_ticks_ns();
     int paced = rr_draw(p);
     uint64_t handed = host_ticks_ns();
-    eng_display_paced(handed, paced);
     host_mutex_lock(hs_lock);
     render_ms = (double)(handed - t) / 1e6;
     host_mutex_unlock(hs_lock);

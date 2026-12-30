@@ -590,6 +590,7 @@ static void *game_thread(void *p)
    preferring 120, and looks now and then at how bright the display can go. An iPhone also needs CADisableMinimumFrameDurationOnPhone in Info.plist
    (nshvc_game writes it). Asked only while the app is active; the system still lowers the
    rate in Low Power Mode or when the device is hot. (main thread) */
+static _Atomic double s_rate_hz;        /* host_display_rate: what the display is at, by the last tick */
 @interface PortRate : NSObject
 - (void)tick:(CADisplayLink *)link;
 @end
@@ -599,7 +600,9 @@ static void light_look(void);
 - (void)tick:(CADisplayLink *)link
 {
     static int n;
-    (void)link;
+    const double each = link.targetTimestamp - link.timestamp;
+    if (each > 0)
+        atomic_store(&s_rate_hz, 1.0 / each);
     if (n++ % 30 == 0)
         light_look();
 }
@@ -778,6 +781,7 @@ void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
 double host_display_hz(void) { return 0; }
+double host_display_rate(void) { return atomic_load(&s_rate_hz); }
 
 /* the display's light, looked at on the main thread (PortRate, a few times a second), read on any */
 static os_unfair_lock s_light_lock = OS_UNFAIR_LOCK_INIT;

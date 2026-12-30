@@ -68,6 +68,7 @@ static const eng_picture *P;
 static uint32_t rows_at;        /* each row's palette versions in the frame's words (common.glsl row_palette) */
 static float raster_at[ENG_STRETCHES];  /* where in each line its rows are, a drawing each (eng_scene_stretches) */
 static int raster_times;    /* drawings: 1, but for that */
+static int apart[4];        /* on that raster, the dots (x0, y0, x1, y1) that anything between dots is in; apart[2] 0 not known, or most of them (eng_scene_apart) */
 static int raster_points;       /* the raster is of single texels, many to a dot (eng_scene_points) */
 static int raster_w, raster_h;  /* the size the scene is drawn at for a picture shader (eng_scene_raster); 0 the window's */
 static int32_t sub_tex;         /* the texture the colour maths read the sub screen from (dots_picture has one of its own) */
@@ -964,7 +965,7 @@ static void emit_image(int v, const eng_state *s, int n, int x0, int y0, int x1,
 /* ---- lists with fewer samples than the screens: a side target each ---- */
 #define LIST_SIDES 8                    /* the side targets the layers' lists have; those up to IMAGE_SIDES are the images' (image_passes) */
 #define IMAGE_SIDES 16                  /* and those from there the scene's on a picture shader's raster (below) */
-enum { SCENE_MAIN = IMAGE_SIDES, SCENE_SUB, SCENE_AUX, SCENE_ROUND, SCENE_OVER, SCENE_MORE };
+enum { SCENE_MAIN = IMAGE_SIDES, SCENE_SUB, SCENE_AUX, SCENE_ROUND, SCENE_OVER, SCENE_MORE, SUB_WIDE = SCENE_MORE + 6 };
 static uint8_t list_side[ENG_LISTS];    /* by list: 1 + its side target, or 0 (drawn in the screens' passes) */
 static uint8_t side_samples[LIST_SIDES], side_own[LIST_SIDES];     /* side_own: 0 none, 1 a depth of its own with NEAR_0, 2 with NEAR_1 */
 static uint32_t side_list[LIST_SIDES];
@@ -1169,6 +1170,8 @@ static void list_draws(uint32_t id, const float *box, int v, const eng_state *s,
             u->i[0][3] = 1;
             if (im->format == NSHVC_IMAGE_RGBA) {
                 d->tex[0] = (int32_t)im->tex;
+                if (cm->shader)
+                    d->tex[1] = (int32_t)im->tex;       /* read blended (nshvc_image_between): this one's sampler does that */
             } else {
                 u->i[1][0] = 1;
                 d->tex[1] = (int32_t)P->palette_tex;
@@ -2917,7 +2920,7 @@ static void lists_picture(void)
 /* ---- a picture of whole dots ---- */
 
 /* the side targets it is drawn into: the lists' first two, as a picture of whole dots shows no list */
-enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND };     /* the last three a picture shader's: the layer each dot shows, the one behind it, and its colour */
+enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND, SMALL_WHO, SMALL_UNDER, SMALL_BEHIND };     /* the last three a picture shader's: the layer each dot shows, the one behind it, and its colour; and the same three a pixel a dot, where those are of more (apart_fill). Fewer than LIST_SIDES: no picture has both */
 static int dots_only;       /* a picture shader's: this picture is DOTS_MAIN and no more */
 
 /* which way anything state s shows lies between dots, or is finer than one (bits: 1 along the rows, 2 down them): that is drawn
@@ -2976,14 +2979,44 @@ static int picture_between(void)
 }
 static int whole_dots(void) { return picture_between() == 0; }
 
-/* one screen, `wide` pixels along each row, into side target k */
-static void dots_pass(uint32_t k, int v, int wide)
+/* Most of a picture may be on whole dots, and only a few sprites between them. Then all but where those are (apart) is the same
+   on a raster of many pixels to a dot as on one of a pixel a dot, only larger, and is one look at that for each pixel. The pass
+   begun here, for a target of w x h, is kept to the part where those are; `from`, the same screen drawn a pixel a dot, is the rest */
+static void apart_fill(int32_t from, int w, int h)
+{
+    const int x0 = apart[0] * w / P->w, y0 = apart[1] * h / P->h, x1 = (apart[2] * w + P->w - 1) / P->w, y1 = (apart[3] * h + P->h - 1) / P->h;
+    const int round[4][4] = { { 0, 0, w, y0 }, { 0, y0, x0, y1 }, { x1, y0, w, y1 }, { 0, y1, w, h } }, in[4] = { x0, y0, x1, y1 };
+    size_t i;
+    int k, j;
+    for (i = F->passes[F->npasses - 1].first; i < F->ncmds; i++)
+        for (j = 0; j < 4; j++)
+            F->cmds[i].only[j] = (uint16_t)in[j];
+    for (k = 0; k < 4; k++) {
+        rr_uniform *u;
+        rr_cmd *d;
+        if (round[k][0] >= round[k][2] || round[k][1] >= round[k][3])
+            continue;
+        d = draw(P_IMAGE_DOTS, &u);
+        rect_of(u, 0.0f, 0.0f, (float)P->w, (float)P->h);
+        u->f[4][0] = u->f[4][1] = 1.0f;
+        u->i[0][0] = P->w;
+        u->i[0][1] = P->h;
+        d->tex[0] = from;
+        for (j = 0; j < 4; j++)
+            d->only[j] = (uint16_t)round[k][j];
+    }
+}
+
+/* one screen, `wide` pixels along each row, into side target k; `from`: 0, or the same drawn a pixel a dot (apart_fill) */
+static void dots_pass(uint32_t k, int v, int wide, int32_t from)
 {
     rr_pass *ps;
     size_t i;
     target_pass(RR_TARGET_SIDE, v);
-    if (k > DOTS_MAIN || (k == DOTS_MAIN && dots_only))
+    if (k != DOTS_SUB && k != SUB_WIDE && (k != DOTS_MAIN || dots_only || apart[2]))
         show_rects();
+    if (from)
+        apart_fill(from, wide, P->h);
     pass_end();
     ps = &F->passes[F->npasses - 1];
     ps->layer = k;
@@ -3007,9 +3040,9 @@ static void dots_picture(void)
     rr_cmd *d;
     if (any_state(need_sub)) {
         sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
-        dots_pass(DOTS_SUB, V_SUB, P->w);
+        dots_pass(DOTS_SUB, V_SUB, P->w, 0);
     }
-    dots_pass(DOTS_MAIN, V_MAIN, P->w);
+    dots_pass(DOTS_MAIN, V_MAIN, P->w, 0);
     pass_begin(RR_TARGET_WINDOW, 0);
     F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
     d = draw(P_IMAGE_DOTS, &u);
@@ -3077,8 +3110,19 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
     }
     side_lists();
     side_passes();
+    if (apart[2]) {
+        const int32_t sub = sub_tex;
+        if (any_state(need_sub)) {
+            sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
+            dots_pass(DOTS_SUB, V_SUB, P->w, 0);
+        }
+        dots_pass(DOTS_MAIN, V_MAIN, P->w, 0);
+        sub_tex = sub;
+    }
     if (any_state(need_sub)) {
         target_pass(RR_TARGET_EXTRA0, V_SUB);
+        if (apart[2])
+            apart_fill(RR_TEX_SIDE0 - DOTS_SUB, raster_w, raster_h);
         pass_end();
     }
     if (any_state(need_aux)) {
@@ -3088,6 +3132,8 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
     /* the window itself: the main screen, the black outside the part shown, the overlays */
     target_pass(RR_TARGET_WINDOW, V_MAIN);
     show_rects();
+    if (apart[2])
+        apart_fill(RR_TEX_SIDE0 - DOTS_MAIN, raster_w, raster_h);
     overlay_draws();
     pass_end();
 }
@@ -3133,6 +3179,45 @@ int eng_scene_points(void)
             return 0;
     }
     return 1;
+}
+
+/* Whether all but some sprites is on whole dots, on a raster of single texels for a line to each row: then only the part of it
+   they are in is drawn on that raster (apart_fill). Called once the picture is known to be of points, before anything is drawn */
+void eng_scene_apart(void)
+{
+    int r[4] = { P->w, P->h, 0, 0 }, k;
+    uint32_t i;
+    if (P->fade || any_state(between_rows) || any_state(between_lines))
+        return;         /* a colour that changes within a row is not the same at every height of it */
+    for (i = 0; i < P->nsprites; i++) {
+        const nshvc_sprite *s = &P->sprites[i];
+        const int rows = sprite_rows(s);
+        int y = s->y, at[4];
+        if (!s->tiles.id || s->tiles.id >= eng_ntiles || (!s->x_sub && !s->y_sub && eng_tiles_of[s->tiles.id].tpp == 1))
+            continue;
+        if (P->limits.sprite_wrap)
+            y = P->oy + ((s->y - P->oy) & 255);
+        at[0] = s->x + (s->x_sub >> 8);
+        at[1] = y + (s->y_sub >> 8);
+        at[2] = s->x + 8 * s->width + ((s->x_sub + 255) >> 8);
+        at[3] = y + rows + ((s->y_sub + 255) >> 8);
+        if (P->limits.sprite_wrap && y + rows > P->oy + 256)
+            at[1] = 0, at[3] = P->h;        /* its last rows are at the top */
+        if (at[2] <= 0 || at[0] >= P->w || at[3] <= 0 || at[1] >= P->h)
+            continue;
+        for (k = 0; k < 2; k++) {
+            r[k] = at[k] < r[k] ? at[k] : r[k];
+            r[2 + k] = at[2 + k] > r[2 + k] ? at[2 + k] : r[2 + k];
+        }
+    }
+    r[0] = r[0] < 0 ? 0 : r[0];
+    r[1] = r[1] < 0 ? 0 : r[1];
+    r[2] = r[2] > P->w ? P->w : r[2];
+    r[3] = r[3] > P->h ? P->h : r[3];
+    if (r[0] >= r[2] || r[1] >= r[3])
+        r[0] = r[1] = 0, r[2] = r[3] = 1;   /* all of those are off the screen */
+    if ((r[2] - r[0]) * (r[3] - r[1]) < P->w * P->h * 3 / 4)
+        memcpy(apart, r, sizeof apart);
 }
 
 void eng_scene_raster(int w, int h, int points)
@@ -3305,15 +3390,28 @@ int eng_scene_behind(int wide, eng_behind *b)
     int32_t sub = sub_tex;
     if (P->plain || P->interlace || P->obj_interlace || any_state(hires_or_list))
         return 0;
-    if (wide > P->w && any_state(need_sub)) {
+    if (apart[2]) {
+        /* first a pixel a dot; the sub screen is there so already (compose_scene) */
         sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
-        dots_pass(DOTS_SUB, V_SUB, wide);
+        dots_pass(SMALL_WHO, V_WHO, P->w, 0);
+        peeling = 1;
+        peel_from = RR_TEX_SIDE0 - SMALL_WHO;
+        dots_pass(SMALL_UNDER, V_WHO, P->w, 0);
+        dots_pass(SMALL_BEHIND, V_MAIN, P->w, 0);
+        peeling = 0;
+        if (any_state(need_sub)) {
+            sub_tex = RR_TEX_SIDE0 - SUB_WIDE;
+            dots_pass(SUB_WIDE, V_SUB, wide, RR_TEX_SIDE0 - DOTS_SUB);
+        }
+    } else if (wide > P->w && any_state(need_sub)) {
+        sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
+        dots_pass(DOTS_SUB, V_SUB, wide, 0);
     }
-    dots_pass(DOTS_WHO, V_WHO, wide);
+    dots_pass(DOTS_WHO, V_WHO, wide, apart[2] ? RR_TEX_SIDE0 - SMALL_WHO : 0);
     peeling = 1;
     peel_from = RR_TEX_SIDE0 - DOTS_WHO;
-    dots_pass(DOTS_UNDER, V_WHO, wide);
-    dots_pass(DOTS_BEHIND, V_MAIN, wide);
+    dots_pass(DOTS_UNDER, V_WHO, wide, apart[2] ? RR_TEX_SIDE0 - SMALL_UNDER : 0);
+    dots_pass(DOTS_BEHIND, V_MAIN, wide, apart[2] ? RR_TEX_SIDE0 - SMALL_BEHIND : 0);
     peeling = 0;
     sub_tex = sub;
     b->who = RR_TEX_SIDE0 - DOTS_WHO;
@@ -3379,13 +3477,24 @@ rr_cmd *eng_shader_pass(int program, int light, int w, int h, rr_uniform **u)
     pass_end();
     return d;
 }
+rr_cmd *eng_shader_more(rr_uniform **u)
+{
+    const size_t was = F->ncmds - 1;
+    rr_cmd *d = draw(F->cmds[was].program, u);
+    const uint32_t own = d->uniform;
+    **u = F->uniforms[F->cmds[was].uniform];
+    *d = F->cmds[was];
+    d->uniform = own;
+    F->passes[F->npasses - 1].count++;
+    return d;
+}
 
 void eng_compose(rr_frame *f, const eng_picture *p)
 {
     const eng_picture_shader *shader = eng_shader_now();
     F = f;
     P = p;
-    raster_w = raster_h = raster_points = raster_times = dots_only = 0;
+    raster_w = raster_h = raster_points = raster_times = dots_only = apart[2] = 0;
     nany_seen = 0;
     if (shader)
         shader->plan(f, p);

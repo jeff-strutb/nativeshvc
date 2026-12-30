@@ -1,4 +1,7 @@
 vec4 shade(vec2 uv) {
     vec4 t = nshvc_image(ivec2(floor(uv)));
+    /* at a texel's middle what is read between texels is that texel */
+    if (any(greaterThan(abs(nshvc_image_between(uv) - t), vec4(0.003))))
+        return vec4(1.0, 0.0, 1.0, 1.0);
     return nshvc_input(0) > 0.5 ? vec4(t.a, t.a, t.a, 1.0) : vec4(t.rgb, 1.0);
 }

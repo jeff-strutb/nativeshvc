@@ -27,6 +27,7 @@
 #include "rr_window.h"
 #include "rr_msl.h"
 #include "host.h"
+#include "../../engine/shaders/programs.h"
 
 CAMetalLayer *host_metal_layer(void);
 void host_metal_layer_fit(int *w, int *h);
@@ -97,6 +98,7 @@ static id<MTLFunction> function_of(const char *src, const char *what)
     return fn;
 }
 
+static void pipes_ready(uint32_t shader);
 int rr_open(void)
 {
     @autoreleasepool {
@@ -167,11 +169,13 @@ int rr_open(void)
         if (ml) {
             [ml setDevice:dev];
             [ml setMaximumDrawableCount:3];
+            pipes_ready(0);
         }
     }
     return 1;
 }
 
+static void spares_let_go(uint64_t before);
 void rr_close(void)
 {
     int k;
@@ -192,6 +196,7 @@ void rr_close(void)
         game_fns[k] = nil;
     for (k = 0; k < RR_PROGRAMS; k++)
         vfn[k] = ffn[k] = nil;
+    spares_let_go(UINT64_MAX);
     picture = read_tex = draw_tex = nil;
     none_colour = none_index = none_array = nil;
     ubuf = dbuf = rbuf = nil;
@@ -329,9 +334,50 @@ static void apply_texops(const rr_frame *f, id<MTLCommandBuffer> cb, id<MTLBuffe
 }
 
 /* a target of w x h; one never kept past its pass takes no memory where the GPU allows */
+/* Targets given up for one of another size, kept a while: a scene that goes from whole dots to a finer raster and back has its
+   targets change size at any picture, and making one takes longer than drawing it */
+#define SPARES 12
+static id<MTLTexture> spare[SPARES];
+static uint64_t spare_since[SPARES];
+static void spares_let_go(uint64_t before)
+{
+    int k;
+    for (k = 0; k < SPARES; k++)
+        if (spare[k] && spare_since[k] < before)
+            spare[k] = nil;
+}
+static id<MTLTexture> spare_for(MTLTextureDescriptor *td)
+{
+    int k;
+    for (k = 0; k < SPARES; k++) {
+        id<MTLTexture> t = spare[k];
+        if (t && t.width == td.width && t.height == td.height && t.pixelFormat == td.pixelFormat && t.sampleCount == td.sampleCount && t.usage == td.usage &&
+            t.storageMode == td.storageMode) {
+            spare[k] = nil;
+            return t;
+        }
+    }
+    return nil;
+}
+static void spare_keep(id<MTLTexture> t)
+{
+    int k, at = 0;
+    for (k = 0; k < SPARES; k++) {
+        if (!spare[k]) {
+            at = k;
+            break;
+        }
+        if (spare_since[k] < spare_since[at])
+            at = k;
+    }
+    spare[at] = t;
+    spare_since[at] = frame_no;
+}
+
 static id<MTLTexture> target(id<MTLTexture> t, MTLPixelFormat f, int w, int h, int samples, MTLTextureUsage u, int transient)
 {
     MTLTextureDescriptor *td;
+    id<MTLTexture> was = t;
     if (t && (int)t.width == w && (int)t.height == h && t.pixelFormat == f)
         return t;
     td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:(NSUInteger)w height:(NSUInteger)h mipmapped:NO];
@@ -345,7 +391,10 @@ static id<MTLTexture> target(id<MTLTexture> t, MTLPixelFormat f, int w, int h, i
         td.textureType = MTLTextureType2DMultisample;
         td.sampleCount = (NSUInteger)samples;
     }
-    return [dev newTextureWithDescriptor:td];
+    t = spare_for(td);
+    if (was)
+        spare_keep(was);
+    return t ? t : [dev newTextureWithDescriptor:td];
 }
 
 static int integer_kind(int kind) { return kind == KIND_INDEX || kind == KIND_INDEX32; }
@@ -370,13 +419,80 @@ static void blend_of(MTLRenderPipelineColorAttachmentDescriptor *a, int blend, i
     a.destinationRGBBlendFactor = a.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 }
 
+/* a pipeline of these stages, for a target of `format`; nil with what is wrong in err */
+static id<MTLRenderPipelineState> pipe_make(id<MTLDevice> on, id<MTLFunction> vs, id<MTLFunction> fs, int blend, int kind, int samples, MTLPixelFormat format, NSError **err)
+{
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = vs;
+    d.fragmentFunction = fs;
+    d.colorAttachments[0].pixelFormat = format;
+    blend_of(d.colorAttachments[0], blend, kind);
+    if (kind == KIND_SCREEN) {
+        d.depthAttachmentPixelFormat = DEPTH_FORMAT;
+        d.stencilAttachmentPixelFormat = DEPTH_FORMAT;
+        d.rasterSampleCount = (NSUInteger)samples;
+    }
+    return [on newRenderPipelineStateWithDescriptor:d error:err];
+}
+
+/* The first time a device is asked for a pipeline it takes it 0.1 s on an iPhone, and the picture that waits for it is late: once
+   for each kind of draw a game comes to, after it is installed. So they are all made as the game starts, away from the pictures,
+   and let go again: the system keeps what it compiled, and has it when a picture asks. shader 0 for the engine's programs, else a
+   game's. (render thread) */
+static dispatch_queue_t ready_queue;
+static void pipes_ready(uint32_t shader)
+{
+    static const struct { uint8_t program, blend, kind; } others[] = {
+        { P_FILL, RR_BLEND_NOCOLOUR, KIND_SCREEN }, { P_PLANE, RR_BLEND_REPLACE, KIND_INDEX }, { P_TINT, RR_BLEND_REPLACE, KIND_COLOUR },
+        { P_OVERLAY, RR_BLEND_OVER, KIND_SCREEN }, { P_IMAGE_DOTS, RR_BLEND_REPLACE, KIND_SCREEN }, { RR_PEEL, RR_BLEND_NOCOLOUR, KIND_SCREEN },
+        { RR_MIPS, RR_BLEND_REPLACE, KIND_COLOUR }, { RR_MIPS_LAYER, RR_BLEND_REPLACE, KIND_COLOUR } };
+    typedef struct { __unsafe_unretained id<MTLFunction> vs, fs; int blend, kind, samples; MTLPixelFormat format; } Want;
+    Want want[2 * RR_PROGRAMS + 2 * sizeof others / sizeof *others];
+    NSMutableArray *all = [NSMutableArray new];     /* each: its stages, and the rest in numbers */
+    id<MTLDevice> on = dev;
+    int n = 0, i, k, few;
+    for (few = 0; few < 2; few++) {
+        const int samples = few ? 1 : pass_samples;
+        if (few && samples == pass_samples)
+            break;
+        if (shader) {
+            want[n++] = (Want){ vfn[P_LIST], game_fns[shader], RR_BLEND_REPLACE, KIND_SCREEN, samples, MTLPixelFormatBGRA8Unorm };
+            want[n++] = (Want){ vfn[P_LIST_MESH], game_fns[shader], RR_BLEND_REPLACE, KIND_SCREEN, samples, MTLPixelFormatBGRA8Unorm };
+            continue;
+        }
+        for (k = 0; k < RR_PROGRAMS; k++) {
+            const int light = rr_picture_shader_program(k) && k != RR_PEEL && !rr_picture_shader_last(k);
+            if (k == P_PLANE || k == P_TINT || k == P_OVERLAY || k == RR_PEEL || (k >= RR_SHOW && k <= P_IMAGE_DOTS))
+                continue;
+            if (!light && !(rr_picture_shader_last(k) && samples > 1))
+                want[n++] = (Want){ vfn[k], ffn[k], RR_BLEND_REPLACE, KIND_SCREEN, samples, MTLPixelFormatBGRA8Unorm };
+            if (samples > 1 && (light || rr_picture_shader_last(k)))        /* each once: a light target's, and the window's of floats */
+                want[n++] = (Want){ vfn[k], ffn[k], RR_BLEND_REPLACE, light ? KIND_LIGHT : KIND_SCREEN, 1, MTLPixelFormatRGBA16Float };
+        }
+        for (i = 0; i < (int)(sizeof others / sizeof *others); i++)
+            if (others[i].kind == KIND_SCREEN || !few)
+                want[n++] = (Want){ vfn[others[i].program], ffn[others[i].program], others[i].blend, others[i].kind, others[i].kind == KIND_SCREEN ? samples : 1, kind_format(others[i].kind) };
+    }
+    for (i = 0; i < n; i++)
+        if (want[i].vs && want[i].fs)
+            [all addObject:@[ want[i].vs, want[i].fs, @(want[i].blend), @(want[i].kind), @(want[i].samples), @(want[i].format) ]];
+    if (!ready_queue)
+        ready_queue = dispatch_queue_create("rr.pipelines", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    for (NSArray *a in all)
+        dispatch_async(ready_queue, ^{
+            @autoreleasepool {
+                /* one that cannot be made says so when it is drawn with */
+                (void)pipe_make(on, a[0], a[1], [a[2] intValue], [a[3] intValue], [a[4] intValue], (MTLPixelFormat)[a[5] unsignedIntegerValue], NULL);
+            }
+        });
+}
+
 static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples)
 {
     int glows = win_wide && kind == KIND_SCREEN && rr_picture_shader_last(c->program);
     NSNumber *key = @((uint64_t)c->program | (uint64_t)c->shader << 8 | (uint64_t)c->blend << 24 | (uint64_t)kind << 32 | (uint64_t)glows << 39 |
                       (uint64_t)samples << 40);
     id found = pipes[key];
-    MTLRenderPipelineDescriptor *d;
     NSError *err = nil;
     id<MTLRenderPipelineState> p;
     id<MTLFunction> fs = c->shader ? (c->shader < MAX_SHADERS ? game_fns[c->shader] : nil) : ffn[c->program];
@@ -384,17 +500,7 @@ static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples
         return found == [NSNull null] ? nil : found;
     p = nil;
     if (fs) {
-        d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = vfn[c->program];
-        d.fragmentFunction = fs;
-        d.colorAttachments[0].pixelFormat = glows ? window_format() : kind_format(kind);
-        blend_of(d.colorAttachments[0], c->blend, kind);
-        if (kind == KIND_SCREEN) {
-            d.depthAttachmentPixelFormat = DEPTH_FORMAT;
-            d.stencilAttachmentPixelFormat = DEPTH_FORMAT;
-            d.rasterSampleCount = (NSUInteger)samples;
-        }
-        p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+        p = pipe_make(dev, vfn[c->program], fs, c->blend, kind, samples, glows ? window_format() : kind_format(kind), &err);
         if (!p)
             fprintf(stderr, "rr: metal: pipeline %u: %s\n", c->program, [[err description] UTF8String]);
     } else {
@@ -543,6 +649,7 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
     for (k = 0; k < RR_LIGHTS; k++)
         if (light[k] && frame_no - light_used[k] > UNUSED_FRAMES)
             light[k] = nil;
+    spares_let_go(frame_no > UNUSED_FRAMES ? frame_no - UNUSED_FRAMES : 0);
     for (k = 0; k < SCREENS; k++) {
         if (used[k]) {
             int n = count[k];
@@ -707,7 +814,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         e = [cb renderCommandEncoderWithDescriptor:rp];
         for (i = ps->first; i < ps->first + ps->count; i++) {
             const rr_cmd *c = &f->cmds[i];
-            size_t block = again && rr_picture_shader_last(c->program) ? f->nuniforms : c->uniform;    /* read, it is not wide */
+            size_t block = again && windowed && rr_picture_shader_last(c->program) ? f->nuniforms : c->uniform;    /* read, it is not wide, nor is there a beam: each of its draws is all of it */
             id<MTLRenderPipelineState> pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1);
             MTLViewport vp;
             MTLScissorRect scr = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
@@ -737,6 +844,12 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
                 rr_scissor(f->uniforms[c->uniform].f[2], view ? f->width : tw, view ? f->height : th, (int)vp.originX, (int)vp.originY,
                            (int)vp.width, (int)vp.height, &x0, &y0, &x1, &y1);
                 if (x1 <= x0 || y1 <= y0)
+                    continue;
+                scr = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
+            }
+            if (c->only[2]) {
+                int x0 = (int)scr.x, y0 = (int)scr.y, x1 = x0 + (int)scr.width, y1 = y0 + (int)scr.height;
+                if (!rr_only(c, &x0, &y0, &x1, &y1))
                     continue;
                 scr = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
             }
@@ -932,6 +1045,8 @@ int rr_draw(rr_frame *f)
             } else {
                 fprintf(stderr, "rr: metal: shader %u past the most\n", s->id);
             }
+            if (windowed && s->id && s->id < MAX_SHADERS && game_fns[s->id])
+                pipes_ready(s->id);
             free((void *)s->code);
             f->shaders[i].code = NULL;
         }

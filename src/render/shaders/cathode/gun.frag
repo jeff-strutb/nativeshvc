@@ -47,6 +47,27 @@ vec3 as_kept(vec3 v)
     return mix(rounded, small, lessThan(v, vec3(1.0 / 16384.0)));
 }
 
+/* what lands of the raster's samples, two to a read, each as much as lies between its own two edges, as of a dot (main): `reach`
+   reads each way. The boundary a sample is near is with what lies most of a dot before it or after it, that many reads off too.
+   A constant, so that the loops are none in the program made of them */
+void samples(const int reach, vec2 size, float along, int n, float focus, float band, float shape, bool of_spot, inout vec3 landed, inout vec3 tall)
+{
+    float apart = shape / size.x;
+    mid3 read[17];
+    for (int k = 8 - 2 * reach; k <= 8 + 2 * reach; k++)
+        read[k] = mid3(textureLod(drive, vec2(clamp(along + (2.0 * float(k - 8) + 0.5) / size.x, 0.5 / size.x, 1.0 - 0.5 / size.x), (float(n) + 0.5) / size.y), 0.0).rgb);
+    mid wider = mid(focus), band_ = mid(band * 1000000.0), apart_ = mid(apart * 1000.0);
+    for (int k = 8 - reach; k <= 8 + reach; k++) {
+        mid d = mid(2.0 * float(k - 8) + 0.5);
+        mid3 e = read[k], most = max(e, max(read[k - reach], read[k + reach])), wide = (mid(1.0) + mid(0.6) * most / (most + mid(0.10))) * wider;
+        mid3 narrow = apart_ * inversesqrt(wide * wide + band_);
+        mid3 part = stays_(e) * (edge_((d + mid(1.0)) * narrow) - edge_((d - mid(1.0)) * narrow));
+        landed += part;
+        if (of_spot)
+            tall += part * spot_(e);
+    }
+}
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy), row;
@@ -84,24 +105,12 @@ void main()
         landed = max(landed, 0.0);
         tall = max(tall / SPOT_LEAST, 0.0);
     } else {
-        /* the scene has edges between dots: a sample is as good as a tenth of one, two to a read, each as much as
-           lies between its own two edges, as above. The boundary a sample is
-           near is with what lies most of a dot before it or after it */
+        /* the scene has edges between dots: a sample is as good as a seventh or a tenth of one. Where they are wider fewer reach as far */
         vec2 size = vec2(textureSize(drive, 0));
-        float apart = shape / size.x;
-        mid3 read[17];
-        for (int k = 0; k < 17; k++)
-            read[k] = mid3(textureLod(drive, vec2(clamp(along + (2.0 * float(k - 8) + 0.5) / size.x, 0.5 / size.x, 1.0 - 0.5 / size.x), (float(n) + 0.5) / size.y), 0.0).rgb);
-        mid wider = mid(focus), band_ = mid(band * 1000000.0), apart_ = mid(apart * 1000.0);
-        for (int k = 4; k < 13; k++) {
-            mid d = mid(2.0 * float(k - 8) + 0.5);
-            mid3 e = read[k], most = max(e, max(read[k - 4], read[k + 4])), wide = (mid(1.0) + mid(0.6) * most / (most + mid(0.10))) * wider;
-            mid3 narrow = apart_ * inversesqrt(wide * wide + band_);
-            mid3 part = stays_(e) * (edge_((d + mid(1.0)) * narrow) - edge_((d - mid(1.0)) * narrow));
-            landed += part;
-            if (of_spot)
-                tall += part * spot_(e);
-        }
+        if (shape / size.x > 0.00065)
+            samples(3, size, along, n, focus, band, shape, of_spot, landed, tall);
+        else
+            samples(4, size, along, n, focus, band, shape, of_spot, landed, tall);
     }
     if (u.f[3].y < 0.5) {
         /* rounded here, and not first when it is kept: so a scene that stands is the same to the bit, drawn again or not */

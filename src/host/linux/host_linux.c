@@ -59,6 +59,18 @@ typedef union {
 #define X_ClientMessage 33
 #define X_MASK (1L | 2L | 4L | 8L | (1L << 6) | (1L << 17) | (1L << 21) | (1L << 22))
 
+/* RandR's, of its version 1.3 */
+typedef struct { unsigned long id; unsigned width, height; unsigned long dot_clock; unsigned hsync_start, hsync_end, htotal, hskew, vsync_start, vsync_end, vtotal; char *name; unsigned name_length; unsigned long flags; } XRRModeInfo;
+typedef struct { unsigned long time, config_time; int ncrtc; unsigned long *crtcs; int noutput; unsigned long *outputs; int nmode; XRRModeInfo *modes; } XRRScreenResources;
+typedef struct { unsigned long time; int x, y; unsigned width, height; unsigned long mode; unsigned short rotation; int noutput; unsigned long *outputs; unsigned short rotations; int npossible; unsigned long *possible; } XRRCrtcInfo;
+static XRRScreenResources *(*pXRRGetScreenResourcesCurrent)(Display *, XWindow);
+static XRRCrtcInfo *(*pXRRGetCrtcInfo)(Display *, XRRScreenResources *, unsigned long);
+static void (*pXRRFreeCrtcInfo)(XRRCrtcInfo *);
+static void (*pXRRFreeScreenResources)(XRRScreenResources *);
+static int (*pXTranslateCoordinates)(Display *, XWindow, XWindow, int, int, int *, int *, XWindow *);
+static _Atomic double rate_now;       /* host_display_rate */
+static void rate_read(void);
+
 static Display *(*pXOpenDisplay)(const char *);
 static int (*pXInitThreads)(void);
 static int (*pXDefaultScreen)(Display *);
@@ -116,6 +128,15 @@ static int load_x11(void)
     pXCreatePixmapCursor = (unsigned long (*)(Display *, unsigned long, unsigned long, XColor *, XColor *, unsigned, unsigned))dlsym(h, "XCreatePixmapCursor");
     pXDefineCursor = (int (*)(Display *, XWindow, unsigned long))dlsym(h, "XDefineCursor");
     pXUndefineCursor = (int (*)(Display *, XWindow))dlsym(h, "XUndefineCursor");
+    /* the display's rate (rate_read): without these it is not known */
+    pXTranslateCoordinates = (int (*)(Display *, XWindow, XWindow, int, int, int *, int *, XWindow *))dlsym(h, "XTranslateCoordinates");
+    if (pXTranslateCoordinates && (h = dlopen("libXrandr.so.2", RTLD_NOW))) {
+        pXRRGetCrtcInfo = (XRRCrtcInfo *(*)(Display *, XRRScreenResources *, unsigned long))dlsym(h, "XRRGetCrtcInfo");
+        pXRRFreeCrtcInfo = (void (*)(XRRCrtcInfo *))dlsym(h, "XRRFreeCrtcInfo");
+        pXRRFreeScreenResources = (void (*)(XRRScreenResources *))dlsym(h, "XRRFreeScreenResources");
+        if (pXRRGetCrtcInfo && pXRRFreeCrtcInfo && pXRRFreeScreenResources)
+            pXRRGetScreenResourcesCurrent = (XRRScreenResources *(*)(Display *, XWindow))dlsym(h, "XRRGetScreenResourcesCurrent");
+    }
     return 1;
 }
 
@@ -286,6 +307,33 @@ float host_display_scale(void) { return atomic_load(&scale_now); }
 /* Linux says no display's own white to a game: never brighter than white */
 void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
+double host_display_rate(void) { return atomic_load(&rate_now); }
+
+/* on the event thread, as the window is shown, moved or sized: the rate of the display its middle is on, by that display's mode */
+static void rate_read(void)
+{
+    XRRScreenResources *all;
+    XWindow under;
+    double hz = 0;
+    int x, y, i, k;
+    if (!pXRRGetScreenResourcesCurrent || !pXTranslateCoordinates(dpy, win, root, win_w / 2, win_h / 2, &x, &y, &under) ||
+        !(all = pXRRGetScreenResourcesCurrent(dpy, root)))
+        return;
+    for (i = 0; i < all->ncrtc && !(hz > 0); i++) {
+        XRRCrtcInfo *c = pXRRGetCrtcInfo(dpy, all, all->crtcs[i]);
+        if (!c)
+            continue;
+        if (c->mode && x >= c->x && y >= c->y && x < c->x + (int)c->width && y < c->y + (int)c->height)
+            for (k = 0; k < all->nmode; k++) {
+                const XRRModeInfo *m = &all->modes[k];
+                if (m->id == c->mode && m->htotal && m->vtotal)
+                    hz = (double)m->dot_clock / ((double)m->htotal * m->vtotal) * (m->flags & 0x10 ? 2 : 1) / (m->flags & 0x20 ? 2 : 1);  /* interlaced; each line twice */
+            }
+        pXRRFreeCrtcInfo(c);
+    }
+    pXRRFreeScreenResources(all);
+    atomic_store(&rate_now, hz);
+}
 
 void host_window_close(void)
 {
@@ -611,6 +659,8 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             win_w = e.configure.width;
             win_h = e.configure.height;
             atomic_store(&win_px, (uint64_t)(uint32_t)win_w << 32 | (uint32_t)win_h);
+            if (e.configure.w == win)
+                rate_read();
             if (watch)
                 watch();
             return 0;
@@ -618,6 +668,7 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
             /* managed now: a switch asked before goes to the manager */
             if (e.configure.w == win && !mapped) {
                 mapped = 1;
+                rate_read();
                 if (full_asked >= 0)
                     full_screen_ask(full_asked);
             }

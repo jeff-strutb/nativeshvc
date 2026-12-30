@@ -50,9 +50,11 @@ void main()
         result = vec4(sum / float(rows), 1.0);
         return;
     }
+    /* drawn with some samples to a pixel, it may have fewer of those than the raster (cathode.c plan) */
+    int across = p.x * textureSize(picture, 0).x / int(u.f[0].x);
     for (int k = 0; k < rows; k++) {
         float w = 1.0 - smoothstep(0.24, 0.5, abs((float(k) + 0.5) / float(rows) - 0.5));
-        vec3 c = pixel(ivec2(p.x, p.y * rows + k));
+        vec3 c = pixel(ivec2(across, p.y * rows + k));
         sum += w * c * c;   /* squares stand in for light here: close, cheap, and exact for a flat colour */
         weight += w;
     }

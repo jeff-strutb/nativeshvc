@@ -261,6 +261,9 @@ static void pointer_event(HWND h, WPARAM wp, LPARAM lp)
     qpush(&e);
 }
 
+static volatile LONG s_rate_hz;        /* host_display_rate */
+static int s_rate_changed;              /* the displays did, since it was looked at */
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     host_event e;
@@ -305,6 +308,7 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         qpush(&e);
         return 0;                     /* the game decides */
     case WM_DISPLAYCHANGE:
+        s_rate_changed = 1;
         s_light_seen = 0;
         break;
     case WM_ERASEBKGND:
@@ -439,6 +443,7 @@ void host_window_sizes(int *pw, int *ph, float *tw, float *th)
 }
 
 double host_display_hz(void) { return 0; }
+double host_display_rate(void) { return (double)InterlockedCompareExchange(&s_rate_hz, 0, 0); }
 
 /* (6.9) the dots per inch of the monitor the window is on, over 96 */
 float host_display_scale(void)
@@ -535,6 +540,63 @@ static float most_of(HMONITOR on)
     return most;
 }
 
+/* The monitor's refreshes a second by its settings; 0 where Windows moves between two rates by itself (Windows 11's dynamic refresh
+   rate). One that follows the game's pictures (G-Sync, FreeSync) is not told from any other. */
+#ifndef DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE
+#define DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE 0x00000010
+#endif
+#ifndef QDC_VIRTUAL_REFRESH_RATE_AWARE
+#define QDC_VIRTUAL_REFRESH_RATE_AWARE 0x00000040
+#endif
+static LONG rate_of(HMONITOR on)
+{
+    const UINT32 which = QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_REFRESH_RATE_AWARE;      /* refused before Windows 11, which has none */
+    DISPLAYCONFIG_PATH_INFO *paths;
+    DISPLAYCONFIG_MODE_INFO *modes;
+    UINT32 np = 0, nm = 0, i;
+    MONITORINFOEXW mi;
+    DEVMODEW now;
+    LONG hz = 0;
+    mi.cbSize = sizeof mi;
+    memset(&now, 0, sizeof now);
+    now.dmSize = sizeof now;
+    if (!GetMonitorInfoW(on, (MONITORINFO *)&mi) || !EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &now))
+        return 0;
+    if (now.dmDisplayFrequency > 1)     /* 0 and 1: the hardware's own, not known */
+        hz = (LONG)now.dmDisplayFrequency;
+    if (GetDisplayConfigBufferSizes(which, &np, &nm) != ERROR_SUCCESS)
+        return hz;
+    paths = (DISPLAYCONFIG_PATH_INFO *)calloc(np + 1, sizeof *paths);
+    modes = (DISPLAYCONFIG_MODE_INFO *)calloc(nm + 1, sizeof *modes);
+    if (paths && modes && QueryDisplayConfig(which, &np, paths, &nm, modes, NULL) == ERROR_SUCCESS)
+        for (i = 0; i < np; i++) {
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME name;
+            memset(&name, 0, sizeof name);
+            name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            name.header.size = sizeof name;
+            name.header.adapterId = paths[i].sourceInfo.adapterId;
+            name.header.id = paths[i].sourceInfo.id;
+            if ((paths[i].flags & DISPLAYCONFIG_PATH_BOOST_REFRESH_RATE) && DisplayConfigGetDeviceInfo(&name.header) == ERROR_SUCCESS &&
+                !wcscmp(name.viewGdiDeviceName, mi.szDevice))
+                hz = 0;
+        }
+    free(paths);
+    free(modes);
+    return hz;
+}
+
+/* on the window's thread: asked when the window is on another monitor, or the displays changed, and at no other time */
+static void rate_look(void)
+{
+    static HMONITOR of;
+    HMONITOR on = s_win ? MonitorFromWindow(s_win, MONITOR_DEFAULTTONEAREST) : NULL;
+    if (!on || (on == of && !s_rate_changed))
+        return;
+    of = on;
+    s_rate_changed = 0;
+    InterlockedExchange(&s_rate_hz, rate_of(on));
+}
+
 /* once a second, and when the displays change, on the window's thread: a factory goes stale when a display does (HDR switched on
    or off among it), and only then is what it said asked again; the player's white can move at any time */
 static void light_look(void)
@@ -601,6 +663,7 @@ int host_poll_event(host_event *ev, uint32_t wait_ms)
     MSG m;
     pointer_idle();
     light_look();
+    rate_look();
     while (s_qh == s_qt) {
         if (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&m);

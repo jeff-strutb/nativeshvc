@@ -107,6 +107,7 @@ void host_window_points(float *w, float *h) { *w = *h = 0; }
 float host_display_scale(void) { return 1; }
 void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
+double host_display_rate(void) { return 0; }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { *pw = *ph = 0; *tw = *th = 0; }
 #ifdef _WIN32
 void *host_win32_instance(void) { return NULL; }

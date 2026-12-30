@@ -2352,6 +2352,15 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
                 sc.extent.width = (uint32_t)x1;
                 sc.extent.height = (uint32_t)y1;
             }
+            if (c->only[2]) {
+                int x0 = sc.offset.x, y0 = sc.offset.y, x1 = x0 + (int)sc.extent.width, y1 = y0 + (int)sc.extent.height;
+                if (!rr_only(c, &x0, &y0, &x1, &y1))
+                    continue;
+                sc.offset.x = x0;
+                sc.offset.y = y0;
+                sc.extent.width = (uint32_t)(x1 - x0);
+                sc.extent.height = (uint32_t)(y1 - y0);
+            }
             set = set_of(c->tex);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &off);

@@ -2,6 +2,7 @@
  * dot, or on the tube's own raster where anything lies between dots, and never at the window's size: only its last pass draws
  * at the window's pixels. This is what each pass is given, and when the beam crosses the screen. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,12 +21,13 @@ static int on_dots, on_points;  /* its lines are a texel a dot; it is drawn on a
    Then
    the drive with what the game lays over it, and in place of the last from which dots of a line of whole ones that is reached.
    And what the beam leaves of a scene that stands still, without the glow of what was there before; and the tube's light at the
-   window's pixels, in this picture and the one before, for a beam that takes several refreshes to cross the screen */
+   window's pixels, its upper half and its lower, in this picture and the one before, for a beam that takes several refreshes to
+   cross the screen */
 enum { LINES, VEIL, DRIVE, PHOSPHOR, NEAR = PHOSPHOR + 2, ACROSS, SPREAD, GLASS, FINER = GLASS + 2, WEAVE, WAVE, RAN, LAID, WOVEN, LANDED, TUBE, LAID_NEAR = RAN };
 #define LIGHT_OF(k) (RR_TEX_LIGHT0 - (k))
-enum { SAMPLES = 1920, LINES_MOST = 576 };      /* along a line, to a picture height; the most lines a set is given */
+enum { SAMPLES = 1920, SAMPLES_LEAST = 1344, LINES_MOST = 576 };    /* along a line, to a picture height (samples_of); the most lines a set is given */
 enum { PARTS = 3 };             /* a dot is looked at in this many places where edges lie between dots: what is a third of one wide has one */
-enum { POINT_ROWS = 10 };       /* to a line, where the raster is of single texels: as there are samples to a dot along it */
+enum { POINT_ROWS = 10, POINT_ROWS_LEAST = 6 };       /* to a line, where the raster is of single texels: as there are samples to a dot along it */
 
 static int stretches;           /* the drawings of the scene that make up its lines, and how much of a line each is; 0: they are rows of one */
 static float part[ENG_STRETCHES];
@@ -33,12 +35,17 @@ static float part[ENG_STRETCHES];
 static int turn;                /* which of the two phosphor targets this picture draws */
 static int steady;              /* RR_STEADY: a supply without fault, for tests that compare pictures */
 static int tubed;               /* the light of the picture before is in the other of TUBE's two */
+static int tube_has;            /* the halves of this one's that are in its own: 1 the upper, 2 the lower */
 static int shape[3];            /* the size the other was drawn at in the picture before; 0 none was */
 static double before_at;        /* the game's time at the picture before, in seconds */
 
-/* The beam's crossing. On a display that shows at least two pictures while the game makes one, and shows the game's twice, the
-   television draws each as a set does, from the top down, over a whole number of refreshes (a fraction would pulse), so what
-   moves stays sharp. Off wherever that cannot be kept up or would not help: a picture held is then steady. */
+/* The beam's crossing. On a display at 120 Hz or more the television draws each picture as a set does, from the top down, over a
+   whole number of refreshes (a fraction would pulse), so what moves stays sharp. The display's rate now is all that says so
+   (host_display_rate): at 120 the beam is there from the next picture, and under it gone. How the pictures come in play is not
+   looked at.
+   A refresh longer than the others is a flash, some of the screen lit twice and some not at all, so none may be late: the work is
+   shared between a crossing's first two (show). */
+#define SCAN_FROM_HZ 119.0       /* the display is at 120 or more (119.88 is a television's), or there is no beam */
 #define SCAN_LEAST_HZ 50.0      /* a crossing seen fewer times a second than this flickers: a slower game's pictures are each drawn more than once */
 #define SCAN_MOST 16            /* refreshes to a crossing */
 #define SCAN_CREEPS 960.0       /* crossings in which the beam's start moves on by one refresh, so that no row of a liquid crystal
@@ -46,13 +53,6 @@ static double before_at;        /* the game's time at the picture before, in sec
 static struct {
     int on, over;               /* over: the refreshes a crossing takes */
     double end, step;           /* the refresh being drawn's end, in crossings from this one's start, and how long it is */
-    unsigned missed;            /* eng_display_missed as last seen */
-    int steady, rest, wait;     /* pictures in a row that could be scanned; pictures to wait before another try, and how long the next wait is */
-    int seen, lost;             /* pictures and missed refreshes, of the last few seconds */
-    uint64_t update, hash;      /* the picture before: its game update, and what it drew */
-    int moves, holds, glides;   /* updates whose pictures differed among themselves, and did not; the game draws between its updates */
-    int differed, repeated;
-    uint64_t was;               /* the update before's last hash */
 } scan;
 
 
@@ -63,21 +63,23 @@ static struct { int there, times; uint64_t update, hash; } held;    /* the pictu
 static struct { int there, changed, draws, since, landed; uint64_t hash; } scene;     /* landed: LANDED is this scene's */
 enum { KEPT_FOR = 60 };         /* pictures, at the most: a renderer lets a target go that is not drawn into for twice that */
 
+/* what the game lays over the picture, as it was last drawn (over_still) */
+enum { LAID_MOST = 16 };
+static struct { int there, since, ntex; uint32_t tex[LAID_MOST]; uint64_t hash; } laid;      /* tex: the textures it is drawn from, watched at every picture (same_picture) */
+
 /* what is known to lie in the textures, by the writes that put it there, in order; one that was made holds nothing known */
 enum { WRITES_MOST = 1024 };
 typedef struct { uint32_t id, x, y, w, h; int made; uint64_t hash; } Written;
 static Written written[WRITES_MOST];
 static int nwritten;
+static uint32_t wrote[WRITES_MOST];      /* the textures that this picture changes */
+static int nwrote;                       /* -1: too many to know */
 
-/* the scan as it is before any picture; how long a machine that did not keep up rests from it outlasts the shader being off */
-static void scan_reset(void)
+/* nothing of any picture before is known */
+static void forget(void)
 {
-    const int rest = scan.rest, wait = scan.wait;
-    held.there = scene.there = nwritten = 0;
+    held.there = scene.there = laid.there = nwritten = 0;
     memset(&scan, 0, sizeof scan);
-    scan.rest = rest;
-    scan.wait = wait ? wait : 600;
-    scan.missed = eng_display_missed();
 }
 
 /* four sums side by side, as a movie's picture is megabytes; each step of one can be undone, so no single change is lost in it */
@@ -119,8 +121,10 @@ static int textures_same(void)
     size_t i, j;
     if (F->ntexops > WRITES_MOST) {         /* too many to know (a game's art as it loads) */
         nwritten = 0;
+        nwrote = -1;
         return 0;
     }
+    nwrote = 0;
     for (i = 0; i < F->ntexops; i++) {
         const rr_tex_op *o = &F->texops[i];
         const Written *w = NULL;
@@ -143,6 +147,7 @@ static int textures_same(void)
         if (w && !w->made && !n.made && w->x == n.x && w->y == n.y && w->w == n.w && w->h == n.h && w->hash == n.hash)
             continue;
         same = 0;
+        wrote[nwrote++] = n.id;
         /* what lies wholly under it is gone */
         for (k = kept = 0; k < nwritten; k++)
             if (written[k].id != n.id || written[k].x < n.x || written[k].y < n.y ||
@@ -154,36 +159,6 @@ static int textures_same(void)
     return same;
 }
 
-/* A game that places what moves for each refresh is as sharp as the display allows already, and the beam would show only some of
-   its pictures. Known by its pictures: of the updates that moved anything, most have pictures that differ. */
-static void scan_watch(void)
-{
-    const uint64_t update = eng_shader_time()->update;
-    uint64_t h;
-    if (scan.glides)
-        return;
-    h = held.hash;
-    if (update == scan.update) {
-        scan.repeated = 1;
-        scan.differed |= h != scan.hash;
-    } else {
-        if (scan.repeated && (scan.differed || scan.hash != scan.was)) {
-            if (scan.differed)
-                scan.moves++;
-            else
-                scan.holds++;
-            if (scan.moves + scan.holds >= 60) {
-                scan.glides = scan.moves > scan.holds;
-                scan.moves = scan.holds = 0;
-            }
-        }
-        scan.was = scan.hash;
-        scan.repeated = scan.differed = 0;
-        scan.update = update;
-    }
-    scan.hash = h;
-}
-
 /* Whether the picture is the very one before it: the same update's, drawn the same way, with nothing new in any texture. It is
    on the tube already, and a set would not draw it twice either. But not for good: a game that is paused has one update for as long as
    it likes, and the tube goes on in time after a second or less of it, so its light stays drawn and what was moving settles. */
@@ -192,6 +167,7 @@ static int same_picture(void)
     const uint64_t update = eng_shader_time()->update, h = scene_hash();
     const int drawn = held.there && update == held.update && h == held.hash, same = textures_same() && !F->nshaders;
     size_t i;
+    int k;
     held.times = same && drawn ? held.times + 1 : 0;
     held.there = 1;
     held.update = update;
@@ -199,7 +175,13 @@ static int same_picture(void)
     for (scene.draws = 0, i = 0; i < F->npasses; i++)
         scene.draws |= F->passes[i].target == RR_TARGET_TEXTURE;
     scene.changed |= !same || scene.draws;
+    if (nwrote < 0 || scene.draws)
+        laid.there = 0;
+    for (i = 0; laid.there && i < (size_t)nwrote; i++)
+        for (k = 0; k < laid.ntex; k++)
+            laid.there &= laid.tex[k] != wrote[i];
     scene.since++;
+    laid.since++;
     return held.times > 0 && held.times < KEPT_FOR;
 }
 
@@ -229,62 +211,66 @@ static int scene_still(void)
     return 0;
 }
 
+/* The pass that draws what the game lays over the picture, `at` of the frame's. Its buttons seldom change while the scene under them
+   always does, and it is the largest target of all: what was drawn is there still, so it is taken out if it is the same again. */
+static void over_still(size_t at)
+{
+    const rr_pass *ps = &F->passes[at];
+    uint64_t h = hash_on(1469598103934665603u, &F->aspect, sizeof F->aspect);
+    int size[2] = { 0, 0 }, k, ntex = 0;
+    uint32_t tex[LAID_MOST];
+    float points[2];
+    size_t i;
+    host_window_sizes(&size[0], &size[1], &points[0], &points[1]);
+    h = hash_on(hash_on(hash_on(h, size, sizeof size), &ps->width, sizeof ps->width), &ps->height, sizeof ps->height);
+    for (i = ps->first; i < ps->first + ps->count; i++) {
+        rr_cmd c = F->cmds[i];
+        h = hash_on(h, &F->uniforms[c.uniform], sizeof *F->uniforms);
+        c.uniform = 0;
+        h = hash_on(h, &c, sizeof c);
+        for (k = 0; k < RR_TEX_SLOTS; k++)
+            if (c.tex[k] > 0 && ntex++ < LAID_MOST)
+                tex[ntex - 1] = (uint32_t)c.tex[k];
+    }
+    if (laid.there && laid.since < KEPT_FOR && h == laid.hash) {
+        memmove(&F->passes[at], &F->passes[at + 1], (F->npasses - at - 1) * sizeof *F->passes);
+        F->npasses--;
+        return;
+    }
+    laid.there = ntex <= LAID_MOST;         /* more than can be watched */
+    laid.since = 0;
+    laid.ntex = laid.there ? ntex : 0;
+    laid.hash = h;
+    memcpy(laid.tex, tex, (size_t)laid.ntex * sizeof *tex);
+}
+
+/* the refreshes a crossing takes on the window's display, for a game of this rate; under 2 the beam does not cross it. RR_SCAN=N: a test's */
+static int scan_over(void)
+{
+    const char *e = getenv("RR_SCAN");
+    const double hz = eng_shader_time()->hz, shows = host_display_rate();
+    double crossings = hz;
+    int over;
+    while (crossings < SCAN_LEAST_HZ)
+        crossings += hz;
+    over = e ? atoi(e) : shows >= SCAN_FROM_HZ ? (int)(1.03 * shows / crossings) : 0;
+    return over > SCAN_MOST ? SCAN_MOST : over;
+}
+
 /* moves the beam on by a refresh; 1 if it starts a new picture, as every refresh does while it does not scan */
 static int scan_step(void)
 {
-    const char *e = getenv("RR_SCAN");
-    unsigned missed = eng_display_missed(), lost = missed - scan.missed;
-    uint64_t ns = eng_display_refresh_ns();
-    const double hz = eng_shader_time()->hz;
-    double crossings = hz;
-    int over = 0;
-    scan.missed = missed;
-    if (ns) {
-        while (crossings < SCAN_LEAST_HZ)
-            crossings += hz;
-        over = (int)(1.03 * 1e9 / (double)ns / crossings);
-        if (over > 1)
-            scan_watch();
-    } else if (e) {
-        over = atoi(e);
-        lost = 0;
-    }
-    if (over > SCAN_MOST)
-        over = SCAN_MOST;
-    if (scan.glides)
-        over = 0;
-    /* more than a missed refresh a second or so, each a flash, is a machine that does not keep up: steady for a while, longer each time */
-    scan.lost += scan.on ? (int)lost : 0;
-    if (++scan.seen >= 480)
-        scan.seen = scan.lost = 0;
-    if (scan.on && !e && (over < 2 || scan.lost > 6)) {
-        scan.on = scan.steady = scan.lost = 0;
-        if (!scan.glides) {
-            scan.rest = scan.wait;
-            scan.wait = scan.wait < 100000 ? 2 * scan.wait : scan.wait;
-        }
-    }
-    if (scan.rest > 0) {
-        scan.rest--;
+    const int over = scan_over(), was = scan.on ? scan.over : 0;
+    scan.on = over >= 2;
+    scan.over = over;
+    if (!scan.on)
         return 1;
-    }
-    if (over < 2) {
-        scan.on = scan.steady = 0;
-        return 1;
-    }
-    if (!scan.on || over != scan.over) {
-        scan.steady = over == scan.over ? scan.steady + 1 : 0;
-        scan.over = over;
-        if (scan.steady < (e && !ns ? 0 : 120)) {
-            scan.on = 0;
-            return 1;
-        }
-        scan.on = 1;
-        scan.step = 1.0 / ((double)over * (1.0 + (ns ? 1.0 / ((double)over * SCAN_CREEPS) : 0.0)));
+    if (over != was) {
+        scan.step = 1.0 / ((double)over * (getenv("RR_SCAN") ? 1.0 : 1.0 + 1.0 / ((double)over * SCAN_CREEPS)));
         scan.end = scan.step;
         return 1;
     }
-    scan.end += scan.step * (double)(1 + lost);
+    scan.end += scan.step;
     if (scan.end <= 1.0 + 1e-6)
         return 0;
     scan.end -= floor(scan.end - 1e-6);
@@ -342,6 +328,29 @@ static int tube_fills(Tube *t)
     return 1;
 }
 
+/* the window's pixels in the picture's height; 0 not known */
+static float window_tall(float across)
+{
+    int w = 0, h = 0;
+    float points[2];
+    const char *e = getenv("RR_SIZE");
+    host_window_sizes(&w, &h, &points[0], &points[1]);
+    if (w < 1 || h < 1)
+        if (!e || sscanf(e, "%dx%d", &w, &h) != 2)
+            return 0.0f;
+    return (float)h < (float)w / across ? (float)h : (float)w / across;
+}
+
+/* The samples along a line, to a picture height: as many as the window has pixels there, as no more of them are seen, between
+   seven to a dot and ten. */
+static float samples_of(float across)
+{
+    const float tall = window_tall(across);
+    if (tall <= 0.0f)
+        return (float)SAMPLES;
+    return tall < (float)SAMPLES_LEAST ? (float)SAMPLES_LEAST : tall > (float)SAMPLES ? (float)SAMPLES : tall;
+}
+
 /* the tube's raster for this picture: its lines, and the samples along each */
 static void tube_size(Tube *t)
 {
@@ -354,20 +363,29 @@ static void tube_size(Tube *t)
         t->units[0] = (float)P->w;
         t->units[1] = (float)P->h;
     }
-    t->wide = (int)(across * (float)SAMPLES / 64.0f + 0.5f) * 64;
+    t->wide = (int)(across * samples_of(across) / 64.0f + 0.5f) * 64;
     t->wide = t->wide < 512 ? 512 : t->wide > 4096 ? 4096 : t->wide;
     t->dots = on_dots ? P->w : (int)(t->units[0] + 0.5f);
     t->dots = t->dots < 16 ? 16 : t->dots > t->wide ? t->wide : t->dots;
 }
 
+/* the rows of single texels to a line: as many as the window has pixels in one, as no more of them are seen, within reason,
+   and an even number (laid.frag reads two at a time) */
+static int point_rows(const Tube *t)
+{
+    const float tall = window_tall(F->aspect > 0.0f ? F->aspect : 4.0f / 3.0f);
+    const int rows = tall > 0.0f ? 2 * (int)ceilf(0.5f * tall / (float)t->lines) : POINT_ROWS;
+    return rows < POINT_ROWS_LEAST ? POINT_ROWS_LEAST : rows > POINT_ROWS ? POINT_ROWS : rows;
+}
+
 /* How this picture is sent to the beam: a texel a dot where every layer is on whole ones. Else on
-   a raster of ten samples to a dot, so that a dot lies as near where it is, and only the way that something is between dots:
+   a raster of seven to ten samples to a dot, so that a dot lies as near where it is, and only the way that something is between dots:
    what moves along the rows needs no more of those, and what moves down them no more samples in each. The beam takes either the same way (gun.frag), so a
    scene that scrolls may go from one to the other at any picture. */
 static void plan(rr_frame *f, const eng_picture *p)
 {
     Tube t;
-    int ways, rows;
+    int ways, rows, coarse;
     F = f;
     P = p;
     ways = P->h <= LINES_MOST ? eng_scene_between() : 3;
@@ -376,11 +394,17 @@ static void plan(rr_frame *f, const eng_picture *p)
     tube_size(&t);
     if (!ways)
         eng_scene_dots_only();
-    rows = !on_points ? t.lines > 300 ? 2 : 4 : ways & 2 ? POINT_ROWS : 1;
-    eng_scene_raster(on_dots ? P->w : t.wide, t.lines * rows, on_points);
+    /* what is not of single texels has four samples to each pixel (rr_samples): half as many pixels either way then have as many places
+       in them for an edge as the raster has. A game's shader is run for each, and one that turns its ground takes longer than all
+       the rest */
+    coarse = !on_dots && !on_points && rr_samples() >= 4 ? 2 : 1;
+    rows = !on_points ? (t.lines > 300 ? 2 : 4) / coarse : ways & 2 ? point_rows(&t) : 1;
+    eng_scene_raster(on_dots ? P->w : t.wide / coarse, t.lines * rows, on_points);
     stretches = on_points && t.lines == P->h ? eng_scene_stretches(part) : 0;
     if (stretches)
         eng_scene_raster(on_dots ? P->w : t.wide, t.lines, on_points);
+    if (on_points && !on_dots && t.lines == P->h)
+        eng_scene_apart();
 }
 
 /* the scene is drawn: the beam, the phosphor and the glass */
@@ -425,6 +449,7 @@ static void show(rr_frame *f, const eng_picture *p)
         const int32_t finer = on_dots ? 0 : eng_scene_finer(FINER, t.wide, t.lines);
         const int across = on_dots ? t.dots : t.wide;
         int32_t drive[3], dots, over = 0, reached = 0;
+        size_t over_at = 0;
         int still;
         u = tube_pass(&t, RR_CATHODE_LINES, LINES, across, t.lines, picture, stretches > 3 ? eng_scene_picture(3) : 0);
         u->f[3][0] = (float)on_points;
@@ -447,7 +472,8 @@ static void show(rr_frame *f, const eng_picture *p)
             if (!on_dots)
                 tube_pass(&t, RR_CATHODE_VIDEO, DRIVE, t.wide, t.lines, lay, LIGHT_OF(RAN))->f[3][0] = (float)(finer != 0);
         }
-        if ((over = eng_scene_over(t.wide, t.lines * (t.lines > 300 ? 2 : POINT_ROWS)))) {
+        if ((over = eng_scene_over(t.wide, t.lines * (t.lines > 300 ? 2 : point_rows(&t))))) {
+            over_at = F->npasses - 1;
             const int32_t lay[3] = { over, 0, over }, mark[3] = { LIGHT_OF(LAID), LIGHT_OF(LAID) };
             tube_pass(&t, RR_CATHODE_LAID, LAID, t.wide, t.lines, lay, LIGHT_OF(DRIVE));
             if (on_dots) {
@@ -473,6 +499,8 @@ static void show(rr_frame *f, const eng_picture *p)
                 tube_pass(&t, RR_CATHODE_GUN, LANDED, t.wide, 2 * t.lines, drive, 0)->f[3][0] = (float)(over != 0);
             scene.landed = 1;
             drive[1] = LIGHT_OF(LANDED);
+        } else if (over) {
+            over_still(over_at);
         }
         t.seconds = seconds;
         t.kept = kept;
@@ -480,22 +508,38 @@ static void show(rr_frame *f, const eng_picture *p)
         u->f[3][0] = (float)(over != 0);
         u->f[3][1] = (float)still;
         tube_glass(&t, GLASS_SUM, GLASS + now, LIGHT_OF(SPREAD), dots, LIGHT_OF(GLASS + before), 0.0f, 0);
-        tubed = scan.on ? tubed + 1 : 0;
-        if (scan.on) {
-            const int32_t light[3] = { 0, LIGHT_OF(PHOSPHOR + now), LIGHT_OF(GLASS + now) };
-            tube_pass(&t, RR_CATHODE_TUBE, TUBE + now, 0, 0, light, 0);
-        }
+        tubed = !scan.on ? 0 : tube_has == 3 ? tubed + 1 : 1;       /* one the beam did not finish is none */
+        tube_has = 0;
+    }
+    /* The tube's light at the window's pixels is most of the work beside the scene's, and the refresh with the scene in it has
+       enough: it works out the upper half, which is as far as the beam comes in it, and the next one the lower. With all of it in
+       one, that one took several times as long as the other, a GPU that saves power slowed down for the two together, and every
+       other refresh of an iPhone was late. The first picture has none before it, and is whole at once. */
+    if (scan.on) {
+        const int32_t light[3] = { 0, LIGHT_OF(PHOSPHOR + now), LIGHT_OF(GLASS + now) };
+        const int needs = !fresh || tubed < 2 || scan.end > 0.5 + 1e-6 ? 3 : 1;
+        int k;
+        for (k = 0; k < 2; k++)
+            if ((needs & ~tube_has) >> k & 1)
+                tube_pass(&t, RR_CATHODE_TUBE, TUBE + 2 * now + k, 0, 2, light, 0)->f[3][0] = (float)k;
+        tube_has |= needs;
     }
     {
         const int32_t shown[3] = { eng_scene_round(), LIGHT_OF(PHOSPHOR + now), LIGHT_OF(GLASS + now) };
         u = tube_pass(&t, RR_CATHODE_SCREEN, -1, 0, 0, shown, 0);
         if (scan.on) {
-            /* with none before it, as if it had been there already */
-            F->cmds[F->ncmds - 1].tex[9] = LIGHT_OF(TUBE + (tubed > 1 ? before : now));
-            F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(TUBE + now);
+            const int was = tubed > 1 ? before : now;       /* with none before it, as if it had been there already */
+            rr_cmd *d = &F->cmds[F->ncmds - 1];
             u->f[5][0] = (float)(scan.end - scan.step);
             u->f[5][1] = (float)scan.end;
             u->f[5][2] = 1.0f;
+            u->f[3][0] = 1.0f;
+            d->tex[9] = LIGHT_OF(TUBE + 2 * was);
+            d->tex[10] = LIGHT_OF(TUBE + 2 * now);
+            d = eng_shader_more(&u);
+            u->f[3][0] = 2.0f;
+            d->tex[9] = LIGHT_OF(TUBE + 2 * was + 1);
+            d->tex[10] = LIGHT_OF(TUBE + 2 * (tube_has & 2 ? now : was) + 1);
         }
     }
 }
@@ -504,8 +548,8 @@ static void show(rr_frame *f, const eng_picture *p)
 static void stop(void)
 {
     shape[0] = shape[1] = 0;
-    tubed = 0;
-    scan_reset();
+    tubed = tube_has = 0;
+    forget();
 }
 
 static void start(void)

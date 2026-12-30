@@ -105,8 +105,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_SIDES 27             /* the most side targets a frame draws into */
-#define RR_LIGHTS 19            /* the most light targets a frame draws into */
+#define RR_SIDES 28             /* the most side targets a frame draws into */
+#define RR_LIGHTS 21            /* the most light targets a frame draws into */
 #define RR_PROGRAMS 36          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
@@ -207,6 +207,8 @@ typedef struct rr_cmd {
     uint32_t uniform;           /* its block in the frame's */
     int32_t tex[RR_TEX_SLOTS];  /* the frame's textures, or RR_TEX_EXTRA*; 0 none */
     uint32_t vertices, instances;
+    uint16_t only[4];           /* kept to this rectangle of the target's pixels (x0, y0, x1, y1) as well, in a side target with a
+                                   size of its own; all 0: everywhere */
     float depth_max;            /* (6.21) the depth clip z 1 is put at, as a viewport's far depth (its near 0): the draw's depths
                                    scaled by it after clipping, bias and its steps with them; 0 is 1. A power of two keeps
                                    every float depth exact, their order as the draw gave it */
@@ -224,8 +226,8 @@ typedef struct rr_pass {
     uint32_t texture, layer;    /* RR_TARGET_TEXTURE's, and its layer if an array; RR_TARGET_SIDE's, which of RR_SIDES; RR_TARGET_LIGHT's, of RR_LIGHTS */
     uint32_t samples;           /* RR_TARGET_SIDE's samples a pixel (1, 2, 4, 8, 16: at most rr_samples_at_most's); RR_TARGET_WINDOW's 1: its
                                    draws have no edges to smooth, and a backend may draw them with one (Metal does), else 0 */
-    uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's. RR_TARGET_LIGHT's size; 0: the picture's in the
-                                   window, a texel a pixel, not turned (rr_window.h rr_lights_fit) */
+    uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's. RR_TARGET_LIGHT's size; width 0: the picture's in the
+                                   window, a texel a pixel, not turned, or with a height one of so many equal parts of it, rounded up (rr_window.h rr_lights_fit) */
     uint8_t round;              /* RR_TARGET_SIDE's: what is seen only round the picture, where it does not fill the window. Not drawn where it does */
     float down;                 /* its draws in RR_SPACE_TARGET moved down this much of a pixel: what lies at its rows' middles moves up */
     float clear[4];             /* the colour it is cleared to */

@@ -188,7 +188,7 @@ A picture shader isn't a pass over a finished window. It says how the scene is t
 
 **Cathode: how the scene is drawn.** When every layer and sprite stands on whole dots, the scene is never enlarged. Its dots are kept one texel each, and the beam is worked out from them exactly. An overlay (touch buttons, say) doesn't change that (6.41.3). It's drawn by itself on the tube's own raster and laid over the scene's light, so the scene under it still goes by its dots.
 
-Anything else, including list-only pictures, is drawn on that raster. It's 1920 samples to a picture height along each line, and four rows to each line (two above 300 lines). Tiles and sprites that only lie between dots get what their movement needs: something that only moves down the screen keeps one texel to a dot along its lines, and something that only moves across needs no more than one row to a line. When things lie between lines at up to four different fractions, the scene is drawn once for each, at a row to a line. Past that it gets ten rows to a line. Each sample is taken from the one dot under it and never mixed from two. So whatever scrolls is as bright at every fraction of a dot, and you can't see the change to and from whole dots.
+Anything else, including list-only pictures, is drawn on that raster. Along each line it has as many samples to a picture height as the window has pixels there, from 1344 to 1920, and there are four rows to each line (two above 300 lines). Where the GPU has four samples a pixel, it's drawn with half as many pixels each way, since those samples make up for them. Tiles and sprites that only lie between dots get what their movement needs: something that only moves down the screen keeps one texel to a dot along its lines, and something that only moves across needs no more than one row to a line. When things lie between lines at up to four different fractions, the scene is drawn once for each, at a row to a line. Past that it gets six to ten rows to a line, by how many pixels tall a line is in the window. If the layers all stand on whole dots and only some sprites don't, just the area around those sprites is drawn on the raster. The rest is the picture at one texel to a dot, enlarged, which comes out the same. An all-black picture is worked out like any other, so a phone's GPU doesn't slow down during a fade and then run late on the picture after it. Each sample is taken from the one dot under it and never mixed from two. So whatever scrolls is as bright at every fraction of a dot, and you can't see the change to and from whole dots.
 
 The window's size matters only where the lit tube is shown, and in how finely the beam is spread along its line. What lies around the picture's shape is shown as it is.
 
@@ -267,7 +267,10 @@ Because it's narrow, it leaves most of a letter's strokes alone. It takes no mor
 Each point gives exactly the light it would have had, in one burst no brighter than the window's white (twice that at most in HDR). All three guns' bursts are the same length, so brightness and hue stay put. A dim point's burst is short. In SDR full white never goes out, so the brightest things gain the least. The method follows the CRT beam simulator by Mark Rejhon (Blur Busters) and Timothy Lottes (blurbusters.com/crt). The code is this engine's own.
 
 - It takes a whole number of refreshes to a crossing, because a fraction would pulse: 2 at 120, 144 and 165 Hz, and 4 at 240. A game under 50 updates a second has each picture drawn more than once.
-- It starts after about a second of evenly paced pictures. The picture is steady instead in three cases. One is below about 1.95 refreshes to a crossing (60 and 75 Hz). Another is when the machine can't keep up, and then it tries again later, less often each time. The last is a game that places what moves for each refresh with `between`, because that's already as sharp as the display allows.
+- If the display is at 120 Hz or more, the beam is on. If it's under that, it's off. It changes with the very next picture, and nothing else decides: the engine never watches how the game is running. HDR works the same way, on when the display offers it and off when it doesn't.
+- The rate is the one the system gives for the display. On an iPhone or iPad that's the rate it's running at right now, so Low Power Mode, which holds it to 60, turns the beam off. Android 11 and later say when it changes, and before that the beam is off. On a Mac with ProMotion it's the most the display can do. Linux needs RandR (`libXrandr`), and without it the beam is off.
+- The first two refreshes of a crossing share the work. The first one draws the scene and the top half of the tube's light, and the second one draws the bottom half. That way no refresh takes much longer than the others, because a late one is a flash.
+- A game that draws in between its updates with `between` shows one of those pictures for each crossing.
 - A 60 Hz tube flickers a little, and so does this. A refresh the machine misses shows as a flash. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
 - `nshvc_picture_read` gives the steady picture. While the beam is crossing, that's the picture the crossing began with.
 
@@ -673,6 +676,7 @@ nshvc_shader nshvc_shader_load(const char *name);     /* a shader in the engine'
 A material names an image, an optional shader, and its inputs. Your shader takes the place of the fragment stage of the engine's own draw-list program. `vec4 shade(vec2 uv)` returns the pixel's color, and its alpha is how much of the pixel it covers. It can read:
 
 - `nshvc_image(ivec2)`: the texel of the material's image. An indexed image's goes through the palette, and without an image you get the vertices' color.
+- `nshvc_image_between(vec2)` (6.42): the image at a point between texels, with the four texels around it blended. A texel's middle is at a half, so `vec2(3.5, 0.5)` is texel 3 of the first row exactly. It's one read for an `NSHVC_IMAGE_RGBA` image and four for an indexed one, so it's worth having a full-color copy of anything you shrink a lot. The values are blended as they're stored, alpha included.
 - `nshvc_input(int)`: the material's inputs.
 - `vec2 nshvc_pixel()` (6.4): the place of the pixel, described below.
 
@@ -684,7 +688,7 @@ The core picture needs no shader from your game, and nothing in the core needs c
 
 A package made before 6.17 holds only the Metal source. The renderer then compiles it in the picture after the load, as before, and says so once.
 
-On every backend, the first picture that draws with a shader still has one thing to do. The renderer makes a GPU pipeline for each way the shader is drawn (the target's kind, samples and blend). The driver turns the compiled shader into the GPU's own code then, and the system keeps that between runs.
+On every backend, the first picture that draws with a shader still has one thing to do. The renderer makes a GPU pipeline for each way the shader is drawn (the target's kind, samples and blend). The driver turns the compiled shader into the GPU's own code then, and the system keeps that between runs. On Metal, the renderer makes the usual ones in the background as the game starts and as a shader loads, so a picture rarely waits for one.
 
 **Direct3D 11 is the exception.** No tool off Windows makes its DXBC, so its renderer compiles the HLSL itself with Windows' `d3dcompiler_47.dll`. It compiles the engine's own programs as it opens, and your shader as it's loaded. It keeps the results in `%LOCALAPPDATA%\nativeshvc\d3d11`, by the hash of the source. The first run on a computer waits for that. On the test machine the engine's programs took 2.9 seconds on 8 threads and 3.9 on one core, most of it for Mode 7's. A later run compiles nothing and opens in 0.3.
 
@@ -1136,7 +1140,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.41.5.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.0.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1151,6 +1155,11 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.42.0: Adds `nshvc_image_between`. Fixes Cathode's beam flickering on a phone when pictures came late. A few sprites between
+  dots no longer have the whole picture drawn finely, only the area they're in. An all-black picture is worked out like any other,
+  so a fade doesn't slow the GPU down. Metal reuses its targets and makes its pipelines ahead of time. The beam is on when the
+  display runs at 120 Hz or more and off below that, and nothing else decides it. What lies between dots is drawn with as many
+  samples as the window needs, up to the 1920 it always had.
 - 6.41.5: Fixes two faults 6.41.4 brought to Cathode. A game that stayed paused went black after about 120 pictures, a second or
   two, because nothing drew into the tube's light and the renderer let it go. Now the picture stays, and after 60 pictures the tube
   goes on in time, so whatever was moving settles. And with no window, a scene that stood still came out wrong or black

@@ -123,7 +123,10 @@ mid3 tube(const int reach, vec2 at, vec4 view, float above, mid3 glow)
         landed[k + reach] = mid3(beam_at(along, int(clamp(middle + float(k), 0.0, count - 1.0))));
         all += landed[k + reach];
     }
-    if (max(all.r, max(all.g, all.b)) <= mid(0.0))
+    /* Nothing lands here. In a picture that is all black it is worked out like any other: a GPU that saves power slows down for one
+       that costs less, and takes half a second to speed up, so the busy picture a fade gives way to would be late. The load of the
+       whole picture is in the glass's second texel (glass.frag) */
+    if (max(all.r, max(all.g, all.b)) <= mid(0.0) && -texelFetch(glass, ivec2(1, 0), 0).a - 0.0625 > 0.0005)
         return mid3(0.0);
     for (int k = -reach; k <= reach; k++) {
         float n = middle + float(k), d = line - (n + 0.5), s = abs(d);

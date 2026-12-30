@@ -157,6 +157,8 @@ typedef struct {
 void host_display_light(host_light *l);
 /* the refreshes a second of the display the window is on now; 0 where it is not known, or changes with what is shown (any thread) */
 double host_display_hz(void);
+/* the refreshes a second that display is at now, as the system has it, never measured from the pictures; 0 not known (any thread) */
+double host_display_rate(void);
 /* full screen: the window filling the display it is on, or a window.
    host_full_screen_switch: 1 when the window can be switched (the desktop
    hosts; iOS and Android, where the system decides, and host/null 0), from

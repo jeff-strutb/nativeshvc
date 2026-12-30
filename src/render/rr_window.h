@@ -35,8 +35,9 @@ static inline void rr_lights_fit(rr_frame *f, float aspect, int ow, int oh)
     rr_view(aspect, ow, oh, &x, &y, &w, &h);
     for (p = 0; p < f->npasses; p++)
         if (f->passes[p].target == RR_TARGET_LIGHT && !f->passes[p].width) {
+            const uint32_t parts = f->passes[p].height ? f->passes[p].height : 1;
             f->passes[p].width = (uint32_t)w;
-            f->passes[p].height = (uint32_t)h;
+            f->passes[p].height = ((uint32_t)h + parts - 1) / parts;
         }
 }
 
@@ -54,6 +55,18 @@ static inline void rr_scissor(const float r[4], int uw, int uh, int vx, int vy, 
     if (*y1 > vy + vh) *y1 = vy + vh;
     if (*x1 < *x0) *x1 = *x0;
     if (*y1 < *y0) *y1 = *y0;
+}
+
+/* a draw's rectangle, whole pixels of its target, kept to the part of it the draw is for (rr_cmd.only); 0 when nothing is left */
+static inline int rr_only(const rr_cmd *c, int *x0, int *y0, int *x1, int *y1)
+{
+    if (c->only[2]) {
+        if (*x0 < c->only[0]) *x0 = c->only[0];
+        if (*y0 < c->only[1]) *y0 = c->only[1];
+        if (*x1 > c->only[2]) *x1 = c->only[2];
+        if (*y1 > c->only[3]) *y1 = c->only[3];
+    }
+    return *x0 < *x1 && *y0 < *y1;
 }
 
 /* What the window can show of a picture shader's picture this frame. wide: the display takes light above its white, so the

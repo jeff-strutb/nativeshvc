@@ -1532,6 +1532,15 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 sr.right = x1;
                 sr.bottom = y1;
             }
+            if (c->only[2]) {
+                int x0 = (int)sr.left, y0 = (int)sr.top, x1 = (int)sr.right, y1 = (int)sr.bottom;
+                if (!rr_only(c, &x0, &y0, &x1, &y1))
+                    continue;
+                sr.left = x0;
+                sr.top = y0;
+                sr.right = x1;
+                sr.bottom = y1;
+            }
             for (k = 0; k < SLOTS; k++)
                 v[k] = slot_tex(c->tex[k], k)->srv;
             if (pl != last || c->ref != last_ref) {
@@ -1544,7 +1553,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 last_ref = c->ref;
             }
             views_bind(v);
-            uniform_bind(again && rr_picture_shader_last(c->program) ? read_block : c->uniform);
+            uniform_bind(again && swapchain && rr_picture_shader_last(c->program) ? read_block : c->uniform);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
             ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
             ID3D11DeviceContext_DrawInstanced(ctx, c->vertices, c->instances, 0, 0);

@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 41
-#define NSHVC_VERSION_PATCH 5
+#define NSHVC_VERSION_MINOR 42
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -466,6 +466,7 @@ typedef struct nshvc_material {
     float inputs[8];                /* what the shader reads with nshvc_input */
 } nshvc_material;
 /* a shader the game's build compiled (tools/nshvc-shaders), by its name. Its shade() can read nshvc_image(ivec2),
+   (6.42) nshvc_image_between(vec2), the image between texels, the four round the point blended (a texel's middle at a half),
    nshvc_input(int) and (6.4) nshvc_pixel(): the place of the pixel being shaded in the list's own pixels (x right, y down,
    the centre of the first pixel at (0.5, 0.5)) */
 nshvc_shader nshvc_shader_load(const char *name);

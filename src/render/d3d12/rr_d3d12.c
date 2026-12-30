@@ -1494,9 +1494,18 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 sr.right = x1;
                 sr.bottom = y1;
             }
+            if (c->only[2]) {
+                int x0 = (int)sr.left, y0 = (int)sr.top, x1 = (int)sr.right, y1 = (int)sr.bottom;
+                if (!rr_only(c, &x0, &y0, &x1, &y1))
+                    continue;
+                sr.left = x0;
+                sr.top = y0;
+                sr.right = x1;
+                sr.bottom = y1;
+            }
             ID3D12GraphicsCommandList_SetPipelineState(list, pl);
             ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(S->ubuf.r) +
-                                                                            (UINT64)(again && rr_picture_shader_last(c->program) ? read_block : c->uniform) * 256);
+                                                                            (UINT64)(again && swapchain && rr_picture_shader_last(c->program) ? read_block : c->uniform) * 256);
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2, table);
             ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
             ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sr);

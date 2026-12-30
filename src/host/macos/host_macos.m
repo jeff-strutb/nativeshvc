@@ -208,6 +208,7 @@ static _Atomic uint32_t s_seq;
 static _Atomic int s_pw, s_ph;
 static _Atomic float s_ptw, s_pth;
 static _Atomic double s_hz;           /* the refreshes a second of the display the window is on (0: not known, or not one rate) */
+static _Atomic double s_rate_hz;      /* the most it shows, one rate or not (host_display_rate) */
 static _Atomic float s_scale = 1;     /* the window's backingScaleFactor, published with the sizes */
 
 /* the display's light (host_display_light), looked at on the main thread, read on any; under s_light_lock */
@@ -254,6 +255,7 @@ static void rate_publish(void)
     double hz = 0;
     if (@available(macOS 12.0, *)) {
         NSScreen *on = [s_win screen];
+        atomic_store_explicit(&s_rate_hz, on ? (double)on.maximumFramesPerSecond : 0, memory_order_relaxed);
         /* one rate only: a display that varies it shows a picture when it comes */
         if (on && on.minimumRefreshInterval == on.maximumRefreshInterval)
             hz = (double)on.maximumFramesPerSecond;
@@ -631,6 +633,7 @@ void host_window_pixels(int *w, int *h) { host_metal_layer_fit(w, h); }
 void host_window_sizes(int *pw, int *ph, float *tw, float *th) { sizes_read(pw, ph, tw, th); }
 float host_display_scale(void) { return atomic_load_explicit(&s_scale, memory_order_relaxed); }
 double host_display_hz(void) { return atomic_load_explicit(&s_hz, memory_order_relaxed); }
+double host_display_rate(void) { return atomic_load_explicit(&s_rate_hz, memory_order_relaxed); }
 
 void host_window_points(float *w, float *h)
 {
