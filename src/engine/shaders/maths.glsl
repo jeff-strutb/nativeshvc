@@ -109,8 +109,12 @@ vec4 nshvc_texel(sampler2D t, vec2 f)
     return texelFetch(t, clamp(ivec2(floor(f)), ivec2(0), textureSize(t, 0) - 1), 0);
 }
 
+/* the alpha of a pixel the screen shows: 1; or, where a picture shader asks which layer each dot shows, that layer, from 1, in
+   eighths: half of it is on the flag (compose.c flag_of) */
+float nshvc_noted(float flag) { return fract(flag) > 0.0 ? 2.0 * fract(flag) : 1.0; }
+
 /* a layer's pixel at picture point p: colour col (0-1), its flag (1 if it takes
-   part in the maths), hh = nshvc_half(p) -> the pixel the screen shows (alpha 1), or as written */
+   part in the maths), hh = nshvc_half(p) -> the pixel the screen shows (alpha nshvc_noted), or as written */
 vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
 {
     int st = int(MATHS_U.f[1].z);
@@ -123,7 +127,7 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
         bool clip = nshvc_region((st >> 5) & 3, inside);
         uvec3 c = clip ? uvec3(0u) : nshvc_channels(col);
         if ((st & 16) == 0 || flag < 0.5 || nshvc_region((st >> 7) & 3, inside))
-            return vec4(vec3(c) / 255.0, 1.0);
+            return vec4(vec3(c) / 255.0, nshvc_noted(flag));
         uvec3 z = c - (c >> 5u), y = nshvc_fixed(p);
         if ((st & 2) != 0)
             z = uvec3(greaterThan(z, y)) * (z - y);
@@ -132,7 +136,7 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
         if ((st & 4) != 0 && !clip)
             z = mix((z >> 4u) << 3u, z >> 1u, notEqual((c - (c >> 5u)) & 7u, uvec3(nshvc_fades() ? 8u : 0u)));
         z = min(z, uvec3(248u));
-        return vec4(vec3(z + (z >> 5u)) / 255.0, 1.0);
+        return vec4(vec3(z + (z >> 5u)) / 255.0, nshvc_noted(flag));
     }
     bool subtract = (st & 2) != 0, half_ = (st & 4) != 0, use_fixed = (st & 8) != 0;
     bool hires = (st & (1 << 15)) != 0, even = (st & (1 << 13)) != 0;
@@ -152,7 +156,7 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
     vec4 other = vec4(0.0);
     bool transparent = false;
     if (!maths && bright == 15)
-        return vec4(vec3(c) / 255.0, 1.0);
+        return vec4(vec3(c) / 255.0, nshvc_noted(flag));
     if (maths && !use_fixed) {
         if (even) {
             /* the partner is the main pixel one half-column back; whether the sub screen was transparent is
@@ -206,5 +210,5 @@ vec4 nshvc_maths(vec3 col, float flag, vec2 p, vec2 hh)
         }
         r = z + (z >> 5u);
     }
-    return vec4(vec3(r) / 255.0, 1.0);
+    return vec4(vec3(r) / 255.0, nshvc_noted(flag));
 }

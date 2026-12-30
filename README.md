@@ -55,7 +55,7 @@ Other CRT shaders filter a finished picture. Cathode works from the game's own d
 - Dithered shadows and waterfalls turn see-through, and what's behind them stays sharp. Small text keeps its holes.
 - Flat colors keep their brightness and hue.
 - It turns HDR on by itself if the display supports it (macOS, iOS 16 and up, and Windows).
-- At 120 Hz or more it draws the picture the way a beam does, over several refreshes, so motion is sharper.
+- At 120 Hz or more it draws the picture the way a beam does, over several refreshes, so motion is sharper. The beam keeps its own time, so a slow game can't make it flash.
 
 Your game turns it on with `nshvc_picture_shader_set`, and can change it at any time. It's off by default. The engine can hold any number of picture shaders and knows each one's name, so your settings menu can list them all.
 

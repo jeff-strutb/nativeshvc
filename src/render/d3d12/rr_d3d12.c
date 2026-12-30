@@ -33,6 +33,7 @@
 #endif
 #include "rr.h"
 #include "rr_window.h"
+#include "rr_scan.h"
 #include "rr_dxil.h"
 #include "host.h"
 
@@ -50,6 +51,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define INFLIGHT 2                      /* frames in flight (6.23), each with a Slot of its own */
 #define COLOUR DXGI_FORMAT_B8G8R8A8_UNORM
 #define LIGHT DXGI_FORMAT_R16G16B16A16_FLOAT    /* a light target's */
+#define PACKED DXGI_FORMAT_R10G10B10A2_UNORM    /* or packed (rr_light_packs) */
 #define DEPTH DXGI_FORMAT_D32_FLOAT_S8X24_UINT   /* the screens' depth: float, with its stencil (rr_depth_float; 6.21, 24 bits before) */
 #define DEPTH_OWN DXGI_FORMAT_D32_FLOAT   /* a side target with a depth of its own (rr_pass.depth_own): float, reversed, no stencil */
 #define SHADER_READ (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
@@ -90,7 +92,8 @@ static ID3D12Device *dev;
 static HMODULE d3d12_dll;               /* d3d12.dll, and the two calls of it the renderer makes */
 static PFN_D3D12_CREATE_DEVICE create_device;
 static PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_root;
-static ID3D12CommandQueue *queue;
+static ID3D12CommandQueue *queue;       /* the swap chain's, ahead of any at the usual priority */
+static ID3D12CommandQueue *work;        /* the frames': the same, or behind it while a pass is run at every refresh (below) */
 static Slot slots[INFLIGHT];
 static Slot *S = &slots[0];             /* the frame being recorded's, or read's: the last one run */
 static ID3D12GraphicsCommandList *list;
@@ -99,6 +102,7 @@ static HANDLE fence_event;
 static UINT64 fence_at;
 static IDXGIFactory4 *factory;
 static IDXGISwapChain3 *swapchain;
+static UINT sc_latency;
 static HANDLE sc_waitable;              /* the swap chain's frame latency object: set when it can take a picture */
 #define SC_FLAGS DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
 #define SC_LATENCY 1                    /* pictures queued to be shown at most (DXGI's own is 3): a refresh or two sooner */
@@ -121,7 +125,7 @@ static uint64_t qpc_ns(LARGE_INTEGER t)
     return (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
 }
 
-static void present_watch(const rr_frame *f)
+static void present_watch(uint64_t update, float between)
 {
     static int known;
     LARGE_INTEGER now;
@@ -140,8 +144,8 @@ static void present_watch(const rr_frame *f)
     QueryPerformanceCounter(&now);
     IDXGISwapChain3_GetLastPresentCount(swapchain, &id);
     present_ring[id % PRESENT_RING].id = id;
-    present_ring[id % PRESENT_RING].update = (unsigned long long)f->update;
-    present_ring[id % PRESENT_RING].between = f->between;
+    present_ring[id % PRESENT_RING].update = (unsigned long long)update;
+    present_ring[id % PRESENT_RING].between = between;
     present_ring[id % PRESENT_RING].handed = qpc_ns(now);
     if (SUCCEEDED(IDXGISwapChain3_GetFrameStatistics(swapchain, &st)) && st.PresentCount != present_logged) {
         UINT k = st.PresentCount % PRESENT_RING;
@@ -229,12 +233,12 @@ static int removed(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr ==
 /* the work sent up to the fence's value `at` finished: waited for a second at a time; a device
    removed (its fence then reads as done) or nothing finished in 10 seconds
    said so, and the end */
-static void wait_until(UINT64 at)
+static void wait_on(ID3D12Fence *of, UINT64 at, HANDLE event)
 {
     int k;
     for (k = 0; k <= 10; k++) {
         /* checked once more after the tenth second's wait, so work done in it is not called lost */
-        if (ID3D12Fence_GetCompletedValue(fence) >= at) {
+        if (ID3D12Fence_GetCompletedValue(of) >= at) {
             HRESULT why = ID3D12Device_GetDeviceRemovedReason(dev);
             if (FAILED(why))
                 lost("the GPU's work", why);
@@ -242,11 +246,12 @@ static void wait_until(UINT64 at)
         }
         if (k == 10)
             break;
-        check("ID3D12Fence_SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(fence, at, fence_event));
-        WaitForSingleObject(fence_event, 1000);
+        check("ID3D12Fence_SetEventOnCompletion", ID3D12Fence_SetEventOnCompletion(of, at, event));
+        WaitForSingleObject(event, 1000);
     }
     lost("the GPU's work (none finished in 10 seconds)", ID3D12Device_GetDeviceRemovedReason(dev));
 }
+static void wait_until(UINT64 at) { wait_on(fence, at, fence_event); }
 
 /* what a slot let go, released: its frame (and so every frame before it) finished */
 static void slot_gone(Slot *sl)
@@ -424,12 +429,11 @@ static void tex_make(Tex *t, DXGI_FORMAT f, int w, int h, int samples, D3D12_RES
     tex_make_layers(t, f, w, h, samples, 1, 1, 0, flags, state);
 }
 
-static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : COLOUR; }
+static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : f == RR_RGB10A2 ? PACKED : COLOUR; }
 /* the window of the frame being drawn is of floats (rr_window.h rr_glow), as are the pipeline and the target of
    a picture shader's last program, the
    one program ever drawn into such a window */
 static int win_wide;
-static size_t read_block;               /* a picture shader's last program's uniforms for a read of the last frame */
 static DXGI_FORMAT window_format(void) { return win_wide ? LIGHT : COLOUR; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
 
@@ -542,8 +546,13 @@ int rr_open(void)
         return open_failed();
     memset(&qd, 0, sizeof qd);
     qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    if (FAILED(ID3D12Device_CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&queue)))
-        return open_failed();
+    qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+    if (FAILED(ID3D12Device_CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&queue))) {
+        qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+        if (FAILED(ID3D12Device_CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&queue)))
+            return open_failed();
+    }
+    work = queue;
     for (i = 0; i < INFLIGHT; i++)
         if (FAILED(ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&slots[i].alloc)))
             return open_failed();
@@ -680,7 +689,8 @@ int rr_open(void)
             const char *v = getenv("NSHVC_DEV_FRAME_LATENCY");
             int n = v && *v ? atoi(v) : SC_LATENCY;
 
-            IDXGISwapChain3_SetMaximumFrameLatency(swapchain, (UINT)(n >= 1 && n <= 16 ? n : SC_LATENCY));
+            sc_latency = (UINT)(n >= 1 && n <= 16 ? n : SC_LATENCY);
+            IDXGISwapChain3_SetMaximumFrameLatency(swapchain, sc_latency);
         }
         sc_waitable = IDXGISwapChain3_GetFrameLatencyWaitableObject(swapchain);
         sc_w = (int)sd.Width;
@@ -692,6 +702,7 @@ int rr_open(void)
 
 const char *rr_name(void) { return "d3d12"; }
 int rr_depth_own(void) { return 1; }      /* D32_FLOAT is a required depth-stencil format of every feature level this opens */
+int rr_shifts(void) { return 1; }
 int rr_depth_float(void) { return 1; }    /* D32_FLOAT_S8X24_UINT: required as well */
 int rr_samples(void) { return pass_samples ? pass_samples : 4; }
 int rr_samples_at_most(int n)
@@ -779,6 +790,7 @@ static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
     D3D12_DEPTH_STENCILOP_DESC so;
     ID3D12PipelineState *p = NULL;
+    UINT k;
     if (slot->used)
         return slot->p;
     slot->used = 1;
@@ -807,8 +819,9 @@ static ID3D12PipelineState *pipe_of(const rr_cmd *c, int kind, int samples, int 
     d.RasterizerState.SlopeScaledDepthBias = slope;
     d.RasterizerState.DepthClipEnable = TRUE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    d.NumRenderTargets = 1;
-    d.RTVFormats[0] = glows ? window_format() : kind_format(kind);
+    d.NumRenderTargets = kind == KIND_LIGHT ? (UINT)rr_picture_shader_fills(c->program) : 1;      /* their blending is the first's */
+    for (k = 0; k < d.NumRenderTargets; k++)
+        d.RTVFormats[k] = glows ? window_format() : kind == KIND_LIGHT && rr_picture_shader_packs(c->program) ? PACKED : kind_format(kind);
     d.SampleDesc.Count = kind == KIND_SCREEN ? (UINT)samples : 1;
     if (kind == KIND_SCREEN) {
         d.DSVFormat = own == 1 || own == 2 ? DEPTH_OWN : DEPTH;
@@ -858,7 +871,7 @@ static UINT failed_need;                /* the need a heap could not be grown to
 
 /* the light targets drawn by the passes gone through so far, a bit each, while the tables are made (tables_prepare): one made
    this frame is empty to the passes before the one that draws it, and not to those after */
-static unsigned light_drawn;
+static uint64_t light_drawn;
 
 /* the texture binding `slot` reads: one of another kind than the binding's
    (colour, integer, array of colour) reads as none, said once a frame */
@@ -974,6 +987,9 @@ static void slot_texes(const int32_t *ids, const Tex **t)
 
 static int pass_target(const rr_pass *ps, int ow, int oh, int wok, int *kind, int *tw, int *th, Tex **to);
 
+/* how many light targets a pass fills */
+static int lights_of(const rr_pass *ps) { return ps->layer + ps->more < RR_LIGHTS ? 1 + ps->more : 1; }
+
 /* the frame's tables: each different set of textures its draws bind, once,
    and room for the levels its mips make; the heap made just large enough
    (within the device's most), and smaller again when it has long been far
@@ -996,8 +1012,8 @@ static void tables_prepare(const rr_frame *f, int ow, int oh, int wok)
             slot_texes(f->cmds[i].tex, t);
             table_slot(t);
         }
-        if (ps->target == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS)
-            light_drawn |= 1u << ps->layer;
+        for (k = 0; ps->target == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && k < (size_t)lights_of(ps); k++)
+            light_drawn |= (uint64_t)1 << (ps->layer + k);
     }
     light_drawn = 0;
     need = (UINT)(ndistinct + mip_blocks + 1 < MAX_TABLES ? ndistinct + mip_blocks + 1 : MAX_TABLES);
@@ -1114,6 +1130,10 @@ static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps-
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
+    if (rr_not_now(ps, again && swapchain))
+        return 1;
+    if (ps->when == RR_READ)
+        return 0;
     return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
@@ -1169,7 +1189,8 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
     for (p = 0; p < f->npasses; p++) {
         const rr_pass *ps = &f->passes[p];
         int t = ps->target, sc = screen_at(ps);
-        if (t == RR_TARGET_TEXTURE || pass_out(ps, window, others, again))
+        /* a read's own light targets are there before it: its tables are made with the frame's */
+        if (t == RR_TARGET_TEXTURE || (pass_out(ps, window, others, again) && !(t == RR_TARGET_LIGHT && ps->when == RR_READ)))
             continue;
         if (ps->target != RR_TARGET_LIGHT && sc >= 0) {
             used[sc] = 1;
@@ -1180,14 +1201,17 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
         } else if (t == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
-            Tex *l = &light[ps->layer];
-            if (!l->r || l->w != (int)ps->width || l->h != (int)ps->height) {
-                tex_make(l, LIGHT, (int)ps->width, (int)ps->height, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, SHADER_READ);
-                l->format = RR_RGBA16F;
-                l->rtv = RTVS - RR_LIGHTS + (int)ps->layer;
-                ID3D12Device_CreateRenderTargetView(dev, l->r, NULL, rtv(l->rtv));
+            int j;
+            for (j = (int)ps->layer; j < (int)ps->layer + lights_of(ps); j++) {
+                Tex *l = &light[j];
+                if (!l->r || l->w != (int)ps->width || l->h != (int)ps->height) {
+                    tex_make(l, rr_light_packs(f, ps) ? PACKED : LIGHT, (int)ps->width, (int)ps->height, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, SHADER_READ);
+                    l->format = rr_light_packs(f, ps) ? RR_RGB10A2 : RR_RGBA16F;
+                    l->rtv = RTVS - RR_LIGHTS + j;
+                    ID3D12Device_CreateRenderTargetView(dev, l->r, NULL, rtv(l->rtv));
+                }
+                light_used[j] = frame_no;
             }
-            light_used[ps->layer] = frame_no;
         }
     }
     for (k = 0; k < RR_LIGHTS; k++)
@@ -1452,7 +1476,16 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             layer = to->array ? (int)ps->layer : 0;
             transition(to->r, &to->state, D3D12_RESOURCE_STATE_RENDER_TARGET);
             rt = tex_rtv(to, layer * to->levels);
-            ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rt, FALSE, NULL);
+            {
+                D3D12_CPU_DESCRIPTOR_HANDLE rts[RR_LIGHTS_AT_ONCE] = { rt };
+                UINT n = 1;
+                for (; kind == KIND_LIGHT && n < (UINT)lights_of(ps); n++) {
+                    transition(to[n].r, &to[n].state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    rts[n] = tex_rtv(&to[n], 0);
+                    to[n].fresh[0] = 0;         /* wholly drawn */
+                }
+                ID3D12GraphicsCommandList_OMSetRenderTargets(list, n, rts, FALSE, NULL);
+            }
             /* kept, unless just made: then cleared */
             if (!ps->load || to->fresh[layer]) {
                 FLOAT clear[4];
@@ -1473,10 +1506,10 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             int view = c->space == RR_SPACE_VIEW;
             if (!pl || !c->vertices || !c->instances || !table_of(c->tex, &table))
                 continue;
-            vp.TopLeftX = view ? (FLOAT)vx : 0.0f;
-            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)ps->down;
+            vp.TopLeftX = view ? (FLOAT)vx : (FLOAT)c->aside;
+            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)c->down;
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
-            vp.Height = view ? (FLOAT)vh : (FLOAT)th;
+            vp.Height = view ? (FLOAT)vh : ps->tall ? (FLOAT)ps->tall : (FLOAT)th;
             vp.MinDepth = 0;
             vp.MaxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sr.left = sr.top = 0;
@@ -1494,6 +1527,10 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 sr.right = x1;
                 sr.bottom = y1;
             }
+            if (rr_twice(ps, c)) {
+                vp.Width *= 2;
+                vp.Height *= 2;
+            }
             if (c->only[2]) {
                 int x0 = (int)sr.left, y0 = (int)sr.top, x1 = (int)sr.right, y1 = (int)sr.bottom;
                 if (!rr_only(c, &x0, &y0, &x1, &y1))
@@ -1505,7 +1542,7 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             }
             ID3D12GraphicsCommandList_SetPipelineState(list, pl);
             ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, 0, ID3D12Resource_GetGPUVirtualAddress(S->ubuf.r) +
-                                                                            (UINT64)(again && swapchain && rr_picture_shader_last(c->program) ? read_block : c->uniform) * 256);
+                                                                            (UINT64)c->uniform * 256);
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, 2, table);
             ID3D12GraphicsCommandList_RSSetViewports(list, 1, &vp);
             ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &sr);
@@ -1580,14 +1617,295 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
     }
 }
 
+/* the swap chain's buffers of the window's size, and of floats or not: 1 if they are now. No work of any frame's may be left with
+   them (wait) */
+static int swapchain_fit(int w, int h, int wide, void (*wait)(void))
+{
+    UINT j;
+    HRESULT hr;
+    if (w == sc_w && h == sc_h && wide == sc_wide)
+        return 1;
+    wait();
+    for (j = 0; j < FRAMES; j++)
+        if (sc_img[j])
+            ID3D12Resource_Release(sc_img[j]);
+    hr = swapchain_size(w, h, wide);
+    if (removed(hr))
+        lost("IDXGISwapChain3_ResizeBuffers", hr);
+    /* the buffers again, made at the new size or kept at the old */
+    swapchain_buffers();
+    if (FAILED(hr)) {
+        fprintf(stderr, "rr: d3d12: the window's buffers could not be made %d x %d (0x%08lx)\n", w, h, (unsigned long)hr);
+        return 0;
+    }
+    sc_w = w;
+    sc_h = h;
+    return 1;
+}
+
+/* ---- the pass that every refresh has (rr_scan.h) ----
+   The beam draws on the swap chain's queue, and the frames meanwhile on one of the usual priority. A GPU gives what is in the queue
+   ahead the next of its time, in the middle of what the other sent it, however much that is (a Radeon RX 6950 XT with twice as much
+   to draw as it has time for: done within 7 ms of being sent, always; at one priority, or in one queue, 40). While the beam is there
+   a refresh waits behind the one on screen, so that one that comes late is still in time. */
+#define SCAN_LATENCY 2
+static ID3D12CommandQueue *low;
+static struct {                         /* what a picture's pass reads (round it, and its halves), held for as long as it may, and its pipelines, for a plain window and one of floats */
+    ID3D12Resource *tex[1 + RR_SCAN_CMDS];
+    ID3D12PipelineState *pipe[2];
+} scan_kept[RR_KEEPS];
+static ID3D12CommandAllocator *scan_alloc[FRAMES];
+static UINT64 scan_done[FRAMES], scan_at;       /* the refresh (rr_scan_shown) each was last for; the last sent */
+static ID3D12GraphicsCommandList *scan_list;
+static ID3D12Fence *scan_fence;
+static HANDLE scan_event, scan_room_event;      /* the beam's thread's, the render thread's */
+static ID3D12DescriptorHeap *scan_heap, *scan_rtvs;
+static Buf scan_ubuf;
+static volatile LONG scan_covered;              /* no display paces it: the window is covered, or gone */
+
+static int scan_finished(uint64_t mark) { return ID3D12Fence_GetCompletedValue(fence) >= mark; }
+static void scan_wait(void) { wait_on(scan_fence, scan_at, scan_event); }
+
+static int scan_open(void)
+{
+    D3D12_COMMAND_QUEUE_DESC qd;
+    D3D12_DESCRIPTOR_HEAP_DESC hd;
+    int k;
+    if (scan_list)
+        return 1;
+    memset(&qd, 0, sizeof qd);
+    qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    memset(&hd, 0, sizeof hd);
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    hd.NumDescriptors = FRAMES * RR_SCAN_CMDS * RR_TEX_SLOTS;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (!low && FAILED(ID3D12Device_CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&low)))
+        return 0;
+    if (!scan_heap && FAILED(ID3D12Device_CreateDescriptorHeap(dev, &hd, &IID_ID3D12DescriptorHeap, (void **)&scan_heap)))
+        return 0;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    hd.NumDescriptors = FRAMES;
+    hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    if (!scan_rtvs && FAILED(ID3D12Device_CreateDescriptorHeap(dev, &hd, &IID_ID3D12DescriptorHeap, (void **)&scan_rtvs)))
+        return 0;
+    for (k = 0; k < FRAMES; k++)
+        if (!scan_alloc[k] && FAILED(ID3D12Device_CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&scan_alloc[k])))
+            return 0;
+    if (!scan_fence && FAILED(ID3D12Device_CreateFence(dev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&scan_fence)))
+        return 0;
+    if ((!scan_event && !(scan_event = CreateEventA(NULL, FALSE, FALSE, NULL))) || (!scan_room_event && !(scan_room_event = CreateEventA(NULL, FALSE, FALSE, NULL))))
+        return 0;
+    if (!scan_ubuf.r)
+        buf_make(&scan_ubuf, FRAMES * RR_SCAN_CMDS * 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (FAILED(ID3D12Device_CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, scan_alloc[0], NULL, &IID_ID3D12GraphicsCommandList, (void **)&scan_list)))
+        return 0;
+    ID3D12GraphicsCommandList_Close(scan_list);
+    return 1;
+}
+
+static void scan_barrier(ID3D12Resource *r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
+{
+    D3D12_RESOURCE_BARRIER b;
+    memset(&b, 0, sizeof b);
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = r;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = from;
+    b.Transition.StateAfter = to;
+    ID3D12GraphicsCommandList_ResourceBarrier(scan_list, 1, &b);
+}
+
+/* one refresh drawn and handed on: 0 if there is nowhere to show it */
+static int scan_refresh(rr_scan_picture *now, rr_scan_picture *was, float from, float till)
+{
+    static const rr_glow plain = { 0, 0, 1.0f, 1.0f, 0 };
+    const int k = (int)(now - rr_scan.keep), before = (int)(was - rr_scan.keep);
+    static UINT turn;
+    int w = 0, h = 0, back, d, i, slot;
+    D3D12_CPU_DESCRIPTOR_HANDLE rt, sh;
+    D3D12_GPU_DESCRIPTOR_HANDLE sg;
+    D3D12_VIEWPORT vp;
+    D3D12_RECT sr;
+    ID3D12CommandList *lists[1];
+    HRESULT hr;
+    host_window_pixels(&w, &h);
+    if (w < 1 || h < 1 || !swapchain_fit(w, h, now->glow.wide && !sc_no_wide, scan_wait))
+        return 0;
+    if (!sc_wide)
+        now->glow = plain;              /* the window could not be made so */
+    if (sc_waitable)
+        WaitForSingleObjectEx(sc_waitable, 1000, TRUE);
+    back = (int)IDXGISwapChain3_GetCurrentBackBufferIndex(swapchain);
+    if (!sc_img[back] || !scan_kept[k].pipe[sc_wide])
+        return 0;
+    slot = (int)(turn++ % FRAMES);
+    wait_on(scan_fence, scan_done[slot], scan_event);
+    ID3D12CommandAllocator_Reset(scan_alloc[slot]);
+    ID3D12GraphicsCommandList_Reset(scan_list, scan_alloc[slot], NULL);
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(scan_list, 1, &scan_heap);
+    ID3D12GraphicsCommandList_SetGraphicsRootSignature(scan_list, root);
+    scan_barrier(sc_img[back], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    scan_rtvs->lpVtbl->GetCPUDescriptorHandleForHeapStart(scan_rtvs, &rt);
+    rt.ptr += (SIZE_T)back * rtv_step;
+    ID3D12Device_CreateRenderTargetView(dev, sc_img[back], NULL, rt);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(scan_list, 1, &rt, FALSE, NULL);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(scan_list, rt, now->clear, 0, NULL);
+    vp.TopLeftX = vp.TopLeftY = 0;
+    vp.Width = (FLOAT)w;
+    vp.Height = (FLOAT)h;
+    vp.MinDepth = 0;
+    vp.MaxDepth = 1;
+    sr.left = sr.top = 0;
+    sr.right = w;
+    sr.bottom = h;
+    ID3D12GraphicsCommandList_RSSetViewports(scan_list, 1, &vp);
+    ID3D12GraphicsCommandList_RSSetScissorRects(scan_list, 1, &sr);
+    ID3D12GraphicsCommandList_IASetPrimitiveTopology(scan_list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D12GraphicsCommandList_SetPipelineState(scan_list, scan_kept[k].pipe[sc_wide]);
+    for (d = 0; d < now->count; d++) {
+        const int at = slot * RR_SCAN_CMDS + d;
+        rr_uniform u = rr_scan_uniform(now, d, w, h, 0, from, till);
+        memcpy((char *)scan_ubuf.at + at * 256, &u, sizeof u);
+        scan_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(scan_heap, &sh);
+        scan_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(scan_heap, &sg);
+        sh.ptr += (SIZE_T)(at * RR_TEX_SLOTS) * srv_step;
+        sg.ptr += (UINT64)(at * RR_TEX_SLOTS) * srv_step;
+        for (i = 0; i < RR_TEX_SLOTS; i++, sh.ptr += srv_step) {
+            ID3D12Resource *r = i == 0 ? scan_kept[k].tex[0] : i == 9 ? scan_kept[before].tex[1 + d] : i == 10 ? scan_kept[k].tex[1 + d] : NULL;
+            const Tex *none = i >= 9 || i < 3 ? &none_colour : i >= 6 ? &none_array : &none_index;
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+            memset(&sv, 0, sizeof sv);
+            sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sv.Format = r ? (i == 0 ? COLOUR : PACKED) : format_of(none->format);
+            if (!r && none->array) {
+                sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                sv.Texture2DArray.MipLevels = sv.Texture2DArray.ArraySize = 1;
+            } else {
+                sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                sv.Texture2D.MipLevels = 1;
+            }
+            ID3D12Device_CreateShaderResourceView(dev, r ? r : none->r, &sv, sh);
+        }
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(scan_list, 0, ID3D12Resource_GetGPUVirtualAddress(scan_ubuf.r) + (UINT64)at * 256);
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(scan_list, 1, ID3D12Resource_GetGPUVirtualAddress(scan_ubuf.r));     /* the frame's words: it reads none */
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(scan_list, 2, sg);
+        ID3D12GraphicsCommandList_DrawInstanced(scan_list, now->cmds[d].vertices, 1, 0, 0);
+    }
+    scan_barrier(sc_img[back], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    check("ID3D12GraphicsCommandList_Close", ID3D12GraphicsCommandList_Close(scan_list));
+    lists[0] = (ID3D12CommandList *)scan_list;
+    ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
+    hr = IDXGISwapChain3_Present(swapchain, 1, 0);
+    if (removed(hr))
+        lost("IDXGISwapChain3_Present", hr);
+    scan_at = scan_done[slot] = rr_scan_shown(now, was);
+    check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, scan_fence, scan_at));
+    if (FAILED(hr) || hr == DXGI_STATUS_OCCLUDED)
+        return 0;
+    present_watch(now->update, now->between);
+    return 1;
+}
+
+static void scan_thread(void *arg)
+{
+    (void)arg;
+    host_thread_interactive();
+    for (;;) {
+        rr_scan_picture *now = NULL, *was = NULL;
+        float from, till;
+        const int is = rr_scan_next(scan_finished, &now, &was, &from, &till);
+        if (!is)
+            return;
+        if (is < 0) {
+            host_sleep_ms(1);                   /* the first is being drawn */
+            continue;
+        }
+        InterlockedExchange(&scan_covered, !scan_refresh(now, was, from, till));
+        if (scan_covered)
+            host_sleep_ms(rr_scan_rest_ms());   /* no display paces it */
+    }
+}
+
+/* the targets of a pass free to be drawn into: neither shown, nor read by a refresh the GPU is still at */
+static void scan_room(int keep)
+{
+    const uint64_t last = rr_scan_room(keep);
+    if (last)
+        wait_on(scan_fence, last, scan_room_event);
+}
+
+/* the swap chain is the render thread's again, and the frames in its queue */
+static void scan_stop(void)
+{
+    if (work == queue)
+        return;
+    rr_scan_stop();
+    scan_wait();
+    wait_gpu();
+    work = queue;
+    if (sc_waitable) {                  /* both have been shown: one waits again */
+        UINT n;
+        for (n = sc_latency; n < SCAN_LATENCY; n++)
+            WaitForSingleObjectEx(sc_waitable, 100, TRUE);
+        IDXGISwapChain3_SetMaximumFrameLatency(swapchain, sc_latency);
+    }
+}
+
+/* a pass is to be run at every refresh: its frames in the queue behind. 0: it cannot be */
+static int scan_start(void)
+{
+    if (work == low && low)
+        return 1;
+    if (!scan_open())
+        return 0;
+    wait_gpu();
+    work = low;
+    if (sc_latency < SCAN_LATENCY)
+        IDXGISwapChain3_SetMaximumFrameLatency(swapchain, SCAN_LATENCY);
+    return 1;
+}
+
+static void scan_hold(ID3D12Resource **at, ID3D12Resource *r)
+{
+    if (r)
+        ID3D12Resource_AddRef(r);
+    if (*at)
+        ID3D12Resource_Release(*at);
+    *at = r;
+}
+
+/* a picture's pass for the beam's thread, its drawing in the frame just sent */
+static void scan_give(const rr_frame *f, const rr_pass *ps, float aspect, rr_glow glow)
+{
+    const rr_cmd *c = &f->cmds[ps->first];
+    size_t i;
+    scan_hold(&scan_kept[ps->keep].tex[0], c->tex[0] ? slot_tex(c->tex[0], 0)->r : NULL);
+    for (i = 0; i < ps->count; i++)
+        scan_hold(&scan_kept[ps->keep].tex[1 + i], slot_tex(c[i].tex[10], 10)->r);
+    scan_kept[ps->keep].pipe[0] = pipe_of(c, KIND_COLOUR, 1, 0);
+    scan_kept[ps->keep].pipe[1] = pipe_of(c, KIND_LIGHT, 1, 0);
+    rr_scan_give(f, ps, aspect, glow, fence_at, scan_thread);
+}
+
 int rr_draw(rr_frame *f)
 {
     size_t i, p;
+    const rr_pass *beam = swapchain ? rr_scan_pass(f) : NULL;
     int ow = f->width, oh = f->height, paced = 0, back = 0, show = 0, others, sink, window;
     float aspect = f->aspect;
     ID3D12CommandList *lists[1];
     rr_glow glow = rr_glow_of(f, swapchain != NULL, 1), plain = glow;
 
+    if (beam) {
+        int ww = 0, wh = 0;
+        host_window_pixels(&ww, &wh);
+        if (ww < 1 || wh < 1 || !scan_start())
+            beam = NULL;                /* minimised */
+    }
+    if (beam)
+        scan_room(beam->keep);
+    else
+        scan_stop();
     /* the next slot, free once the frame that had it (two before) has finished: what it let go released then */
     S = &slots[(S - slots + 1) % INFLIGHT];
     wait_until(S->done_at);
@@ -1611,36 +1929,18 @@ int rr_draw(rr_frame *f)
         int ww = 0, wh = 0;
         host_window_pixels(&ww, &wh);
         if (ww >= 1 && wh >= 1) {
-            show = 1;
-            if (sc_no_wide)
-                glow.wide = 0;
-            if (ww != sc_w || wh != sc_h || glow.wide != sc_wide) {
-                UINT j;
-                HRESULT hr;
-                wait_gpu();             /* the buffers no frame's any more */
-                for (j = 0; j < FRAMES; j++)
-                    if (sc_img[j])
-                        ID3D12Resource_Release(sc_img[j]);
-                hr = swapchain_size(ww, wh, glow.wide);
-                if (removed(hr))
-                    lost("IDXGISwapChain3_ResizeBuffers", hr);
-                /* the buffers again, made at the new size or kept at the old */
-                swapchain_buffers();
-                if (SUCCEEDED(hr)) {
-                    sc_w = ww;
-                    sc_h = wh;
-                } else {
-                    fprintf(stderr, "rr: d3d12: the window's buffers could not be made %d x %d (0x%08lx)\n", ww, wh, (unsigned long)hr);
-                    show = 0;
-                }
-            }
             ow = ww;
             oh = wh;
-            if (sc_waitable)
-                WaitForSingleObjectEx(sc_waitable, 1000, TRUE);     /* until the swap chain can take the picture */
-            back = (int)IDXGISwapChain3_GetCurrentBackBufferIndex(swapchain);
-            if (!sc_img[back])
-                show = 0;
+            if (sc_no_wide)
+                glow.wide = 0;
+            if (!beam) {                /* else the window is its thread's */
+                show = swapchain_fit(ww, wh, glow.wide, wait_gpu);
+                if (sc_waitable)
+                    WaitForSingleObjectEx(sc_waitable, 1000, TRUE);     /* until the swap chain can take the picture */
+                back = (int)IDXGISwapChain3_GetCurrentBackBufferIndex(swapchain);
+                if (!sc_img[back])
+                    show = 0;
+            }
         } else if (last_w) {
             /* minimised: drawn as before, not shown */
             ow = last_w;
@@ -1657,15 +1957,12 @@ int rr_draw(rr_frame *f)
         ow = oh = 1;
 
     if (swapchain) {
-        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0, 0 };
+        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0 };
         plain = none;                       /* read, the picture is what a plain window has */
-        if (!sc_wide) {
-            int scans = glow.scans;
+        if (beam ? !glow.wide : !sc_wide)
             glow = none;
-            glow.scans = scans;
-        }
     }
-    win_wide = sc_wide;
+    win_wide = beam ? glow.wide : sc_wide;
 
     /* everything this frame makes, made before anything reads a size */
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
@@ -1676,7 +1973,7 @@ int rr_draw(rr_frame *f)
     else if (!sink && draw_tex.r)
         tex_free(&draw_tex);
     window = show || sink;
-    others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+    others = window || beam || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
     rr_lights_fit(f, aspect, ow, oh);
     targets_fit(f, ow, oh, window, others, 0);
     make_textures(f);
@@ -1704,15 +2001,11 @@ int rr_draw(rr_frame *f)
             u.f[0][0] = (float)tw;
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
-            u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
-            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+            u.f[0][3] = rr_twice(ps, &f->cmds[i]) ? 16.0f : 0.0f;   /* the orientation code (rr.h): clip y up, not turned */
+            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, ps->when == RR_READ ? plain : glow);
+            if (swapchain)
+                rr_scan_still(&u, ps);
             memcpy((char *)S->ubuf.at + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-            if (rr_picture_shader_last(f->cmds[i].program)) {
-                /* the frame's last block, past the mips': the same, for a read */
-                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
-                memcpy((char *)S->ubuf.at + (f->nuniforms + mip_blocks) * 256, &u, sizeof u);
-                read_block = f->nuniforms + mip_blocks;
-            }
         }
     }
     /* a table for each different set of textures, and for each level made */
@@ -1728,7 +2021,7 @@ int rr_draw(rr_frame *f)
                   show ? D3D12_RESOURCE_STATE_PRESENT : SHADER_READ);
     check("ID3D12GraphicsCommandList_Close", ID3D12GraphicsCommandList_Close(list));
     lists[0] = (ID3D12CommandList *)list;
-    ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
+    ID3D12CommandQueue_ExecuteCommandLists(work, 1, lists);
     if (show) {
         HRESULT hr = IDXGISwapChain3_Present(swapchain, 1, 0);
         if (removed(hr))
@@ -1737,16 +2030,20 @@ int rr_draw(rr_frame *f)
             fprintf(stderr, "rr: d3d12: the picture could not be shown (0x%08lx)\n", (unsigned long)hr);
         else {
             paced = hr != DXGI_STATUS_OCCLUDED;     /* a covered window paces nothing: the loop asks once an update */
-            present_watch(f);
+            present_watch(f->update, f->between);
         }
     }
-    check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, fence, ++fence_at));
+    check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(work, fence, ++fence_at));
     S->done_at = fence_at;
+    if (beam)
+        scan_give(f, beam, aspect, glow);
     ever = 1;
     last_w = ow;
     last_h = oh;
     last_aspect = aspect;
     last_frame = f;
+    if (beam)
+        paced = rr_scan_wait(beam->refreshes) * !InterlockedCompareExchange(&scan_covered, 0, 0);
     return paced;
 }
 
@@ -1796,8 +2093,8 @@ int rr_read(uint32_t *argb, int *w, int *h)
         ID3D12GraphicsCommandList_CopyTextureRegion(list, &to, 0, 0, 0, &from, NULL);
         check("ID3D12GraphicsCommandList_Close", ID3D12GraphicsCommandList_Close(list));
         lists[0] = (ID3D12CommandList *)list;
-        ID3D12CommandQueue_ExecuteCommandLists(queue, 1, lists);
-        check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, fence, ++fence_at));
+        ID3D12CommandQueue_ExecuteCommandLists(work, 1, lists);
+        check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(work, fence, ++fence_at));
         S->done_at = fence_at;
         tex_free(&img);
         wait_gpu();
@@ -1812,11 +2109,45 @@ void rr_close(void)
 {
     size_t i;
     int k;
+    rr_scan_close();
     if (queue && fence && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(dev))) {
+        if (scan_fence)
+            scan_wait();
         /* the GPU's work finished first; a device already lost has none to wait for */
-        check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(queue, fence, ++fence_at));
+        check("ID3D12CommandQueue_Signal", ID3D12CommandQueue_Signal(work, fence, ++fence_at));
         wait_gpu();
     }
+    for (k = 0; k < RR_KEEPS; k++)
+        for (i = 0; i < 1 + RR_SCAN_CMDS; i++)
+            scan_hold(&scan_kept[k].tex[i], NULL);
+    memset(scan_kept, 0, sizeof scan_kept);
+    for (k = 0; k < FRAMES; k++) {
+        if (scan_alloc[k])
+            ID3D12CommandAllocator_Release(scan_alloc[k]);
+        scan_alloc[k] = NULL;
+        scan_done[k] = 0;
+    }
+    buf_free(&scan_ubuf);
+    if (scan_list)
+        ID3D12GraphicsCommandList_Release(scan_list);
+    if (scan_fence)
+        ID3D12Fence_Release(scan_fence);
+    if (scan_event)
+        CloseHandle(scan_event);
+    if (scan_room_event)
+        CloseHandle(scan_room_event);
+    if (scan_heap)
+        ID3D12DescriptorHeap_Release(scan_heap);
+    if (scan_rtvs)
+        ID3D12DescriptorHeap_Release(scan_rtvs);
+    if (low)
+        ID3D12CommandQueue_Release(low);
+    scan_list = NULL;
+    scan_fence = NULL;
+    scan_event = scan_room_event = NULL;
+    scan_heap = scan_rtvs = NULL;
+    low = work = NULL;
+    scan_at = 0;
     for (i = 0; i < cap_pipes; i++)
         if (pipes[i].used && pipes[i].p)
             ID3D12PipelineState_Release(pipes[i].p);

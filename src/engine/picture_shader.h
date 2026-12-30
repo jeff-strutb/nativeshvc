@@ -35,17 +35,30 @@ int eng_scene_between(void);    /* 0 every layer and sprite is on whole dots; el
 int eng_scene_points(void);     /* tiles and sprites, some of them between dots, and nothing else */
 void eng_scene_dots_only(void); /* the scene a texel a dot, never enlarged: only where eng_scene_between() is 0 */
 void eng_scene_raster(int w, int h, int points);    /* else on a raster of w x h, the picture's view alone; points: a sample a pixel, only where eng_scene_points() */
-/* Where all that lies between lines does so by a few heights, a line is a few stretches, each the same all through. The scene is then
-   drawn once for each, a row a line: `part` is how much of the line each is. How many, or 0: too many for that. After
-   eng_scene_raster (whose h is then the lines), only for points */
-#define ENG_STRETCHES 4
-int eng_scene_stretches(float *part);
-void eng_scene_apart(void);         /* last in plan, for points on a raster finer than the dots along a line: where only some sprites are between dots, only their part of the scene is drawn on it. The scene is the same */
+/* The scene has a line to each row, and what is between lines makes of a line a few stretches, each the same all through. It is then
+   drawn once for each, a row a line, one drawing below another; and as few places have many, in pieces: the first is the whole
+   picture, with the stretches its layers make, and each other a part of it with more. `rows`: how many equal parts to take where there
+   are more than ENG_PARTS stretches, at most ENG_STRETCHES. Last in plan, for points; eng_scene_raster's h is then the lines */
+#define ENG_STRETCHES 10
+#define ENG_PARTS 8
+typedef struct {
+    int first, n;               /* its drawings: the one its first stretch is, and how many */
+    int equal;                  /* each is as much of the line, else as much as: */
+    float part[ENG_PARTS];
+} eng_piece;
+void eng_scene_stretches(int rows);
 /* and in show. The textures they give are for a draw's `tex` */
-void eng_scene_divert(int fresh);   /* the scene into a target of its own, and what lies over the window round the picture into another, at the
-                                       window's pixels. fresh 0: the scene is not drawn, and the one before is still there */
-int32_t eng_scene_picture(int k);   /* the first: the scene; k: its drawings after the first (eng_scene_stretches), 0 where there is none */
-int32_t eng_scene_round(void);      /* the second */
+void eng_scene_divert(int fresh, int keep); /* the scene into a target of its own, and what lies over the window round the picture into another, at the
+                                       window's pixels. fresh 0: the scene is not drawn, and the one before is still there. keep: which of RR_KEEPS targets
+                                       the second is (rr_pass.keep; else 0) */
+int32_t eng_scene_picture(void);    /* the first: the scene */
+/* with eng_scene_stretches: where its layers cut a dot along the line into few stretches as well, the first piece is not drawn on the
+   raster, but a texel a dot, once for each of those (a: where they end, in 256ths of a dot) in each stretch of its lines, one below
+   another; else 0 */
+typedef struct { int n, at[3]; } eng_across;
+int32_t eng_scene_dots(eng_across *a);
+const eng_piece *eng_scene_piece(int k, int w, int h, int only[4]);     /* and the pieces: each one's stretches, and its part of the lines on w x h. NULL past the last */
+int32_t eng_scene_round(int keep);  /* the second */
 typedef struct { int32_t who, under, behind; } eng_behind;      /* which layer each dot shows (alpha, from 1, in eighths), which lies behind it, and the scene there */
 int eng_scene_behind(int wide, eng_behind *b);      /* the scene without the layer each dot shows, `wide` pixels along each row; 0 where it is not one of rows of tiles */
 int32_t eng_scene_over(int w, int h);   /* what the game lays over the picture (its overlays, which the scene is without), premultiplied over nothing, on w x h of it; 0 nothing */

@@ -54,8 +54,8 @@ ivec2 moved(int c)
 uint texel(int cc, int tx, int ty, bool alone, out uint e)
 {
     int s = 8 * u.i[2].x, row = fdiv(ty, s), py = ty - row * s;
-    int mw = u.i[1].x, mh = u.i[1].y, tw = u.i[1].z, th = u.i[1].w;
-    int mx = fdiv(cc * 8, tw), my = fdiv(row * 8, th);
+    int mw = u.i[1].x, mh = u.i[1].y, tw = u.i[1].z >> 3, th = u.i[1].w >> 3;       /* a tile in chars */
+    int mx = fdiv(cc, tw), my = fdiv(row, th), subx = cc - mx * tw, suby = row - my * th;
     e = 0u;
     if (u.i[2].z != 0) {
         mx = imod(mx, mw);
@@ -66,19 +66,18 @@ uint texel(int cc, int tx, int ty, bool alone, out uint e)
     e = texelFetch(ti1, ivec2(mx, my), 0).r;
     if (alone && u.i[6].x != 0 && int((e >> 19) & 1u) != u.i[6].w)
         return 0u;
-    int subx = imod(cc, tw / 8), suby = imod(row, th / 8);
     if (((e >> 20) & 1u) != 0u) {
-        subx = tw / 8 - 1 - subx;
+        subx = tw - 1 - subx;
         tx = s - 1 - tx;
     }
     if (((e >> 21) & 1u) != 0u) {
-        suby = th / 8 - 1 - suby;
+        suby = th - 1 - suby;
         py = s - 1 - py;
     }
-    int ti = int(e & 0xFFFFu) + subx + 16 * suby, tc = u.i[2].y;
+    int ti = int(e & 0xFFFFu) + subx + 16 * suby, tc = u.i[2].y, down = fdiv(ti, tc);
     if (ti >= u.i[6].z)
         return 0u;
-    return texelFetch(ti0, ivec2(ti % tc * s + tx, ti / tc * s + py), 0).r;
+    return texelFetch(ti0, ivec2((ti - down * tc) * s + tx, down * s + py), 0).r;
 }
 
 void main()

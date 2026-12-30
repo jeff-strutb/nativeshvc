@@ -15,27 +15,29 @@ static const eng_picture *P;
 static int on_dots, on_points;  /* its lines are a texel a dot; it is drawn on a raster of single texels, many to a dot one way or both */
 
 /* its light targets: the lines, the same with a layer on every other dot evened out, the guns' drive, what the beam left on the
-   phosphor in this picture and the one before (they change places), the drive a texel a dot, the glass's spread along the lines
+   phosphor in this picture and the one before (they change places; two each, gun.frag), the drive a texel a dot, the glass's spread along the lines
    and down them too, all the glass gives back (two also), where the picture is finer than its dots, and what is looked at for
    dithers: the dots, the wave of every other one, how much of one each is in, and what the trap made of them where the picture has edges between dots.
    Then
    the drive with what the game lays over it, and in place of the last from which dots of a line of whole ones that is reached.
-   And what the beam leaves of a scene that stands still, without the glow of what was there before; and the tube's light at the
-   window's pixels, its upper half and its lower, in this picture and the one before, for a beam that takes several refreshes to
-   cross the screen */
-enum { LINES, VEIL, DRIVE, PHOSPHOR, NEAR = PHOSPHOR + 2, ACROSS, SPREAD, GLASS, FINER = GLASS + 2, WEAVE, WAVE, RAN, LAID, WOVEN, LANDED, TUBE, LAID_NEAR = RAN };
+   And what the beam leaves of a scene that stands still, without the glow of what was there before (two); the tube's light at the
+   window's pixels, its upper half and its lower, for a beam that takes several refreshes to cross the screen, in this picture and
+   those before it (RR_KEEPS); and the light each line gives the window's pixels (three, beam.frag), and that again for a game that reads the
+   picture, which has no light above its white */
+enum { LINES, VEIL, DRIVE, PHOSPHOR, NEAR = PHOSPHOR + 4, ACROSS, SPREAD, GLASS, FINER = GLASS + 2, WEAVE, WAVE, RAN, LAID, WOVEN, LANDED, TUBE = LANDED + 2, BEAM = TUBE + 2 * RR_KEEPS, BEAM_READ = BEAM + 3, LAID_NEAR = RAN };
 #define LIGHT_OF(k) (RR_TEX_LIGHT0 - (k))
 enum { SAMPLES = 1920, SAMPLES_LEAST = 1344, LINES_MOST = 576 };    /* along a line, to a picture height (samples_of); the most lines a set is given */
 enum { PARTS = 3 };             /* a dot is looked at in this many places where edges lie between dots: what is a third of one wide has one */
 enum { POINT_ROWS = 10, POINT_ROWS_LEAST = 6 };       /* to a line, where the raster is of single texels: as there are samples to a dot along it */
 
-static int stretches;           /* the drawings of the scene that make up its lines, and how much of a line each is; 0: they are rows of one */
-static float part[ENG_STRETCHES];
+enum { BEYOND = 9 };            /* the rows beam.frag has past the lines, at either end (mask.glsl) */
+
+static int in_pieces;           /* the scene has a row a line, drawn once for each stretch of one (eng_scene_stretches) */
 
 static int turn;                /* which of the two phosphor targets this picture draws */
 static int steady;              /* RR_STEADY: a supply without fault, for tests that compare pictures */
-static int tubed;               /* the light of the picture before is in the other of TUBE's two */
-static int tube_has;            /* the halves of this one's that are in its own: 1 the upper, 2 the lower */
+static int keep;                /* which of TUBE's and of what lies round the picture is this one's (rr_pass.keep) */
+static int tubed;               /* the light of the picture before is in the one before that */
 static int shape[3];            /* the size the other was drawn at in the picture before; 0 none was */
 static double before_at;        /* the game's time at the picture before, in seconds */
 
@@ -43,16 +45,14 @@ static double before_at;        /* the game's time at the picture before, in sec
    whole number of refreshes (a fraction would pulse), so what moves stays sharp. The display's rate now is all that says so
    (host_display_rate): at 120 the beam is there from the next picture, and under it gone. How the pictures come in play is not
    looked at.
-   A refresh longer than the others is a flash, some of the screen lit twice and some not at all, so none may be late: the work is
-   shared between a crossing's first two (show). */
-#define SCAN_FROM_HZ 119.0       /* the display is at 120 or more (119.88 is a television's), or there is no beam */
+   A refresh longer than the others is a flash, some of the screen lit twice and some not at all, so none may be late. The renderer
+   therefore runs the beam's pass at every refresh by itself, from the last pictures finished, and a picture that is late is only
+   late (render/rr_scan.h). With no window, a test's RR_SCAN=N has a picture here for each refresh. */
 #define SCAN_LEAST_HZ 50.0      /* a crossing seen fewer times a second than this flickers: a slower game's pictures are each drawn more than once */
 #define SCAN_MOST 16            /* refreshes to a crossing */
-#define SCAN_CREEPS 960.0       /* crossings in which the beam's start moves on by one refresh, so that no row of a liquid crystal
-                                   screen is always lit on the same one of two refreshes, which can leave a ghost of the picture on it */
 static struct {
     int on, over;               /* over: the refreshes a crossing takes */
-    double end, step;           /* the refresh being drawn's end, in crossings from this one's start, and how long it is */
+    int at;                     /* a test's: the refresh of the crossing this picture is, from 1 */
 } scan;
 
 
@@ -244,37 +244,32 @@ static void over_still(size_t at)
     memcpy(laid.tex, tex, (size_t)laid.ntex * sizeof *tex);
 }
 
-/* the refreshes a crossing takes on the window's display, for a game of this rate; under 2 the beam does not cross it. RR_SCAN=N: a test's */
+/* the refreshes a crossing takes on the window's display, for a game of this rate; under 2 the beam does not cross it. RR_SCAN=N: a
+   test's, with no window */
+static int scan_test(void)
+{
+    const char *e = host_windowed() ? NULL : getenv("RR_SCAN");
+    return e ? atoi(e) : 0;
+}
 static int scan_over(void)
 {
-    const char *e = getenv("RR_SCAN");
     const double hz = eng_shader_time()->hz, shows = host_display_rate();
     double crossings = hz;
     int over;
     while (crossings < SCAN_LEAST_HZ)
         crossings += hz;
-    over = e ? atoi(e) : shows >= SCAN_FROM_HZ ? (int)(1.03 * shows / crossings) : 0;
+    over = !host_windowed() ? scan_test() : shows >= RR_SCAN_FROM_HZ ? (int)(1.03 * shows / crossings) : 0;
     return over > SCAN_MOST ? SCAN_MOST : over;
 }
 
-/* moves the beam on by a refresh; 1 if it starts a new picture, as every refresh does while it does not scan */
+/* 1 if this is a new picture, 0 if it is one more refresh of the last (scan_test) */
 static int scan_step(void)
 {
     const int over = scan_over(), was = scan.on ? scan.over : 0;
     scan.on = over >= 2;
     scan.over = over;
-    if (!scan.on)
-        return 1;
-    if (over != was) {
-        scan.step = 1.0 / ((double)over * (getenv("RR_SCAN") ? 1.0 : 1.0 + 1.0 / ((double)over * SCAN_CREEPS)));
-        scan.end = scan.step;
-        return 1;
-    }
-    scan.end += scan.step;
-    if (scan.end <= 1.0 + 1e-6)
-        return 0;
-    scan.end -= floor(scan.end - 1e-6);
-    return 1;
+    scan.at = over != was || scan.at >= over ? 1 : scan.at + 1;
+    return !scan.on || !scan_test() || scan.at == 1;
 }
 
 typedef struct { int wide, dots, lines; float units[2], seconds; int kept, sampled; } Tube;     /* wide: samples along a line; dots: the picture's own; units: the picture's, across and down; sampled: the glass has the dots' light from the raster's */
@@ -295,6 +290,34 @@ static rr_uniform *tube_pass(const Tube *t, int program, int light, int w, int h
     return u;
 }
 
+/* the light of each line, from the scene */
+static void tube_lines(const Tube *t, int across)
+{
+    eng_across across_;
+    const int32_t dots = in_pieces ? eng_scene_dots(&across_) : 0, picture[3] = { eng_scene_picture(), dots };
+    rr_uniform *u = tube_pass(t, RR_CATHODE_LINES, LINES, across, t->lines, picture, 0);
+    const eng_piece *piece;
+    int k, j, only[4];
+    u->f[3][0] = (float)on_points;
+    for (k = 0; in_pieces && (piece = eng_scene_piece(k, across, t->lines, only)) != NULL; k++) {
+        if (k) {
+            rr_cmd *d = eng_shader_more(&u);
+            for (j = 0; j < 4; j++)
+                d->only[j] = (uint16_t)only[j];
+        }
+        u->f[3][1] = (float)piece->n;
+        u->f[3][2] = (float)piece->first;
+        u->f[3][3] = (float)piece->equal;
+        u->f[4][1] = (float)(!k && dots);
+        if (!k && dots) {
+            u->i[0][0] = across_.n;
+            for (j = 0; j < 3; j++)
+                u->i[0][1 + j] = across_.at[j];
+        }
+        memcpy(u->f[5], piece->part, sizeof piece->part);
+    }
+}
+
 /* one axis of the glass's spread: `wide` its standard deviation in picture heights */
 enum { GLASS_AXIS, GLASS_SUM, GLASS_DOTS };     /* or, glass.frag's others: all of it added up, and the samples of each dot */
 static void tube_glass(const Tube *t, int step, int light, int32_t from, int32_t near, int32_t before, float wide, int down)
@@ -305,6 +328,23 @@ static void tube_glass(const Tube *t, int step, int light, int32_t from, int32_t
     u->f[3][0] = wide;
     u->f[3][1] = (float)down;
     u->f[3][2] = (float)step;
+}
+
+/* the light each line of phosphor `now` gives the window's pixels, into light target `light` and the two after it */
+static void tube_beam(const Tube *t, int now, int light)
+{
+    const int32_t tex[3] = { LIGHT_OF(GLASS + now), LIGHT_OF(PHOSPHOR + 2 * now), LIGHT_OF(GLASS + now) };
+    tube_pass(t, RR_CATHODE_BEAM, light, 0, 0, tex, LIGHT_OF(PHOSPHOR + 2 * now + 1));
+    F->passes[F->npasses - 1].rows = (uint32_t)(t->lines + 2 * BEYOND);
+}
+
+/* a pass of that light at the window's pixels: into a light target, or the window */
+static rr_uniform *tube_lit(const Tube *t, int program, int light, int now, int beam)
+{
+    const int32_t tex[3] = { eng_scene_round(keep), LIGHT_OF(beam), LIGHT_OF(beam + 1) };
+    rr_uniform *u = tube_pass(t, program, light, 0, light < 0 ? 0 : 2, tex, LIGHT_OF(PHOSPHOR + 2 * now));
+    F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(beam + 2);
+    return u;
 }
 
 /* A picture of lists drawn in the window's own pixels, filling it: a movie, say. The screen's units then say nothing of
@@ -400,11 +440,11 @@ static void plan(rr_frame *f, const eng_picture *p)
     coarse = !on_dots && !on_points && rr_samples() >= 4 ? 2 : 1;
     rows = !on_points ? (t.lines > 300 ? 2 : 4) / coarse : ways & 2 ? point_rows(&t) : 1;
     eng_scene_raster(on_dots ? P->w : t.wide / coarse, t.lines * rows, on_points);
-    stretches = on_points && t.lines == P->h ? eng_scene_stretches(part) : 0;
-    if (stretches)
+    in_pieces = on_points && t.lines == P->h;
+    if (in_pieces) {
         eng_scene_raster(on_dots ? P->w : t.wide, t.lines, on_points);
-    if (on_points && !on_dots && t.lines == P->h)
-        eng_scene_apart();
+        eng_scene_stretches(rows);
+    }
 }
 
 /* the scene is drawn: the beam, the phosphor and the glass */
@@ -412,7 +452,7 @@ static void show(rr_frame *f, const eng_picture *p)
 {
     Tube t;
     const int again = same_picture();
-    int fresh = scan_step(), now, before, kept;
+    int fresh = scan_step(), now, before, kept, k;
     const double at = eng_shader_time()->at;
     float seconds = 0.0f;
     rr_uniform *u;
@@ -437,13 +477,13 @@ static void show(rr_frame *f, const eng_picture *p)
         shape[1] = t.lines;
         shape[2] = t.dots;
         turn = !turn;
+        keep = scan.on ? (keep + 1) % RR_KEEPS : 0;
     }
     now = !turn;
     before = turn;
 
-    eng_scene_divert(fresh);
+    eng_scene_divert(fresh, keep);
     if (fresh) {
-        const int32_t picture[3] = { eng_scene_picture(0), stretches > 1 ? eng_scene_picture(1) : 0, stretches > 2 ? eng_scene_picture(2) : 0 };
         eng_behind behind;
         int even = t.lines == P->h && eng_scene_behind(on_dots ? P->w : on_points ? t.wide : 4 * P->w, &behind);
         const int32_t finer = on_dots ? 0 : eng_scene_finer(FINER, t.wide, t.lines);
@@ -451,10 +491,7 @@ static void show(rr_frame *f, const eng_picture *p)
         int32_t drive[3], dots, over = 0, reached = 0;
         size_t over_at = 0;
         int still;
-        u = tube_pass(&t, RR_CATHODE_LINES, LINES, across, t.lines, picture, stretches > 3 ? eng_scene_picture(3) : 0);
-        u->f[3][0] = (float)on_points;
-        u->f[3][1] = (float)stretches;
-        memcpy(u->f[5], part, sizeof part);
+        tube_lines(&t, across);
         if (even) {
             const int32_t veil[3] = { LIGHT_OF(LINES), behind.who, behind.under };
             u = tube_pass(&t, RR_CATHODE_VEIL, VEIL, across, t.lines, veil, behind.behind);
@@ -496,59 +533,60 @@ static void show(rr_frame *f, const eng_picture *p)
         if (still) {
             /* what the beam leaves is the same too, and worked out once more, without the glow, to be kept */
             if (!scene.landed)
-                tube_pass(&t, RR_CATHODE_GUN, LANDED, t.wide, 2 * t.lines, drive, 0)->f[3][0] = (float)(over != 0);
+                tube_pass(&t, RR_CATHODE_GUN, LANDED, t.wide, t.lines, drive, 0)->f[3][0] = (float)(over != 0);
             scene.landed = 1;
             drive[1] = LIGHT_OF(LANDED);
+            drive[2] = LIGHT_OF(LANDED + 1);
         } else if (over) {
             over_still(over_at);
         }
         t.seconds = seconds;
         t.kept = kept;
-        u = tube_pass(&t, RR_CATHODE_GUN, PHOSPHOR + now, t.wide, 2 * t.lines, drive, LIGHT_OF(PHOSPHOR + before));
+        u = tube_pass(&t, RR_CATHODE_GUN, PHOSPHOR + 2 * now, t.wide, t.lines, drive, LIGHT_OF(PHOSPHOR + 2 * before));
+        F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(PHOSPHOR + 2 * before + 1);
         u->f[3][0] = (float)(over != 0);
         u->f[3][1] = (float)still;
         tube_glass(&t, GLASS_SUM, GLASS + now, LIGHT_OF(SPREAD), dots, LIGHT_OF(GLASS + before), 0.0f, 0);
-        tubed = !scan.on ? 0 : tube_has == 3 ? tubed + 1 : 1;       /* one the beam did not finish is none */
-        tube_has = 0;
+        tube_beam(&t, now, BEAM);
+        tubed = !scan.on ? 0 : tubed + 1;
+        if (scan.on)                /* in two halves, so that no one pass is long: the beam cannot come in the middle of one */
+            for (k = 0; k < 2; k++)
+                tube_lit(&t, RR_CATHODE_TUBE, TUBE + 2 * keep + k, now, BEAM)->f[3][0] = (float)k;
     }
-    /* The tube's light at the window's pixels is most of the work beside the scene's, and the refresh with the scene in it has
-       enough: it works out the upper half, which is as far as the beam comes in it, and the next one the lower. With all of it in
-       one, that one took several times as long as the other, a GPU that saves power slowed down for the two together, and every
-       other refresh of an iPhone was late. The first picture has none before it, and is whole at once. */
     if (scan.on) {
-        const int32_t light[3] = { 0, LIGHT_OF(PHOSPHOR + now), LIGHT_OF(GLASS + now) };
-        const int needs = !fresh || tubed < 2 || scan.end > 0.5 + 1e-6 ? 3 : 1;
-        int k;
-        for (k = 0; k < 2; k++)
-            if ((needs & ~tube_has) >> k & 1)
-                tube_pass(&t, RR_CATHODE_TUBE, TUBE + 2 * now + k, 0, 2, light, 0)->f[3][0] = (float)k;
-        tube_has |= needs;
+        const int was = tubed > 1 ? (keep + RR_KEEPS - 1) % RR_KEEPS : keep;        /* with none before it, as if it had been there already */
+        const int32_t none[3] = { eng_scene_round(keep), 0, 0 };
+        rr_cmd *d;
+        rr_pass *ps;
+        u = tube_pass(&t, RR_CATHODE_SCAN, -1, 0, 0, none, LIGHT_OF(TUBE + 2 * was));
+        ps = &F->passes[F->npasses - 1];
+        ps->when = RR_SHOWN;
+        ps->refreshes = (uint8_t)scan.over;
+        ps->keep = (uint8_t)keep;
+        u->f[5][0] = (float)(scan.at - 1) / (float)scan.over;
+        u->f[5][1] = (float)scan.at / (float)scan.over;
+        u->f[3][0] = 1.0f;
+        F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(TUBE + 2 * keep);
+        d = eng_shader_more(&u);
+        u->f[3][0] = 2.0f;
+        d->tex[9] = LIGHT_OF(TUBE + 2 * was + 1);
+        d->tex[10] = LIGHT_OF(TUBE + 2 * keep + 1);
+    } else {
+        tube_lit(&t, RR_CATHODE_SCREEN, -1, now, BEAM);
+        F->passes[F->npasses - 1].when = RR_SHOWN;
     }
-    {
-        const int32_t shown[3] = { eng_scene_round(), LIGHT_OF(PHOSPHOR + now), LIGHT_OF(GLASS + now) };
-        u = tube_pass(&t, RR_CATHODE_SCREEN, -1, 0, 0, shown, 0);
-        if (scan.on) {
-            const int was = tubed > 1 ? before : now;       /* with none before it, as if it had been there already */
-            rr_cmd *d = &F->cmds[F->ncmds - 1];
-            u->f[5][0] = (float)(scan.end - scan.step);
-            u->f[5][1] = (float)scan.end;
-            u->f[5][2] = 1.0f;
-            u->f[3][0] = 1.0f;
-            d->tex[9] = LIGHT_OF(TUBE + 2 * was);
-            d->tex[10] = LIGHT_OF(TUBE + 2 * now);
-            d = eng_shader_more(&u);
-            u->f[3][0] = 2.0f;
-            d->tex[9] = LIGHT_OF(TUBE + 2 * was + 1);
-            d->tex[10] = LIGHT_OF(TUBE + 2 * (tube_has & 2 ? now : was) + 1);
-        }
-    }
+    /* and as a game reads it: steady, and no brighter than its white */
+    tube_beam(&t, now, BEAM_READ);
+    F->passes[F->npasses - 1].when = RR_READ;
+    tube_lit(&t, RR_CATHODE_SCREEN, -1, now, BEAM_READ);
+    F->passes[F->npasses - 1].when = RR_READ;
 }
 
 /* the picture after one it showed is not: the next has nothing on the phosphor */
 static void stop(void)
 {
     shape[0] = shape[1] = 0;
-    tubed = tube_has = 0;
+    tubed = 0;
     forget();
 }
 

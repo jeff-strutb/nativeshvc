@@ -37,6 +37,7 @@
 #endif
 #include "rr.h"
 #include "rr_window.h"
+#include "rr_scan.h"
 #include "rr_hlsl.h"
 #include "host.h"
 
@@ -51,6 +52,7 @@ static const Program programs[RR_PROGRAMS] = { RR_PROGRAM_TABLE };
 #define SLOTS RR_TEX_SLOTS              /* bindings 2 to 12 */
 #define COLOUR DXGI_FORMAT_B8G8R8A8_UNORM
 #define LIGHT DXGI_FORMAT_R16G16B16A16_FLOAT    /* a light target's */
+#define PACKED DXGI_FORMAT_R10G10B10A2_UNORM    /* or packed (rr_light_packs) */
 #define DEPTH DXGI_FORMAT_D32_FLOAT_S8X24_UINT   /* the screens' depth: float, with its stencil (rr_depth_float; 6.21, 24 bits before) */
 #define DEPTH_OWN DXGI_FORMAT_D32_FLOAT   /* a side target with a depth of its own (rr_pass.depth_own): float, no stencil */
 #define SC_LATENCY 1                    /* pictures queued to be shown at most (DXGI's own is 3): a refresh or two sooner */
@@ -103,7 +105,7 @@ static uint64_t qpc_ns(LARGE_INTEGER t)
     return (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
 }
 
-static void present_watch(const rr_frame *f)
+static void present_watch(uint64_t update, float between)
 {
     static int known;
     LARGE_INTEGER now;
@@ -122,8 +124,8 @@ static void present_watch(const rr_frame *f)
     QueryPerformanceCounter(&now);
     IDXGISwapChain1_GetLastPresentCount(swapchain, &id);
     present_ring[id % PRESENT_RING].id = id;
-    present_ring[id % PRESENT_RING].update = (unsigned long long)f->update;
-    present_ring[id % PRESENT_RING].between = f->between;
+    present_ring[id % PRESENT_RING].update = (unsigned long long)update;
+    present_ring[id % PRESENT_RING].between = between;
     present_ring[id % PRESENT_RING].handed = qpc_ns(now);
     if (SUCCEEDED(IDXGISwapChain1_GetFrameStatistics(swapchain, &st)) && st.PresentCount != present_logged) {
         UINT k = st.PresentCount % PRESENT_RING;
@@ -564,12 +566,11 @@ static void tex_make(Tex *t, DXGI_FORMAT f, int w, int h, int samples, UINT bind
     tex_make_layers(t, f, w, h, samples, 1, 1, 0, bind);
 }
 
-static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : COLOUR; }
+static DXGI_FORMAT format_of(int f) { return f == RR_R8U ? DXGI_FORMAT_R8_UINT : f == RR_R32U ? DXGI_FORMAT_R32_UINT : f == RR_RGBA16F ? LIGHT : f == RR_RGB10A2 ? PACKED : COLOUR; }
 /* the window of the frame being drawn is of floats (rr_window.h rr_glow), as is the target of a display
    shader's last program, the one
    program ever drawn into such a window, draws into */
 static int win_wide;
-static size_t read_block;               /* a picture shader's last program's uniforms for a read of the last frame */
 static DXGI_FORMAT window_format(void) { return win_wide ? LIGHT : COLOUR; }
 static int bytes_of(int f) { return f == RR_R8U ? 1 : 4; }
 
@@ -819,6 +820,7 @@ int rr_open(void)
 
 const char *rr_name(void) { return "d3d11"; }
 int rr_depth_own(void) { return 1; }      /* D32_FLOAT is a required depth-stencil format of feature level 11_0 */
+int rr_shifts(void) { return 1; }
 int rr_depth_float(void) { return 1; }    /* D32_FLOAT_S8X24_UINT: required as well */
 int rr_samples(void) { return pass_samples ? pass_samples : 4; }
 int rr_samples_at_most(int n)
@@ -1195,6 +1197,10 @@ static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps-
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
+    if (rr_not_now(ps, again && swapchain))
+        return 1;
+    if (ps->when == RR_READ)
+        return 0;
     return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
@@ -1235,6 +1241,9 @@ static void screen_fit(int k, int w, int h, int samples, int own)
    screens', the side targets' and the picture's do); one not drawn into is let
    go when long unused, or no longer the window's size, and reads of it read
    nothing */
+/* how many light targets a pass fills */
+static int lights_of(const rr_pass *ps) { return ps->layer + ps->more < RR_LIGHTS ? 1 + ps->more : 1; }
+
 static void targets_fit(const rr_frame *f, int w, int h, int window, int others, int again)
 {
     int k, pic = 0, used[SCREENS] = { 0 }, count[SCREENS] = { 0 }, own[SCREENS] = { 0 }, tw[SCREENS] = { 0 }, th[SCREENS] = { 0 };
@@ -1253,12 +1262,15 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
         } else if (t == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
-            Tex *l = &light[ps->layer];
-            if (!l->r || l->w != (int)ps->width || l->h != (int)ps->height) {
-                tex_make(l, LIGHT, (int)ps->width, (int)ps->height, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-                l->format = RR_RGBA16F;
+            int j;
+            for (j = (int)ps->layer; j < (int)ps->layer + lights_of(ps); j++) {
+                Tex *l = &light[j];
+                if (!l->r || l->w != (int)ps->width || l->h != (int)ps->height) {
+                    tex_make(l, rr_light_packs(f, ps) ? PACKED : LIGHT, (int)ps->width, (int)ps->height, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+                    l->format = rr_light_packs(f, ps) ? RR_RGB10A2 : RR_RGBA16F;
+                }
+                light_used[j] = frame_no;
             }
-            light_used[ps->layer] = frame_no;
         }
     }
     for (k = 0; k < RR_LIGHTS; k++)
@@ -1453,6 +1465,71 @@ static void ublocks_fit(size_t n)
     ublocks_cap = n * 2;
 }
 
+/* ---- the pass that every refresh has (rr_scan.h) ----
+   Direct3D 11 has one line of work for the GPU, and nothing in it goes ahead of what was sent before. So a frame is sent a pass at a
+   time while the beam is there, with no more than two waiting: a refresh is then behind little of it, however long the frame takes
+   (a Radeon RX 6950 XT with twice as much to draw as it has time for: done within 7 ms of being sent, always; behind a whole frame,
+   40). Both threads draw with the one context, a pass at a time (`turn`), and each sets all that it needs. While the beam is there a refresh
+   waits behind the one on screen, so that one that comes late is still in time. */
+#define SCAN_LATENCY 2
+#define PIECES 2                        /* a frame's passes sent and not finished, at the most */
+static CRITICAL_SECTION turn;
+static int turn_made;
+static volatile LONG scan_wants;        /* the beam's thread waits for its turn: it goes before the frame's next pass */
+static volatile LONG scan_drew;         /* it has had one: what the frame has set is gone */
+static volatile LONG scan_covered;      /* no display paces it: the window is covered, or gone */
+static int in_pieces;                   /* this frame is sent so */
+static ID3D11Query *piece[PIECES];
+static int piece_sent[PIECES];
+static unsigned piece_at;
+static struct { ID3D11ShaderResourceView *srv[1 + RR_SCAN_CMDS]; const Pipe *pipe; } scan_kept[RR_KEEPS];       /* what a picture's pass reads (round it, and its halves), held for as long as it may */
+static ID3D11RenderTargetView *scan_rtv;        /* the back buffer's */
+static ID3D11Buffer *scan_cb;
+
+static void turn_take(void) { EnterCriticalSection(&turn); }
+static void turn_give(void) { LeaveCriticalSection(&turn); }
+
+/* the turn given, and had again once the beam's thread has had one if it waits; what the frame's passes all need set again if so */
+static void turn_pass(void)
+{
+    turn_give();
+    while (InterlockedCompareExchange(&scan_wants, 0, 0))
+        SwitchToThread();
+    turn_take();
+    if (InterlockedExchange(&scan_drew, 0))
+        frame_state(0);
+}
+
+/* piece k finished */
+static void piece_wait(unsigned k)
+{
+    const uint64_t until = host_ticks_ns() + 10000000000ull;
+    HRESULT hr;
+    if (!piece_sent[k])
+        return;
+    while ((hr = ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)piece[k], NULL, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE) {
+        if (host_ticks_ns() > until)
+            lost("the GPU's work (none finished in 10 seconds)", ID3D11Device_GetDeviceRemovedReason(dev));
+        turn_give();
+        Sleep(0);
+        turn_take();
+    }
+    if (FAILED(hr) || FAILED(ID3D11Device_GetDeviceRemovedReason(dev)))
+        lost("the GPU's work", ID3D11Device_GetDeviceRemovedReason(dev));
+    piece_sent[k] = 0;
+}
+
+/* a pass of a frame that is sent in pieces: on its way, once there is room */
+static void piece_end(void)
+{
+    const unsigned k = piece_at++ % PIECES;
+    ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)piece[k]);
+    ID3D11DeviceContext_Flush(ctx);
+    piece_sent[k] = 1;
+    piece_wait(piece_at % PIECES);      /* the oldest */
+    turn_pass();
+}
+
 /* the frame's passes run: the textures' (not when `again`, a frame being run
    again for reading: they are what they were), the window's when `window`
    (resolved into wres) and the other screens' and the picture's when `others` */
@@ -1468,6 +1545,8 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
         UINT last_ref = 0x100;
         if (pass_out(ps, window, others, again))
             continue;
+        if (in_pieces)
+            piece_end();                /* the one before, and the frame's writes before the first */
         if (!pass_target(ps, ow, oh, wres != NULL, &kind, &tw, &th, &to)) {
             if (ps->count)
                 fprintf(stderr, "rr: d3d11: a pass into no target (%u, texture %u, layer %u) left out\n", ps->target, ps->texture, ps->layer);
@@ -1490,7 +1569,15 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
         } else {
             layer = to->array ? (int)ps->layer : 0;
             rt = to->rtv[layer * to->levels];
-            ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rt, NULL);
+            {
+                ID3D11RenderTargetView *rts[RR_LIGHTS_AT_ONCE] = { rt };
+                UINT n = 1;
+                for (; kind == KIND_LIGHT && n < (UINT)lights_of(ps); n++) {
+                    rts[n] = to[n].rtv[0];
+                    to[n].fresh[0] = 0;         /* wholly drawn */
+                }
+                ID3D11DeviceContext_OMSetRenderTargets(ctx, n, rts, NULL);
+            }
             /* kept, unless just made: then cleared */
             if (!ps->load || to->fresh[layer]) {
                 FLOAT clear[4];
@@ -1511,10 +1598,10 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
             int view = c->space == RR_SPACE_VIEW, k;
             if (!pl || !c->vertices || !c->instances)
                 continue;
-            vp.TopLeftX = view ? (FLOAT)vx : 0.0f;
-            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)ps->down;
+            vp.TopLeftX = view ? (FLOAT)vx : (FLOAT)c->aside;
+            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)c->down;
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
-            vp.Height = view ? (FLOAT)vh : (FLOAT)th;
+            vp.Height = view ? (FLOAT)vh : ps->tall ? (FLOAT)ps->tall : (FLOAT)th;
             vp.MinDepth = 0;
             vp.MaxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sr.left = sr.top = 0;
@@ -1531,6 +1618,10 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 sr.top = y0;
                 sr.right = x1;
                 sr.bottom = y1;
+            }
+            if (rr_twice(ps, c)) {
+                vp.Width *= 2;
+                vp.Height *= 2;
             }
             if (c->only[2]) {
                 int x0 = (int)sr.left, y0 = (int)sr.top, x1 = (int)sr.right, y1 = (int)sr.bottom;
@@ -1553,7 +1644,7 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
                 last_ref = c->ref;
             }
             views_bind(v);
-            uniform_bind(again && swapchain && rr_picture_shader_last(c->program) ? read_block : c->uniform);
+            uniform_bind(c->uniform);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
             ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
             ID3D11DeviceContext_DrawInstanced(ctx, c->vertices, c->instances, 0, 0);
@@ -1623,7 +1714,227 @@ static void run_passes(const rr_frame *f, int ow, int oh, float aspect, int wind
     ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
 }
 
+/* the swap chain's buffers of the window's size, and of floats or not: 1 if they are now */
+static int swapchain_fit(int w, int h, int wide)
+{
+    HRESULT hr;
+    if (w == sc_w && h == sc_h && wide == sc_wide)
+        return 1;
+    if (scan_rtv)
+        ID3D11RenderTargetView_Release(scan_rtv);
+    scan_rtv = NULL;
+    if (sc_img)
+        ID3D11Texture2D_Release(sc_img);
+    sc_img = NULL;
+    ID3D11DeviceContext_Flush(ctx);
+    hr = swapchain_size(w, h, wide);
+    if (removed(hr))
+        lost("IDXGISwapChain1_ResizeBuffers", hr);
+    /* the buffer again, made at the new size or kept at the old */
+    swapchain_buffer();
+    if (FAILED(hr)) {
+        fprintf(stderr, "rr: d3d11: the window's buffers could not be made %d x %d (0x%08lx)\n", w, h, (unsigned long)hr);
+        return 0;
+    }
+    sc_w = w;
+    sc_h = h;
+    return 1;
+}
+
+static void latency_set(UINT n)
+{
+    IDXGISwapChain2 *s2 = NULL;
+    if (sc_flags && SUCCEEDED(IDXGISwapChain1_QueryInterface(swapchain, &IID_IDXGISwapChain2, (void **)&s2))) {
+        IDXGISwapChain2_SetMaximumFrameLatency(s2, n);
+        IDXGISwapChain2_Release(s2);
+    }
+}
+
+static int scan_finished(uint64_t mark) { (void)mark; return 1; }       /* a frame is given once it is */
+
+/* one refresh drawn and handed on: 0 if there is nowhere to show it. With the turn */
+static int scan_refresh(rr_scan_picture *now, rr_scan_picture *was, float from, float till, int w, int h)
+{
+    static const rr_glow plain = { 0, 0, 1.0f, 1.0f, 0 };
+    const int k = (int)(now - rr_scan.keep), before = (int)(was - rr_scan.keep);
+    const Pipe *pl = scan_kept[k].pipe;
+    D3D11_VIEWPORT vp = { 0, 0, (FLOAT)w, (FLOAT)h, 0, 1 };
+    D3D11_RECT sr = { 0, 0, w, h };
+    HRESULT hr;
+    int d, i;
+    if (!swapchain_fit(w, h, now->glow.wide && !sc_no_wide) || !sc_img || !pl)
+        return 0;
+    if (!sc_wide)
+        now->glow = plain;              /* the window could not be made so */
+    if (!scan_rtv && FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)sc_img, NULL, &scan_rtv)))
+        return 0;
+    views_unbind();
+    ID3D11DeviceContext_VSSetSamplers(ctx, 2, SLOTS, samplers);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 2, SLOTS, samplers);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &scan_cb);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &scan_cb);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &scan_rtv, NULL);
+    ID3D11DeviceContext_ClearRenderTargetView(ctx, scan_rtv, now->clear);
+    ID3D11DeviceContext_VSSetShader(ctx, pl->vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, pl->ps, NULL, 0);
+    ID3D11DeviceContext_OMSetBlendState(ctx, pl->bs, NULL, 0xFFFFFFFFu);
+    ID3D11DeviceContext_RSSetState(ctx, pl->rs);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, pl->ds, 0);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
+    for (d = 0; d < now->count; d++) {
+        const rr_uniform u = rr_scan_uniform(now, d, w, h, 0, from, till);
+        ID3D11ShaderResourceView *v[SLOTS];
+        D3D11_MAPPED_SUBRESOURCE m;
+        for (i = 0; i < SLOTS; i++)
+            v[i] = (i >= 9 || i < 3 ? &none_colour : i >= 6 ? &none_array : &none_index)->srv;
+        if (scan_kept[k].srv[0])
+            v[0] = scan_kept[k].srv[0];
+        v[9] = scan_kept[before].srv[1 + d];
+        v[10] = scan_kept[k].srv[1 + d];
+        views_bind(v);
+        hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)scan_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+        if (FAILED(hr))
+            lost("a constant buffer's Map", hr);
+        memcpy(m.pData, &u, sizeof u);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)scan_cb, 0);
+        ID3D11DeviceContext_Draw(ctx, now->cmds[d].vertices, 0);
+    }
+    views_unbind();
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 0, NULL, NULL);
+    InterlockedExchange(&scan_drew, 1);
+    hr = IDXGISwapChain1_Present(swapchain, 1, 0);
+    if (removed(hr))
+        lost("IDXGISwapChain1_Present", hr);
+    rr_scan_shown(now, was);
+    if (FAILED(hr) || hr == DXGI_STATUS_OCCLUDED)
+        return 0;
+    present_watch(now->update, now->between);
+    return 1;
+}
+
+static void scan_thread(void *arg)
+{
+    (void)arg;
+    host_thread_interactive();
+    for (;;) {
+        rr_scan_picture *now = NULL, *was = NULL;
+        float from, till;
+        int w = 0, h = 0, shown = 0;
+        const int is = rr_scan_next(scan_finished, &now, &was, &from, &till);
+        if (!is)
+            return;
+        host_window_pixels(&w, &h);
+        if (w >= 1 && h >= 1) {
+            WaitForSingleObjectEx(sc_waitable, 1000, TRUE);
+            InterlockedExchange(&scan_wants, 1);
+            turn_take();
+            InterlockedExchange(&scan_wants, 0);
+            shown = scan_refresh(now, was, from, till, w, h);
+            turn_give();
+        }
+        InterlockedExchange(&scan_covered, !shown);
+        if (!shown)
+            host_sleep_ms(rr_scan_rest_ms());   /* no display paces it */
+    }
+}
+
+/* the swap chain is the render thread's again */
+static void scan_stop(void)
+{
+    if (!rr_scan_on())
+        return;
+    rr_scan_stop();
+    {   /* both have been shown: one waits again */
+        int n;
+        for (n = SC_LATENCY; n < SCAN_LATENCY; n++)
+            WaitForSingleObjectEx(sc_waitable, 100, TRUE);
+        latency_set(SC_LATENCY);
+    }
+}
+
+/* what a pass that is to be run at every refresh needs: 0, it cannot be */
+static int scan_start(void)
+{
+    D3D11_BUFFER_DESC b;
+    D3D11_QUERY_DESC q;
+    int k;
+    if (!sc_waitable)
+        return 0;                       /* Present would wait for the display itself, with the frame's thread behind it */
+    if (rr_scan_on())
+        return 1;
+    memset(&b, 0, sizeof b);
+    b.ByteWidth = 256;
+    b.Usage = D3D11_USAGE_DYNAMIC;
+    b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    b.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    memset(&q, 0, sizeof q);
+    q.Query = D3D11_QUERY_EVENT;
+    if (!scan_cb && FAILED(ID3D11Device_CreateBuffer(dev, &b, NULL, &scan_cb)))
+        return 0;
+    for (k = 0; k < PIECES; k++)
+        if (!piece[k] && FAILED(ID3D11Device_CreateQuery(dev, &q, &piece[k])))
+            return 0;
+    return 1;
+}
+
+static void scan_hold(ID3D11ShaderResourceView **at, ID3D11ShaderResourceView *v)
+{
+    if (v)
+        ID3D11ShaderResourceView_AddRef(v);
+    if (*at)
+        ID3D11ShaderResourceView_Release(*at);
+    *at = v;
+}
+
+/* a picture's pass for the beam's thread, its drawing finished */
+static void scan_give(const rr_frame *f, const rr_pass *ps, float aspect, rr_glow glow)
+{
+    const rr_cmd *c = &f->cmds[ps->first];
+    size_t i;
+    scan_hold(&scan_kept[ps->keep].srv[0], c->tex[0] ? slot_tex(c->tex[0], 0)->srv : NULL);
+    for (i = 0; i < ps->count; i++)
+        scan_hold(&scan_kept[ps->keep].srv[1 + i], slot_tex(c[i].tex[10], 10)->srv);
+    scan_kept[ps->keep].pipe = pipe_of(c, KIND_COLOUR, 1, 0);
+    if (!rr_scan_on())
+        latency_set(SCAN_LATENCY);
+    rr_scan_give(f, ps, aspect, glow, 0, scan_thread);
+}
+
+static int frame_draw(rr_frame *f, const rr_pass *beam);
 int rr_draw(rr_frame *f)
+{
+    const rr_pass *beam = swapchain ? rr_scan_pass(f) : NULL;
+    int paced;
+    if (!turn_made) {
+        InitializeCriticalSection(&turn);
+        turn_made = 1;
+    }
+    if (beam) {
+        int w = 0, h = 0;
+        host_window_pixels(&w, &h);
+        if (w < 1 || h < 1 || !scan_start())
+            beam = NULL;                /* minimised */
+    }
+    if (beam)
+        rr_scan_room(beam->keep);       /* the context keeps a refresh before what is sent after it */
+    else
+        scan_stop();
+    in_pieces = beam != NULL;
+    turn_take();
+    InterlockedExchange(&scan_drew, 0);
+    paced = frame_draw(f, beam);
+    turn_give();
+    in_pieces = 0;
+    if (beam)
+        paced = rr_scan_wait(beam->refreshes) * !InterlockedCompareExchange(&scan_covered, 0, 0);
+    return paced;
+}
+
+/* with the turn */
+static int frame_draw(rr_frame *f, const rr_pass *beam)
 {
     size_t i, p, mips;
     int ow = f->width, oh = f->height, paced = 0, show = 0, others, sink, window;
@@ -1659,34 +1970,17 @@ int rr_draw(rr_frame *f)
         int ww = 0, wh = 0;
         host_window_pixels(&ww, &wh);
         if (ww >= 1 && wh >= 1) {
-            show = 1;
-            if (sc_no_wide)
-                glow.wide = 0;
-            if (ww != sc_w || wh != sc_h || glow.wide != sc_wide) {
-                HRESULT hr;
-                if (sc_img)
-                    ID3D11Texture2D_Release(sc_img);
-                sc_img = NULL;
-                ID3D11DeviceContext_Flush(ctx);
-                hr = swapchain_size(ww, wh, glow.wide);
-                if (removed(hr))
-                    lost("IDXGISwapChain1_ResizeBuffers", hr);
-                /* the buffer again, made at the new size or kept at the old */
-                swapchain_buffer();
-                if (SUCCEEDED(hr)) {
-                    sc_w = ww;
-                    sc_h = wh;
-                } else {
-                    fprintf(stderr, "rr: d3d11: the window's buffers could not be made %d x %d (0x%08lx)\n", ww, wh, (unsigned long)hr);
-                    show = 0;
-                }
-            }
             ow = ww;
             oh = wh;
-            if (sc_waitable)
-                WaitForSingleObjectEx(sc_waitable, 1000, TRUE);     /* until the swap chain can take the picture */
-            if (!sc_img || sc_w != ww || sc_h != wh)
-                show = 0;
+            if (sc_no_wide)
+                glow.wide = 0;
+            if (!beam) {                /* else the window is its thread's */
+                show = swapchain_fit(ww, wh, glow.wide);
+                if (sc_waitable)
+                    WaitForSingleObjectEx(sc_waitable, 1000, TRUE);     /* until the swap chain can take the picture */
+                if (!sc_img || sc_w != ww || sc_h != wh)
+                    show = 0;
+            }
         } else if (last_w) {
             /* minimised: drawn as before, not shown */
             ow = last_w;
@@ -1703,15 +1997,12 @@ int rr_draw(rr_frame *f)
         ow = oh = 1;
 
     if (swapchain) {
-        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0, 0 };
+        const rr_glow none = { 0, 0, 1.0f, 1.0f, 0 };
         plain = none;                       /* read, the picture is what a plain window has */
-        if (!sc_wide) {
-            int scans = glow.scans;
+        if (beam ? !glow.wide : !sc_wide)
             glow = none;
-            glow.scans = scans;
-        }
     }
-    win_wide = sc_wide;
+    win_wide = beam ? glow.wide : sc_wide;
 
     /* everything this frame makes, made before anything reads a size */
     show = show && has_window(f);           /* a frame with no window pass shows nothing */
@@ -1722,7 +2013,7 @@ int rr_draw(rr_frame *f)
     else if (!sink && draw_tex.r)
         tex_free(&draw_tex);
     window = show || sink;
-    others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+    others = window || beam || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
     rr_lights_fit(f, aspect, ow, oh);
     targets_fit(f, ow, oh, window, others, 0);
     make_textures(f);
@@ -1751,15 +2042,11 @@ int rr_draw(rr_frame *f)
             u.f[0][0] = (float)tw;
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
-            u.f[0][3] = 0.0f;           /* the orientation code (rr.h): clip y up, not turned */
-            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+            u.f[0][3] = rr_twice(ps, &f->cmds[i]) ? 16.0f : 0.0f;   /* the orientation code (rr.h): clip y up, not turned */
+            rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, ps->when == RR_READ ? plain : glow);
+            if (swapchain)
+                rr_scan_still(&u, ps);
             memcpy(ublocks + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-            if (rr_picture_shader_last(f->cmds[i].program)) {
-                /* the frame's last block, past the mips': the same, for a read */
-                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
-                memcpy(ublocks + (f->nuniforms + mips) * 256, &u, sizeof u);
-                read_block = f->nuniforms + mips;
-            }
         }
     }
     mip_blocks_of(f, ow, oh);           /* at most `mips` */
@@ -1776,8 +2063,15 @@ int rr_draw(rr_frame *f)
             fprintf(stderr, "rr: d3d11: the picture could not be shown (0x%08lx)\n", (unsigned long)hr);
         else {
             paced = hr != DXGI_STATUS_OCCLUDED;     /* a covered window paces nothing: the loop asks once an update */
-            present_watch(f);
+            present_watch(f->update, f->between);
         }
+    }
+    if (beam) {                 /* all of it finished, and the beam's */
+        unsigned k;
+        piece_end();
+        for (k = 0; k < PIECES; k++)
+            piece_wait(k);
+        scan_give(f, beam, aspect, glow);
     }
     ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)done[done_at % INFLIGHT]);
     done_ended[done_at++ % INFLIGHT] = 1;
@@ -1811,6 +2105,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         int y, pic = has_picture(last_frame);
         /* the last frame's passes again (its words and uniforms are as it left them), the window's into a texture of the
            window's size; of an interlaced picture only the window's, the picture being that frame's */
+        turn_take();
         win_wide = 0;
         targets_fit(last_frame, last_w, last_h, 1, !pic, 1);
         memset(&img, 0, sizeof img);
@@ -1840,6 +2135,7 @@ int rr_read(uint32_t *argb, int *w, int *h)
         ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)staging, 0);
         ID3D11Texture2D_Release(staging);
         tex_free(&img);
+        turn_give();
     }
     return 1;
 }
@@ -1848,6 +2144,23 @@ void rr_close(void)
 {
     size_t i;
     int k;
+    rr_scan_close();
+    for (k = 0; k < RR_KEEPS; k++)
+        for (i = 0; i < 1 + RR_SCAN_CMDS; i++)
+            scan_hold(&scan_kept[k].srv[i], NULL);
+    memset(scan_kept, 0, sizeof scan_kept);
+    for (k = 0; k < PIECES; k++) {
+        if (piece[k])
+            ID3D11Query_Release(piece[k]);
+        piece[k] = NULL;
+        piece_sent[k] = 0;
+    }
+    if (scan_rtv)
+        ID3D11RenderTargetView_Release(scan_rtv);
+    scan_rtv = NULL;
+    if (scan_cb)
+        ID3D11Buffer_Release(scan_cb);
+    scan_cb = NULL;
     if (ctx) {
         ID3D11DeviceContext_ClearState(ctx);
         ID3D11DeviceContext_Flush(ctx);

@@ -120,7 +120,7 @@ void *host_window_handle(void);
 /* 1 when the renderer draws on a window, whether there now or not (Android's
    comes and goes with the app; one may be absent when the renderer opens) */
 int  host_windowed(void);
-/* the renderer's hold on the window, from any one thread at a time: take
+/* the renderer's hold on the window, from any thread, on iOS from two at once (rr_scan.h): take
    gives the window to draw into now (NULL: none, nothing is shown) and that
    window's size in pixels, read with it (w and h may be NULL), and keeps it
    as it is until give; give says which window the renderer still keeps
@@ -157,7 +157,8 @@ typedef struct {
 void host_display_light(host_light *l);
 /* the refreshes a second of the display the window is on now; 0 where it is not known, or changes with what is shown (any thread) */
 double host_display_hz(void);
-/* the refreshes a second that display is at now, as the system has it, never measured from the pictures; 0 not known (any thread) */
+/* the refreshes a second that display is at now, as the system has it, never measured from the pictures; 0 not known, or Android's, where a
+   beam at every refresh (rr_scan.h) has not been tried (any thread) */
 double host_display_rate(void);
 /* full screen: the window filling the display it is on, or a window.
    host_full_screen_switch: 1 when the window can be switched (the desktop

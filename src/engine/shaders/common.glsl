@@ -20,10 +20,14 @@ layout(binding = 12) uniform sampler2D taux;   /* and the main screen alone, for
    drawn into. u.f[0].w is the backend's code, a small whole number: bit 0, the
    API's clip y is down (else up); bits 1-2, quarter turns clockwise; bit 3,
    mirrored left to right first: a window-sized target the display is turned
-   from is drawn turned (the backend turns its viewport and scissors to match) */
-vec4 oriented(vec2 n, float depth)
+   from is drawn turned (the backend turns its viewport and scissors to match);
+   bit 4, the target is the first half of a viewport twice its size, both ways
+   (rr.h rr_twice). `n` is times `w`, the clip space's own */
+vec4 oriented(vec2 n, float depth, float w)
 {
     int code = int(u.f[0].w);
+    if ((code & 16) != 0)
+        n = 0.5 * n - 0.5 * w;
     if ((code & 8) != 0)
         n.x = -n.x;
     switch ((code >> 1) & 3) {
@@ -31,19 +35,19 @@ vec4 oriented(vec2 n, float depth)
     case 2: n = -n; break;
     case 3: n = vec2(n.y, -n.x); break;
     }
-    return vec4(n.x, (code & 1) != 0 ? n.y : -n.y, depth, 1.0);
+    return vec4(n.x, (code & 1) != 0 ? n.y : -n.y, depth, w);
 }
 
 /* u.f[1].xy: the units of the picture's space */
 vec4 clip_at(vec2 p, float depth)
 {
-    return oriented(p * (2.0 / u.f[1].xy) - 1.0, depth);
+    return oriented(p * (2.0 / u.f[1].xy) - 1.0, depth, 1.0);
 }
 
 /* a target pixel's position as window pixels, u.f[0].xy the target's size (unturned) */
 vec4 clip_at_target(vec2 p)
 {
-    return oriented(p * (2.0 / u.f[0].xy) - 1.0, 0.0);
+    return oriented(p * (2.0 / u.f[0].xy) - 1.0, 0.0, 1.0);
 }
 
 /* the corner of a quad that vertex i of 6 is: two triangles */
@@ -63,8 +67,11 @@ bool keep_to(inout vec2 p0, inout vec2 p1, vec4 r)
     return p0.x < p1.x && p0.y < p1.y;
 }
 
-int imod(int a, int m) { int r = a % m; return r < 0 ? r + m : r; }
-int fdiv(int a, int m) { return (a - imod(a, m)) / m; }
+/* a / m rounded down, and what is left of it. By floats: a GPU takes many times as long over a division of whole numbers, several of
+   which to a pixel were most of what a tile layer cost. The half keeps it exact for any a the shaders have (within a million either
+   way): the quotient is then never nearer to a whole number than half a part in m, far more than a float is out by */
+int fdiv(int a, int m) { return int(floor((float(a) + 0.5) / float(m))); }
+int imod(int a, int m) { return a - fdiv(a, m) * m; }
 
 /* Mode 7's plane at texel p, ti0 the plane (a square, its side a power of two), ti1 its tiles (`cols` a row,
    `tpp` texels a pixel): 0x100 where it is see-through. outside: 0 repeat,
@@ -156,9 +163,10 @@ uint tile_texel(uint t, int x, int y, int s, int cols)
 {
     /* a tile past the set's reads 0: one in the atlas's last row is never
        written (a new texture reads 0), one past it is not read */
-    if (int(t) / cols * s >= textureSize(ti0, 0).y)
+    int down = fdiv(int(t), cols);
+    if (down * s >= textureSize(ti0, 0).y)
         return 0u;
-    return texelFetch(ti0, ivec2(int(t) % cols * s + x, int(t) / cols * s + y), 0).r;
+    return texelFetch(ti0, ivec2((int(t) - down * cols) * s + x, down * s + y), 0).r;
 }
 
 /* Mode 7's per-line rounding at picture row `row`, in texels: the console

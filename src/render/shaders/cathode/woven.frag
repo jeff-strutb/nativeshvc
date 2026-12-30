@@ -21,10 +21,17 @@ void main()
     for (int way = -1; way <= 1 && many < 10.0; way += 2) {
         int along = 0, missed = 0;
         for (int k = 1; k <= 6 && missed < 3 && many < 10.0; k++) {
+            /* the five of this line that may go on with it, the straightest first: whether each is of any grid, all looked up at once, as nearly
+               everywhere none is */
+            vec4 e[5];
             missed++;
+            for (int j = 0; j < 5; j++)
+                e[j] = at_dot(p, ivec2(along + ((j & 1) == 0 ? j / 2 : -(j + 1) / 2), k * way));
+            if (max(max(e[0].a, e[1].a), max(e[2].a, max(e[3].a, e[4].a))) < 0.5)
+                continue;
             for (int j = 0; j < 5; j++) {
                 ivec2 by = ivec2(along + ((j & 1) == 0 ? j / 2 : -(j + 1) / 2), k * way);
-                if (of_pair(p, by, at_dot(p, by), here.rgb, other, step_)) {
+                if (e[j].a > 0.5 && of_pair(p, by, e[j], here.rgb, other, step_)) {
                     ivec2 at = clamp(p + by * ivec2(dot_, 1), ivec2(0), textureSize(waves, 0) - 1);
                     many += texelFetch(waves, at, 0).a;
                     along = by.x;

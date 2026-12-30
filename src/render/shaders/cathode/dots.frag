@@ -6,7 +6,7 @@ layout(binding = 3) uniform sampler2D waves;    /* the wave of every other dot a
 layout(binding = 4) uniform sampler2D sure;     /* how surely a dot of a grid is of a dither (woven.frag) */
 
 /* What each dot drives the guns with: nothing is enlarged and nothing is blurred. The beam's shape comes after
-   (gun.frag, screen.frag).
+   (gun.frag, beam.frag).
 
    All three guns pass about 8 MHz (3 dB), as a good set's do from its component sockets: a narrower band
    for colour, which composite video and S-Video have, would dull every small
@@ -87,6 +87,9 @@ vec4 woven(ivec2 p, vec4 here, vec4 beside[4])
         vec3 other = beside[k].rgb, d = here.rgb - other;
         float step_ = dot(d, d);
         if (step_ < 0.0000001)
+            continue;
+        /* one beside it of a colour that was tried already says nothing new */
+        if ((k > 0 && other == beside[0].rgb) || (k > 1 && other == beside[1].rgb) || (k > 2 && other == beside[2].rgb))
             continue;
         bvec4 unlike = bvec4(!alike(beside[0].rgb, here.rgb, step_), !alike(beside[1].rgb, here.rgb, step_), !alike(beside[2].rgb, here.rgb, step_), !alike(beside[3].rgb, here.rgb, step_));
         vec4 is_other = vec4(alike(beside[0].rgb, other, step_), alike(beside[1].rgb, other, step_), alike(beside[2].rgb, other, step_), alike(beside[3].rgb, other, step_));

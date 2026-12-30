@@ -37,23 +37,7 @@ float host_display_scale(void) { return atomic_load(&s_scale); }
 /* not asked of Android yet: never brighter than white */
 void host_display_light(host_light *l) { l->hdr = 0; l->headroom = l->white = 1; }
 double host_display_hz(void) { return 0; }
-static _Atomic double s_rate_hz;        /* host_display_rate */
-double host_display_rate(void) { return atomic_load(&s_rate_hz); }
-static void rate_changed(int64_t each_ns, void *data)
-{
-    (void)data;
-    atomic_store(&s_rate_hz, each_ns > 0 ? 1e9 / (double)each_ns : 0);
-}
-/* on the event thread, whose looper calls rate_changed at once and at every change (Android 11 on; before it, not known) */
-static void rate_watch(void)
-{
-    void *h = dlopen("libandroid.so", RTLD_NOW);
-    void *(*of)(void) = h ? (void *(*)(void))dlsym(h, "AChoreographer_getInstance") : NULL;
-    void (*watch)(void *, void (*)(int64_t, void *), void *) = h ? (void (*)(void *, void (*)(int64_t, void *), void *))dlsym(h, "AChoreographer_registerRefreshRateCallback") : NULL;
-    void *it = of && watch ? of() : NULL;
-    if (it)
-        watch(it, rate_changed, NULL);
-}
+double host_display_rate(void) { return 0; }
 /* the window, set and taken under w_lock: w_taken while the renderer draws a
    frame with it, w_kept the window the renderer keeps a surface on; w_gone a
    window that went while the renderer still kept a surface on it (it did not
@@ -690,7 +674,6 @@ void android_main(struct android_app *a)
     int started = 0;
     app = a;
     scale_read();
-    rate_watch();
     a->onAppCmd = on_cmd;
     a->onInputEvent = on_input;
     for (;;) {

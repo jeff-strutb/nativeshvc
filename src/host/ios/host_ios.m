@@ -482,7 +482,7 @@ static void sizes_read(int *pw, int *ph, float *tw, float *th)
     s_view.backgroundColor = [UIColor blackColor];
     s_layer = (CAMetalLayer *)s_view.layer;
     s_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    s_layer.framebufferOnly = NO;     /* the renderer's window pass resolves into the drawable's texture */
+    s_layer.framebufferOnly = YES;    /* drawn into and shown, never read: so the GPU can keep it compressed, and the display read less */
     s_layer.magnificationFilter = kCAFilterNearest;
     s_layer.opaque = YES;
     s_controls = [[PortTouch alloc] initWithFrame:CGRectZero];
@@ -562,7 +562,7 @@ static void sizes_read(int *pw, int *ph, float *tw, float *th)
 static _Atomic int s_active;
 static pthread_mutex_t s_pm = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_pc = PTHREAD_COND_INITIALIZER;
-static int s_parked, s_started, s_taken;    /* s_taken: the renderer is drawing a frame with the layer */
+static int s_parked, s_started, s_taken;    /* s_taken: how many of the renderer's threads are drawing with the layer */
 
 static void focus_event(int down)
 {
@@ -758,7 +758,7 @@ void *host_window_take(int *w, int *h)
     while (!atomic_load(&s_active))
         pthread_cond_wait(&s_pc, &s_pm);
     l = (__bridge void *)s_layer;
-    s_taken = 1;
+    s_taken++;
     pthread_mutex_unlock(&s_pm);
     host_metal_layer_fit(&a, &b);
     if (w)
@@ -773,7 +773,7 @@ void host_window_give(void *kept)
 {
     (void)kept;                         /* the layer is the view's for good: nothing to let go of it */
     pthread_mutex_lock(&s_pm);
-    s_taken = 0;
+    s_taken--;
     pthread_cond_broadcast(&s_pc);
     pthread_mutex_unlock(&s_pm);
 }

@@ -63,7 +63,7 @@ static int hs_inited;        /* the game's init has returned */
 static int hs_shown;         /* the system thread has shown the window, after init */
 static int hs_gone;          /* the render thread has ended: no picture sent is drawn after */
 static uint64_t hs_updates;  /* the game's updates so far */
-static int hs_paced;         /* a display paced the last picture shown */
+static int hs_paced;         /* the refreshes of the display that paced the last picture shown each is on it for; 0: none did */
 static rr_frame *hs_packet;
 
 static atomic_int quit_asked;
@@ -205,7 +205,7 @@ static void write_shot(void)
     fclose(f);
 }
 
-/* the picture drawn and shown: 1 if a display paced it */
+/* the picture drawn and shown; what rr_draw gives */
 static int show(rr_frame *p)
 {
     uint64_t t = host_ticks_ns();
@@ -553,7 +553,7 @@ static void run_live(void)
         asked = hs_want;
         steady = hs_paced;
         host_mutex_unlock(hs_lock);
-        steady = steady && pace_same(host_display_hz(), (double)hz);
+        steady = steady && pace_same(host_display_hz() / steady, (double)hz);
         now = game_ns();
         if (!paused) {
             if (now > DUE(updates) + MAX_BACKLOG_NS) {

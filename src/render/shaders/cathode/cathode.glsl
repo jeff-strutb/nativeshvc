@@ -17,13 +17,16 @@
  *                wider the harder it is driven, how tall that spot is, and
  *                the phosphor's last glow from the picture before
  *   glass.frag   light spread inside the faceplate, in steps
+ *   beam.frag    each line's light across it, and what the glass brings to
+ *                it, for each of the window's columns
  *   screen.frag  the lines, the slots and the glass (tube.glsl) at the window's
- *                own pixels, or, while the beam scans, one refresh's part of
- *   tube.frag    the same light, kept for all the refreshes of a crossing
+ *                own pixels; or, while the beam scans,
+ *   tube.frag    the same light, kept for all the refreshes of a crossing, and
+ *   scan.frag    one refresh's part of it
  *
- * All but those two work on the signal: their size is the raster's, the
+ * All but the last four work on the signal: their size is the raster's, the
  * dots' or the picture's shape's, never the window's, so the set is the same
- * set in any window. Only they draw at the window's pixels, and each of
+ * set in any window. Only those draw at the window's pixels, and each of
  * their patterns fades out as it nears what those pixels can hold.
  *
  * Lengths are in picture heights unless they say otherwise. The physical laws
@@ -36,8 +39,8 @@
  * Uniforms: f[1].xy the picture's units, f[1].z its scanlines; f[2].x
  * seconds since the picture before, f[2].y 1 when that one's phosphor is
  * there to read, f[2].z 1 for a supply without fault
- * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] the glass pass's own, and the beam's (gun.frag); f[5] this refresh's part of the
- * beam's crossing and f[6] what the window can show, on screen.frag and, f[6], tube.frag, and
+ * (RR_STEADY); f[4].x 1 for a scene of whole dots; f[3] a program's own (lines, glass, gun, scan.frag); f[5] this refresh's part
+ * of the beam's crossing (scan.frag) and f[6] what the window can show (beam, screen, tube, scan.frag), and
  * f[7] and i[6] the picture's place (rr_window.h rr_place). */
 /* a number that 16 bits are enough for: colours and shares of them. Only Metal's are that short (build.sh) */
 #ifdef HALVES
@@ -83,9 +86,7 @@ vec2 as_drawn(vec2 at, int code)
     return from.x * x + from.y * y + 0.5 * ((code & 2) != 0 ? size.yx : size);
 }
 
-/* a spot's standard deviation for each gun driven to `drive` (0 to 1). Space
-   charge widens it with current; the three share one supply and one focus
-   voltage, so each also gives a little when the others are driven. A well kept
+/* A spot's standard deviation, not driven, and how much more it has at the most (gun.frag). A well kept
    set's focus holds at its brightest: past the middle tones the spot hardly
    opens further, so white, too, has a gap between its lines, with four fifths
    of their light. It could not be deeper in a window with no light above its
@@ -93,18 +94,6 @@ vec2 as_drawn(vec2 at, int code)
    full colours would lose more than the fiftieth or so they do. */
 const float SPOT_LEAST = 0.00085;   /* 0.19 of a line of 224 */
 const float SPOT_GROWS = 0.00118;
-/* current to the power 0.92, near enough, at a third of the cost; and no more, soon after MOST */
-const float MOST = 0.50;
-vec3 opens(vec3 c)
-{
-    vec3 q = c * c / (MOST * MOST);
-    return c * (1.0305 + -0.0589 * c + 0.03069 / (c + 0.06)) * inversesqrt(sqrt(1.0 + q * q));
-}
-vec3 spot(vec3 drive)
-{
-    vec3 current = drive + 0.22 * max(vec3(luminance(drive)) - drive, 0.0);     /* wider for the others, never narrower */
-    return vec3(1.02, 0.97, 1.03) * (SPOT_LEAST + SPOT_GROWS * opens(clamp(current, 0.0, 1.2)));
-}
 
 /* The phosphor. Its glow, n, falls as dn/dt = -n/t - k n n: europium's
    red by the first term alone, the sulphide green and blue also by the second,
@@ -119,14 +108,10 @@ vec3 left_after(vec3 n, float seconds)
 }
 
 const float WIDE = 0.00048;             /* the video amplifiers' band, as a standard deviation along the line */
-/* How far two dots beside each other run together (gun.frag), a standard deviation along the line for each gun. The brighter the
+/* How far two dots beside each other run together (gun.frag), a standard deviation along the line for each gun: 0.0010 and up to
+   0.0006 more. The brighter the
    brighter of the two, the larger the spot and the further it reaches; it grows gently, and by nothing else, so that no edge
    looks unlike the one beside it. The light of the two is only moved, evenly, across their boundary. */
-vec3 melts(vec3 a, vec3 b)
-{
-    vec3 most = max(a, b);
-    return 0.0010 + 0.0006 * most / (most + 0.10);
-}
 
 /* The tube's high voltage. Its supply is regulated, but not at once: a picture suddenly brighter draws more current than it is
    ready for, and until it has made up for that the beam is slower: it bends further, so the raster grows, and it focuses worse,
@@ -146,7 +131,6 @@ float flares(vec3 e) { float c = clamp(max(e.r, max(e.g, e.b)), 0.0, 1.0); retur
 
 /* What of a point's light the glass puts elsewhere (glass.frag) */
 const vec3 NEAR = vec3(0.028, 0.0264, 0.0296), FAR = vec3(0.012, 0.0111, 0.0129);     /* no more, or the black in and round small writing turns grey */
-vec3 stays(vec3 e) { return e * (1.0 - NEAR - FAR - flares(e)); }      /* and what is left where the beam put it (gun.frag) */
 
 /* The trap (wave.frag, dots.frag, veil.frag): how far along the line it looks, a standard deviation: longer is narrower.
    A picture stretched wider is the same signal: it is as much wider on the screen. */

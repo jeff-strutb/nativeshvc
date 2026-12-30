@@ -25,6 +25,7 @@
 
 #include "rr.h"
 #include "rr_window.h"
+#include "rr_scan.h"
 #include "rr_msl.h"
 #include "host.h"
 #include "../../engine/shaders/programs.h"
@@ -175,12 +176,32 @@ int rr_open(void)
     return 1;
 }
 
+/* The beam's own (rr_scan.h): what its pictures' passes read, held for as long as they may, and the pipeline, for a plain window or
+   one of floats. It has a queue of its own: Metal gives none a priority, but Apple's GPUs take up a waiting command buffer between
+   two passes of another, and one in a second queue the soonest (an iPhone 15 Pro Max with twice as much to draw as it has time for: done
+   within 3 ms of being handed over, 99 in 100, and within 11 in the pictures' own queue). It shares no texture with what is being
+   drawn. Three drawables, always: a picture waits behind the one on screen. */
+static id<MTLCommandQueue> scan_queue;
+static _Atomic uint64_t scan_past;      /* the last refresh (rr_scan_shown) that the GPU has finished */
+static host_mutex *scan_lock;           /* with it, for the render thread to wait for one */
+static host_cond *scan_moved;
+static struct { id<MTLTexture> round, half[RR_SCAN_CMDS]; id<MTLRenderPipelineState> pipe; } scan_kept[RR_KEEPS];
+static id<MTLDepthStencilState> scan_ds;
+static _Atomic uint64_t gpu_past;       /* the last frame (frame_no) that the GPU has finished */
+
 static void spares_let_go(uint64_t before);
 void rr_close(void)
 {
     int k;
     if (!inflight)
         return;
+    rr_scan_close();
+    for (k = 0; k < RR_KEEPS; k++)
+        scan_kept[k].round = scan_kept[k].half[0] = scan_kept[k].half[1] = nil, scan_kept[k].pipe = nil;
+    scan_ds = nil;
+    scan_queue = nil;
+    atomic_store(&gpu_past, 0);
+    atomic_store(&scan_past, 0);
     for (k = 0; k < FRAMES; k++)
         dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
     for (k = 0; k < MAX_TEXTURES; k++) {
@@ -226,6 +247,7 @@ void rr_close(void)
 
 const char *rr_name(void) { return "metal"; }
 int rr_depth_own(void) { return 1; }      /* Depth32Float is the frame's depth already */
+int rr_shifts(void) { return 1; }
 int rr_depth_float(void) { return 1; }    /* Depth32Float_Stencil8 */
 int rr_samples(void) { return pass_samples ? pass_samples : 4; }
 int rr_samples_at_most(int n)
@@ -407,6 +429,7 @@ static MTLPixelFormat kind_format(int kind)
    picture shader's last program, the one
    program ever drawn into such a window */
 static int win_wide;
+static MTLPixelFormat light_format(int packs) { return packs ? MTLPixelFormatRGB10A2Unorm : MTLPixelFormatRGBA16Float; }
 static MTLPixelFormat window_format(void) { return win_wide ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm; }
 
 /* blending, where the target can blend: an integer target never does */
@@ -420,13 +443,15 @@ static void blend_of(MTLRenderPipelineColorAttachmentDescriptor *a, int blend, i
 }
 
 /* a pipeline of these stages, for a target of `format`; nil with what is wrong in err */
-static id<MTLRenderPipelineState> pipe_make(id<MTLDevice> on, id<MTLFunction> vs, id<MTLFunction> fs, int blend, int kind, int samples, MTLPixelFormat format, NSError **err)
+static id<MTLRenderPipelineState> pipe_make(id<MTLDevice> on, id<MTLFunction> vs, id<MTLFunction> fs, int blend, int kind, int samples, MTLPixelFormat format, int colours, NSError **err)
 {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = vs;
     d.fragmentFunction = fs;
-    d.colorAttachments[0].pixelFormat = format;
-    blend_of(d.colorAttachments[0], blend, kind);
+    for (int k = 0; k < colours; k++) {
+        d.colorAttachments[(NSUInteger)k].pixelFormat = format;
+        blend_of(d.colorAttachments[(NSUInteger)k], blend, kind);
+    }
     if (kind == KIND_SCREEN) {
         d.depthAttachmentPixelFormat = DEPTH_FORMAT;
         d.stencilAttachmentPixelFormat = DEPTH_FORMAT;
@@ -444,9 +469,9 @@ static void pipes_ready(uint32_t shader)
 {
     static const struct { uint8_t program, blend, kind; } others[] = {
         { P_FILL, RR_BLEND_NOCOLOUR, KIND_SCREEN }, { P_PLANE, RR_BLEND_REPLACE, KIND_INDEX }, { P_TINT, RR_BLEND_REPLACE, KIND_COLOUR },
-        { P_OVERLAY, RR_BLEND_OVER, KIND_SCREEN }, { P_IMAGE_DOTS, RR_BLEND_REPLACE, KIND_SCREEN }, { RR_PEEL, RR_BLEND_NOCOLOUR, KIND_SCREEN },
+        { P_OVERLAY, RR_BLEND_OVER, KIND_SCREEN }, { P_IMAGE_DOTS, RR_BLEND_REPLACE, KIND_SCREEN }, { P_IMAGE_CELLS, RR_BLEND_REPLACE, KIND_SCREEN }, { RR_PEEL, RR_BLEND_NOCOLOUR, KIND_SCREEN },
         { RR_MIPS, RR_BLEND_REPLACE, KIND_COLOUR }, { RR_MIPS_LAYER, RR_BLEND_REPLACE, KIND_COLOUR } };
-    typedef struct { __unsafe_unretained id<MTLFunction> vs, fs; int blend, kind, samples; MTLPixelFormat format; } Want;
+    typedef struct { __unsafe_unretained id<MTLFunction> vs, fs; int blend, kind, samples; MTLPixelFormat format; int colours; } Want;
     Want want[2 * RR_PROGRAMS + 2 * sizeof others / sizeof *others];
     NSMutableArray *all = [NSMutableArray new];     /* each: its stages, and the rest in numbers */
     id<MTLDevice> on = dev;
@@ -462,12 +487,12 @@ static void pipes_ready(uint32_t shader)
         }
         for (k = 0; k < RR_PROGRAMS; k++) {
             const int light = rr_picture_shader_program(k) && k != RR_PEEL && !rr_picture_shader_last(k);
-            if (k == P_PLANE || k == P_TINT || k == P_OVERLAY || k == RR_PEEL || (k >= RR_SHOW && k <= P_IMAGE_DOTS))
+            if (k == P_PLANE || k == P_TINT || k == P_OVERLAY || k == RR_PEEL || k == P_IMAGE_CELLS || (k >= RR_SHOW && k <= P_IMAGE_DOTS))
                 continue;
             if (!light && !(rr_picture_shader_last(k) && samples > 1))
                 want[n++] = (Want){ vfn[k], ffn[k], RR_BLEND_REPLACE, KIND_SCREEN, samples, MTLPixelFormatBGRA8Unorm };
             if (samples > 1 && (light || rr_picture_shader_last(k)))        /* each once: a light target's, and the window's of floats */
-                want[n++] = (Want){ vfn[k], ffn[k], RR_BLEND_REPLACE, light ? KIND_LIGHT : KIND_SCREEN, 1, MTLPixelFormatRGBA16Float };
+                want[n++] = (Want){ vfn[k], ffn[k], RR_BLEND_REPLACE, light ? KIND_LIGHT : KIND_SCREEN, 1, light ? light_format(rr_picture_shader_packs(k)) : MTLPixelFormatRGBA16Float, light ? rr_picture_shader_fills(k) : 1 };
         }
         for (i = 0; i < (int)(sizeof others / sizeof *others); i++)
             if (others[i].kind == KIND_SCREEN || !few)
@@ -475,14 +500,14 @@ static void pipes_ready(uint32_t shader)
     }
     for (i = 0; i < n; i++)
         if (want[i].vs && want[i].fs)
-            [all addObject:@[ want[i].vs, want[i].fs, @(want[i].blend), @(want[i].kind), @(want[i].samples), @(want[i].format) ]];
+            [all addObject:@[ want[i].vs, want[i].fs, @(want[i].blend), @(want[i].kind), @(want[i].samples), @(want[i].format), @(want[i].colours > 1 ? want[i].colours : 1) ]];
     if (!ready_queue)
         ready_queue = dispatch_queue_create("rr.pipelines", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     for (NSArray *a in all)
         dispatch_async(ready_queue, ^{
             @autoreleasepool {
                 /* one that cannot be made says so when it is drawn with */
-                (void)pipe_make(on, a[0], a[1], [a[2] intValue], [a[3] intValue], [a[4] intValue], (MTLPixelFormat)[a[5] unsignedIntegerValue], NULL);
+                (void)pipe_make(on, a[0], a[1], [a[2] intValue], [a[3] intValue], [a[4] intValue], (MTLPixelFormat)[a[5] unsignedIntegerValue], [a[6] intValue], NULL);
             }
         });
 }
@@ -500,7 +525,7 @@ static id<MTLRenderPipelineState> pipe_of(const rr_cmd *c, int kind, int samples
         return found == [NSNull null] ? nil : found;
     p = nil;
     if (fs) {
-        p = pipe_make(dev, vfn[c->program], fs, c->blend, kind, samples, glows ? window_format() : kind_format(kind), &err);
+        p = pipe_make(dev, vfn[c->program], fs, c->blend, kind, samples, glows ? window_format() : kind == KIND_LIGHT ? light_format(rr_picture_shader_packs(c->program)) : kind_format(kind), kind == KIND_LIGHT ? rr_picture_shader_fills(c->program) : 1, &err);
         if (!p)
             fprintf(stderr, "rr: metal: pipeline %u: %s\n", c->program, [[err description] UTF8String]);
     } else {
@@ -580,7 +605,7 @@ static id<MTLTexture> slot_texture(int32_t t, int slot)
         r = tex[t];
     if (r) {
         int array = r.textureType == MTLTextureType2DArray;
-        int integer = r.pixelFormat != MTLPixelFormatBGRA8Unorm && r.pixelFormat != MTLPixelFormatRGBA16Float;
+        int integer = r.pixelFormat == MTLPixelFormatR8Uint || r.pixelFormat == MTLPixelFormatR32Uint;
         if (slot < 3 || slot >= 9 ? !array && !integer : slot < 6 ? !array && integer : array && !integer)
             return r;
         if (said != frame_no) {
@@ -608,6 +633,10 @@ static int sized(const rr_pass *ps) { return ps->target == RR_TARGET_SIDE && ps-
    without `window`, the others' without `others` */
 static int pass_out(const rr_pass *ps, int window, int others, int again)
 {
+    if (rr_not_now(ps, again && windowed) || (windowed && ps->refreshes > 1))        /* the last, the beam's thread's */
+        return 1;
+    if (ps->when == RR_READ)
+        return 0;
     return ps->target == RR_TARGET_TEXTURE || ps->target == RR_TARGET_LIGHT || sized(ps) ? again : ps->target == RR_TARGET_WINDOW ? !window : !others;
 }
 
@@ -640,10 +669,12 @@ static void targets_fit(const rr_frame *f, int w, int h, int window, int others,
         } else if (t == RR_TARGET_PICTURE) {
             pic = 1;
         } else if (t == RR_TARGET_LIGHT && ps->layer < RR_LIGHTS && ps->width && ps->height) {
-            id<MTLTexture> was = light[ps->layer];
-            light[ps->layer] = target(was, MTLPixelFormatRGBA16Float, (int)ps->width, (int)ps->height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, 0);
-            light_fresh[ps->layer] |= light[ps->layer] != was;
-            light_used[ps->layer] = frame_no;
+            for (k = (int)ps->layer; k <= (int)(ps->layer + ps->more) && k < RR_LIGHTS; k++) {
+                id<MTLTexture> was = light[k];
+                light[k] = target(was, light_format(rr_light_packs(f, ps)), (int)ps->width, (int)ps->height, 1, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, 0);
+                light_fresh[k] |= light[k] != was;
+                light_used[k] = frame_no;
+            }
         }
     }
     for (k = 0; k < RR_LIGHTS; k++)
@@ -799,6 +830,12 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             } else if (ps->target == RR_TARGET_LIGHT) {
                 fresh = light_fresh[ps->layer];
                 light_fresh[ps->layer] = 0;
+                for (k = 1; k <= ps->more && ps->layer + (uint32_t)k < RR_LIGHTS; k++) {
+                    rp.colorAttachments[(NSUInteger)k].texture = light[ps->layer + (uint32_t)k];
+                    rp.colorAttachments[(NSUInteger)k].loadAction = MTLLoadActionDontCare;       /* wholly drawn */
+                    rp.colorAttachments[(NSUInteger)k].storeAction = MTLStoreActionStore;
+                    light_fresh[ps->layer + (uint32_t)k] = 0;
+                }
             } else {
                 fresh = picture_fresh;
                 picture_fresh = 0;
@@ -814,7 +851,6 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
         e = [cb renderCommandEncoderWithDescriptor:rp];
         for (i = ps->first; i < ps->first + ps->count; i++) {
             const rr_cmd *c = &f->cmds[i];
-            size_t block = again && windowed && rr_picture_shader_last(c->program) ? f->nuniforms : c->uniform;    /* read, it is not wide, nor is there a beam: each of its draws is all of it */
             id<MTLRenderPipelineState> pl = pipe_of(c, kind, kind == KIND_SCREEN ? pass_n(ps) : 1);
             MTLViewport vp;
             MTLScissorRect scr = { 0, 0, (NSUInteger)tw, (NSUInteger)th };
@@ -835,7 +871,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             }
             {
                 double far = c->depth_max > 0.0f ? (double)c->depth_max : 1.0;
-                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ 0, ps->down, tw, th, 0, far };
+                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ c->aside, c->down, tw, ps->tall ? ps->tall : (uint32_t)th, 0, far };
             }
             [e setViewport:vp];
             if (c->scissor) {
@@ -854,8 +890,8 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
                 scr = (MTLScissorRect){ (NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0) };
             }
             [e setScissorRect:scr];
-            [e setVertexBuffer:ubuf offset:(NSUInteger)block * 256 atIndex:0];
-            [e setFragmentBuffer:ubuf offset:(NSUInteger)block * 256 atIndex:0];
+            [e setVertexBuffer:ubuf offset:(NSUInteger)c->uniform * 256 atIndex:0];
+            [e setFragmentBuffer:ubuf offset:(NSUInteger)c->uniform * 256 atIndex:0];
             [e setVertexBuffer:dbuf offset:0 atIndex:1];
             [e setFragmentBuffer:dbuf offset:0 atIndex:1];
             for (k = 0; k < RR_TEX_SLOTS; k++) {
@@ -914,6 +950,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
    time of the newest one it showed, and how many shown in a row it did not (a covered window: nothing on screen) */
 static _Atomic uint64_t presented_ns;
 static _Atomic unsigned unseen;
+static _Atomic unsigned handed_on, seen_to;             /* the pictures handed to the display, and those it has shown or let go */
 #define UNSEEN_UNPACED 3                /* so many not seen in a row: the pictures are not paced by the display */
 
 /* The layer's drawables. On macOS two, one picture waiting behind the one on screen (CAMetalLayer's own is 3). On iOS
@@ -957,12 +994,11 @@ static NSUInteger drawables_now(void)
 static NSUInteger drawables_now(void) { return DRAWABLES; }
 #endif
 
-static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
+static void present_watch(id<CAMetalDrawable> dr, uint64_t update, double between)
 {
     static int known;
     uint64_t handed = host_ticks_ns();
-    unsigned long long u = (unsigned long long)f->update;
-    double between = f->between;
+    unsigned long long u = (unsigned long long)update;
     FILE *log;
 
     if (!known) {
@@ -976,9 +1012,12 @@ static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
 #if TARGET_OS_SIMULATOR
     (void)dr, (void)handed, (void)u, (void)between, (void)log, (void)presented_ns;     /* its Metal does not say when a picture was shown */
 #else
+    atomic_fetch_add(&handed_on, 1);
     [dr addPresentedHandler:^(id<MTLDrawable> d) {
         CFTimeInterval at = d.presentedTime;
         uint64_t ns = 0;
+
+        atomic_fetch_add(&seen_to, 1);
 
         if (at > 0) {
             /* the handler's clock (the media time) put in the host's: their difference now */
@@ -996,13 +1035,168 @@ static void present_watch(id<CAMetalDrawable> dr, const rr_frame *f)
 #endif
 }
 
+/* ---- the pass that every refresh has (rr_scan.h) ---- */
+
+static int scan_finished(uint64_t mark) { return atomic_load(&gpu_past) >= mark; }
+
+/* one refresh drawn into `to` */
+static void scan_encode(id<MTLCommandBuffer> cb, id<MTLTexture> to, id<MTLTexture> depth, const rr_scan_picture *now, const rr_scan_picture *was,
+                        float from, float till)
+{
+    const int k = (int)(now - rr_scan.keep), before = (int)(was - rr_scan.keep);
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    id<MTLRenderCommandEncoder> e;
+    int d, i;
+    rp.colorAttachments[0].texture = to;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(now->clear[0], now->clear[1], now->clear[2], now->clear[3]);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.depthAttachment.texture = rp.stencilAttachment.texture = depth;
+    rp.depthAttachment.loadAction = rp.stencilAttachment.loadAction = MTLLoadActionDontCare;
+    rp.depthAttachment.storeAction = rp.stencilAttachment.storeAction = MTLStoreActionDontCare;
+    e = [cb renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:scan_kept[k].pipe];
+    [e setDepthStencilState:scan_ds];
+    for (i = 0; i < RR_TEX_SLOTS; i++) {
+        [e setVertexTexture:slot_texture(0, i) atIndex:(NSUInteger)(2 + i)];
+        [e setFragmentTexture:slot_texture(0, i) atIndex:(NSUInteger)(2 + i)];
+        [e setVertexSamplerState:sampler atIndex:(NSUInteger)(2 + i)];
+        [e setFragmentSamplerState:sampler atIndex:(NSUInteger)(2 + i)];
+    }
+    if (scan_kept[k].round)
+        [e setFragmentTexture:scan_kept[k].round atIndex:2];
+    for (d = 0; d < now->count; d++) {
+        rr_uniform u = rr_scan_uniform(now, d, (int)to.width, (int)to.height, 0, from, till);
+        [e setVertexBytes:&u length:sizeof u atIndex:0];
+        [e setFragmentBytes:&u length:sizeof u atIndex:0];
+        [e setVertexBytes:&u length:16 atIndex:1];          /* the frame's words: it reads none */
+        [e setFragmentBytes:&u length:16 atIndex:1];
+        [e setFragmentTexture:scan_kept[before].half[d] ? scan_kept[before].half[d] : scan_kept[k].half[d] atIndex:11];
+        [e setFragmentTexture:scan_kept[k].half[d] atIndex:12];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:now->cmds[d].vertices];
+    }
+    [e endEncoding];
+}
+
+static void scan_thread(void *arg)
+{
+    id<MTLTexture> depth = nil;
+    (void)arg;
+    host_thread_interactive();
+    for (;;)
+        @autoreleasepool {
+            rr_scan_picture *now, *was;
+            float from, till;
+            CAMetalLayer *ml;
+            id<CAMetalDrawable> dr = nil;
+            const int is = rr_scan_next(scan_finished, &now, &was, &from, &till);
+            if (!is)
+                return;
+            if (is < 0) {
+                host_sleep_ms(1);           /* the first is being drawn */
+                continue;
+            }
+            ml = (__bridge CAMetalLayer *)host_window_take(NULL, NULL);
+            if (ml) {
+                MTLPixelFormat format = now->glow.wide ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+                host_metal_layer_wide(now->glow.wide);
+                if (ml.maximumDrawableCount != 3)
+                    ml.maximumDrawableCount = 3;
+                dr = [ml nextDrawable];
+                if (dr && dr.texture.pixelFormat != format)
+                    dr = nil;
+            }
+            if (dr) {
+                id<MTLTexture> to = dr.texture;
+                id<MTLCommandBuffer> cb = [scan_queue commandBuffer];
+                if (!depth || depth.width != to.width || depth.height != to.height) {
+                    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:DEPTH_FORMAT width:to.width height:to.height mipmapped:NO];
+                    td.usage = MTLTextureUsageRenderTarget;
+                    td.storageMode = MTLStorageModePrivate;
+                    if (memoryless) {
+                        if (@available(macOS 11.0, iOS 10.0, *))
+                            td.storageMode = MTLStorageModeMemoryless;
+                    }
+                    depth = [dev newTextureWithDescriptor:td];
+                }
+                scan_encode(cb, to, depth, now, was, from, till);
+                present_watch(dr, now->update, now->between);
+                {
+                    const uint64_t no = rr_scan_shown(now, was);
+                    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+                        (void)b;
+                        host_mutex_lock(scan_lock);
+                        atomic_store(&scan_past, no);
+                        host_cond_broadcast(scan_moved);
+                        host_mutex_unlock(scan_lock);
+                    }];
+                }
+                [cb presentDrawable:dr];
+                [cb commit];
+            }
+            host_window_give(NULL);
+            if (!dr || atomic_load(&unseen) >= UNSEEN_UNPACED)
+                host_sleep_ms(rr_scan_rest_ms());           /* no display paces it */
+        }
+}
+
+/* the targets of a pass free to be drawn into: neither shown, nor read by a refresh the GPU is still at */
+static void scan_room(int keep)
+{
+    const uint64_t last = rr_scan_room(keep);
+    if (atomic_load(&scan_past) >= last)
+        return;
+    host_mutex_lock(scan_lock);
+    while (atomic_load(&scan_past) < last)
+        host_cond_wait(scan_moved, scan_lock, HOST_WAIT_FOREVER);
+    host_mutex_unlock(scan_lock);
+}
+
+/* a picture's pass for the beam's thread, its drawing in this frame */
+static void scan_give(const rr_frame *f, const rr_pass *ps, float aspect, rr_glow glow)
+{
+    const rr_cmd *c = &f->cmds[ps->first];
+    size_t i;
+    scan_kept[ps->keep].round = c->tex[0] ? slot_texture(c->tex[0], 0) : nil;
+    for (i = 0; i < ps->count; i++)
+        scan_kept[ps->keep].half[i] = slot_texture(c[i].tex[10], 10);
+    scan_kept[ps->keep].pipe = pipe_of(c, KIND_SCREEN, 1);
+    scan_ds = ds_of(c, KIND_SCREEN, 0);
+    if (!scan_queue)
+        scan_queue = [dev newCommandQueue];
+    if (!scan_lock) {
+        scan_lock = host_mutex_new();
+        scan_moved = host_cond_new();
+    }
+    if (scan_kept[ps->keep].pipe)
+        rr_scan_give(f, ps, aspect, glow, frame_no, scan_thread);
+}
+
+/* The beam ends, and its last refresh, a whole one, is on the screen: a layer made plain or wide lets go of what waits to be shown,
+   and part of a crossing would stay there until the next picture */
+#define SCAN_END_MS 100                 /* not waited for longer: nothing is shown */
+static void scan_stop(void)
+{
+    int ms;
+    if (!rr_scan_on())
+        return;
+    rr_scan_stop();
+    for (ms = 0; ms < SCAN_END_MS && atomic_load(&seen_to) != atomic_load(&handed_on) && atomic_load(&unseen) < UNSEEN_UNPACED; ms++)
+        host_sleep_ms(1);
+}
+
 int rr_draw(rr_frame *f)
 {
     int paced = 0;
+    const rr_pass *beam = windowed ? rr_scan_pass(f) : NULL;
+    if (beam)
+        scan_room(beam->keep);
+    else
+        scan_stop();                /* the layer is this thread's again */
     @autoreleasepool {
         /* the layer, held until the frame is committed (iOS lets none be drawn while the app is away) */
         CAMetalLayer *ml = windowed ? (__bridge CAMetalLayer *)host_window_take(NULL, NULL) : nil;
-        if (ml && ml.maximumDrawableCount != drawables_now())
+        if (ml && !beam && ml.maximumDrawableCount != drawables_now())
             ml.maximumDrawableCount = drawables_now();
         id<CAMetalDrawable> dr = nil;
         id<MTLCommandBuffer> cb;
@@ -1019,7 +1213,8 @@ int rr_draw(rr_frame *f)
         cb = [queue commandBuffer];
         {
             dispatch_semaphore_t s = inflight;
-            [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; dispatch_semaphore_signal(s); }];
+            const uint64_t no = frame_no;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { (void)b; atomic_store(&gpu_past, no); dispatch_semaphore_signal(s); }];
         }
         apply_texops(f, cb, &sbufs[slot]);
         for (i = 0; i < f->nshaders; i++) {
@@ -1053,11 +1248,12 @@ int rr_draw(rr_frame *f)
         f->nshaders = 0;
         glow = plain = rr_glow_of(f, windowed, 0);
         if (windowed)                   /* read, the picture is what a plain window has */
-            plain = (rr_glow){ 0, 0, 1.0f, 1.0f, 0, 0 };
+            plain = (rr_glow){ 0, 0, 1.0f, 1.0f, 0 };
         win_wide = ml != nil && glow.wide;
         if (ml) {
             host_metal_layer_fit(&ow, &oh);
-            host_metal_layer_wide(win_wide);
+            if (!beam)
+                host_metal_layer_wide(win_wide);
         }
         if (ow < 1 || oh < 1) {
             if (windowed) {
@@ -1076,17 +1272,21 @@ int rr_draw(rr_frame *f)
             }
             ml = nil;
         }
+        if (beam && !ml) {
+            rr_scan_stop();
+            beam = NULL;
+        }
         if (ow < 1 || oh < 1)
             ow = oh = 1;
         /* the window's passes run only where a drawable of this size can be had */
-        show = ml && CGSizeEqualToSize([ml drawableSize], CGSizeMake(ow, oh));
+        show = ml && !beam && CGSizeEqualToSize([ml drawableSize], CGSizeMake(ow, oh));
         /* with no window at all and RR_DRAW, the window's pass runs into a texture kept for it, never read or shown */
         if (draw_all && !windowed && has_window(f))
             draw_tex = target(draw_tex, MTLPixelFormatBGRA8Unorm, ow, oh, 1, MTLTextureUsageRenderTarget, 0);
         else
             draw_tex = nil;
         window = show || draw_tex != nil;
-        others = window || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
+        others = window || beam || has_picture(f);      /* an interlaced picture builds up: its passes but the window's always run */
         rr_lights_fit(f, aspect, ow, oh);
         targets_fit(f, ow, oh, window, others, 0);
         last_w = ow;
@@ -1117,12 +1317,8 @@ int rr_draw(rr_frame *f)
                 u.f[0][1] = (float)th;
                 u.f[0][2] = (float)samples;
                 u.f[0][3] = 0.0f;               /* the orientation code (rr.h): clip y up, not turned */
-                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, glow);
+                rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, ps->when == RR_READ ? plain : glow);
                 memcpy((char *)[ubuf contents] + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
-                if (rr_picture_shader_last(f->cmds[i].program)) {
-                    rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, plain);
-                    memcpy((char *)[ubuf contents] + f->nuniforms * 256, &u, sizeof u);
-                }
             }
         }
 
@@ -1144,15 +1340,19 @@ int rr_draw(rr_frame *f)
                     }];
             }
 #endif
-            present_watch(dr, f);
+            present_watch(dr, f->update, f->between);
             [cb presentDrawable:dr];
             /* paced by the display, but not while it shows none of them (the loop then asks once an update) */
             paced = atomic_load(&unseen) < UNSEEN_UNPACED;
         }
         [cb commit];
+        if (beam)
+            scan_give(f, beam, aspect, glow);
         if (windowed)
             host_window_give(NULL);     /* the layer is the host's for good: nothing kept on it */
     }
+    if (beam && rr_scan_on())
+        paced = atomic_load(&unseen) < UNSEEN_UNPACED ? rr_scan_wait(beam->refreshes) : 0;
     return paced;
 }
 

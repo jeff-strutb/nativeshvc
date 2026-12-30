@@ -105,9 +105,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RR_SIDES 28             /* the most side targets a frame draws into */
-#define RR_LIGHTS 21            /* the most light targets a frame draws into */
-#define RR_PROGRAMS 36          /* programs compiled into the backend */
+#define RR_SIDES 31             /* the most side targets a frame draws into */
+#define RR_LIGHTS 36            /* the most light targets a frame draws into */
+#define RR_PROGRAMS 39          /* programs compiled into the backend */
 #define RR_CLIP_PROGRAM 17      /* the engine's instanced mesh program (programs.h P_LIST_MESH): its vertex stage writes clip distances, which a Vulkan device without shaderClipDistance lacks: it is then left out and its draws skipped */
 #define RR_SHOW 19              /* a texture copied a pixel for a pixel (binding 2, the target's size; i[0].y mirrored, then i[0].x quarter turns clockwise: the engine sets neither, the backend does where it gives an interlaced picture back unturned) */
 #define RR_MIPS 20              /* a level made from the one before (binding 2): each texel the mean of four, rounded half up in the shader, the same on every GPU */
@@ -118,7 +118,7 @@
 #define RR_CATHODE_VIDEO 24     /* the set's trap, for a scene with anything finer than the picture's dots */
 #define RR_CATHODE_GUN 25       /* the beam along each line: the light that lands and how tall its spot is, and what the phosphor still holds */
 #define RR_CATHODE_GLASS 26     /* light spread in the faceplate, in steps */
-#define RR_CATHODE_SCREEN 27    /* the lines, the slots and the glass at the window's own pixels */
+#define RR_CATHODE_SCREEN 27    /* the lines, the slots and the glass in the window, at its own pixels */
 #define RR_PEEL 28              /* no shader's own: the dots that show one layer, marked for the scene to be drawn again without it there */
 #define RR_CATHODE_VEIL 29      /* a layer's cover of every other dot evened out over what lies behind it */
 #define RR_CATHODE_DOTS 30      /* the set's trap, a texel a dot, or three where edges lie between dots */
@@ -127,15 +127,24 @@
 #define RR_CATHODE_LAID 33      /* what lies over the scene, put on it */
 #define RR_CATHODE_WOVEN 34     /* how much of a dither each of the grid's dots is in */
 #define RR_CATHODE_TUBE 35      /* the tube's light at the window's own pixels, kept for the refreshes the beam crosses the screen in */
+#define RR_CATHODE_BEAM 36      /* the light each line gives the window's pixels, a texel for all of a line's in one of its columns */
+#define RR_CATHODE_SCAN 37      /* RR_CATHODE_TUBE's light in the window, as much of it as the beam has lit in one refresh */
 /* what a backend has to know of them, and all it does: whether a program is one of a picture shader's, whose draws it gives the
-   picture's place in the window (rr_window.h rr_place), and whether it is the last of one, which draws the window, and is given
-   what that can show */
-static inline int rr_picture_shader_program(int program) { return program >= RR_CATHODE_LINES && program <= RR_CATHODE_TUBE; }
-static inline int rr_picture_shader_last(int program) { return program == RR_CATHODE_SCREEN; }
+   picture's place in the window (rr_window.h rr_place), and whether it is the last of one, which draws the window; that, and what works out
+   the light it shows, are given what the window can show */
+static inline int rr_picture_shader_program(int program) { return program >= RR_CATHODE_LINES && program <= RR_CATHODE_SCAN; }
+static inline int rr_picture_shader_last(int program) { return program == RR_CATHODE_SCREEN || program == RR_CATHODE_SCAN; }
+static inline int rr_picture_shader_lit(int program) { return rr_picture_shader_last(program) || program == RR_CATHODE_TUBE || program == RR_CATHODE_BEAM; }
+static inline int rr_picture_shader_packs(int program) { return program == RR_CATHODE_TUBE; }     /* its light target has 10 bits a channel, 0 to 1, and not the others' 16-bit floats */
+static inline int rr_picture_shader_fills(int program) { return program == RR_CATHODE_BEAM ? 3 : program == RR_CATHODE_GUN ? 2 : 1; }  /* the light targets it draws at once (rr_pass.more) */
+#define RR_KEEPS 4              /* the sets of targets a pass run at every refresh has to read from (rr_pass.keep) */
+#define RR_SCAN_FROM_HZ 119.0   /* the display is at 120 or more (119.88 is a television's), or no pass is run at every refresh */
+#define RR_LIGHTS_AT_ONCE 3     /* the most light targets one pass fills */
+enum { RR_ALWAYS, RR_SHOWN, RR_READ };  /* rr_pass.when */
 #define RR_TEX_SLOTS 11         /* bindings 2, 3, 4: colour textures; 5, 6, 7: integer textures; 8, 9, 10: colour arrays; 11, 12: colour textures */
 
 /* texture formats */
-enum { RR_R8U, RR_R32U, RR_BGRA8, RR_RGBA16F };        /* the last a light target's alone, never a texture op's */
+enum { RR_R8U, RR_R32U, RR_BGRA8, RR_RGBA16F, RR_RGB10A2 };        /* the last two a light target's alone, never a texture op's */
 #define RR_TEX_TARGET 1         /* a texture drawn into */
 #define RR_TEX_MIPS 2           /* with every smaller level, down to 1 x 1 (colour only) */
 #define RR_TEX_ARRAY 4          /* an array of layers (colour only) */
@@ -182,7 +191,7 @@ enum { RR_SPACE_VIEW, RR_SPACE_TARGET, RR_SPACE_RASTER };
    number: bit 0 set if the API's clip y is down (else up), bits 1-2 the
    quarter turns clockwise and bit 3 the mirroring, left to right first, that
    a window-sized target is drawn with where the display is turned from the
-   picture (common.glsl oriented); the rest is the program's. A texture
+   picture, and bit 4 rr_twice (common.glsl oriented); the rest is the program's. A texture
    target is never turned. A window-sized target's own size is the turned
    one: width and height in f[0] are the picture's orientation's, which
    normalise the units, and the backend turns the draw's viewport and
@@ -207,8 +216,10 @@ typedef struct rr_cmd {
     uint32_t uniform;           /* its block in the frame's */
     int32_t tex[RR_TEX_SLOTS];  /* the frame's textures, or RR_TEX_EXTRA*; 0 none */
     uint32_t vertices, instances;
-    uint16_t only[4];           /* kept to this rectangle of the target's pixels (x0, y0, x1, y1) as well, in a side target with a
-                                   size of its own; all 0: everywhere */
+    uint16_t only[4];           /* kept to this rectangle of the target's pixels (x0, y0, x1, y1) as well, in a light target or a side target
+                                   with a size of its own; all 0: everywhere */
+    float aside, down;          /* in RR_SPACE_TARGET, moved right and down this many pixels: by part of one, what lies at its pixels' middles
+                                   moves the other way */
     float depth_max;            /* (6.21) the depth clip z 1 is put at, as a viewport's far depth (its near 0): the draw's depths
                                    scaled by it after clipping, bias and its steps with them; 0 is 1. A power of two keeps
                                    every float depth exact, their order as the draw gave it */
@@ -228,11 +239,30 @@ typedef struct rr_pass {
                                    draws have no edges to smooth, and a backend may draw them with one (Metal does), else 0 */
     uint32_t width, height;     /* RR_TARGET_SIDE's size of its own, not turned; 0: the window's. RR_TARGET_LIGHT's size; width 0: the picture's in the
                                    window, a texel a pixel, not turned, or with a height one of so many equal parts of it, rounded up (rr_window.h rr_lights_fit) */
+    uint32_t rows;              /* with RR_TARGET_LIGHT's width 0: not that height but this many rows; 0 not */
+    uint8_t more;               /* RR_TARGET_LIGHT's: how many of the light targets after `layer`, at most RR_LIGHTS_AT_ONCE - 1, its draws fill as well,
+                                   each with the program's next result */
+    uint8_t when;               /* RR_SHOWN: not run when a game reads the picture of a window, which is steady and has no light above its white
+                                   (rr_window.h rr_glow); RR_READ: run only then, in that one's place. With no window a read is as shown */
     uint8_t round;              /* RR_TARGET_SIDE's: what is seen only round the picture, where it does not fill the window. Not drawn where it does */
-    float down;                 /* its draws in RR_SPACE_TARGET moved down this much of a pixel: what lies at its rows' middles moves up */
+    uint8_t refreshes, keep;    /* RR_TARGET_WINDOW's, refreshes over 1: the pass is run again at each refresh of the display, by itself, whatever
+                                   becomes of the frames after it (rr_scan.h), for as many of them as `refreshes` for each frame: a crossing.
+                                   Each time, its draws' f[5].x and .y are the part of the crossing that refresh lasts, and binding 11 is what
+                                   the pass of the frame shown before had for binding 12. Draws of a triangle pair at most, without depth or a
+                                   scissor. The light and side targets it reads are the set `keep`'s, of RR_KEEPS: no frame may draw into them
+                                   but one whose own such pass has the same `keep`, and it waits until they are no longer shown. rr_draw
+                                   returns once a crossing begins. With no window it is run once, as it is */
+    uint32_t tall;              /* the height its draws in RR_SPACE_TARGET have there, in pixels; 0: the target's. It then holds some of them, one
+                                   below another (rr_cmd.down) */
     float clear[4];             /* the colour it is cleared to */
     size_t first, count;        /* its draws */
 } rr_pass;
+
+/* Whether a draw is given a viewport twice the target's size (bit 4 of f[0].w), so that its far edges are nowhere near what is drawn:
+   a pass's whose draws are moved by part of a pixel. A Radeon keeps to the whole pixels of a viewport, in every API of Windows, and
+   one that ends within the last pixel would leave that out. Its scissor is then what keeps it to its place. All the draws of one
+   uniform block are given the same */
+static inline int rr_twice(const rr_pass *ps, const rr_cmd *c) { return ps->tall && c->space == RR_SPACE_TARGET; }
 
 /* a texture made (or made again, its contents lost) or written: a write's
    texels are rows of w texels, tightly packed, at `at` in the upload bytes */
@@ -271,6 +301,9 @@ typedef struct rr_frame {
     float between;
 } rr_frame;
 
+/* whether a light target's pass is of a program whose light is packed (rr_picture_shader_packs) */
+static inline int rr_light_packs(const rr_frame *f, const rr_pass *ps) { return ps->count && rr_picture_shader_packs(f->cmds[ps->first].program); }
+
 /* the samples a pixel of the window, frame and extra targets have: 4 where the
    device has them for the formats the screens use, else fewer (8 doubled the
    bandwidth of every window-sized target on a GPU that keeps its samples in
@@ -287,6 +320,7 @@ int  rr_depth_float(void);
    Direct3D 12 and 11 always (their frame depth is, or must be able to be, that format); a Vulkan device may lack it. Fixed
    when the renderer opens */
 int  rr_depth_own(void);
+int  rr_shifts(void);            /* rr_cmd.aside and .down are kept to a 256th of a pixel (a Vulkan device may keep less) */
 /* the file extension of this backend's compiled shaders */
 const char *rr_shader_ext(void);
 /* the extension of a shader's source, which the backend compiles itself where no compiled one is found; NULL none
@@ -295,7 +329,8 @@ const char *rr_shader_ext_source(void);
 int  rr_open(void);             /* 0 when it cannot run here */
 void rr_close(void);
 const char *rr_name(void);
-/* runs the frame and shows it; 1 if a display paced it, 0 if nothing waited */
+/* runs the frame and shows it; the refreshes of the display each frame is on it for if that paced it (1, or rr_pass.refreshes), 0 if
+   nothing waited */
 int  rr_draw(rr_frame *f);
 /* the window went or came between frames (host_window_watch): anything kept
    on a window that went let go now, not at the next frame */

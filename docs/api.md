@@ -268,10 +268,12 @@ Each point gives exactly the light it would have had, in one burst no brighter t
 
 - It takes a whole number of refreshes to a crossing, because a fraction would pulse: 2 at 120, 144 and 165 Hz, and 4 at 240. A game under 50 updates a second has each picture drawn more than once.
 - If the display is at 120 Hz or more, the beam is on. If it's under that, it's off. It changes with the very next picture, and nothing else decides: the engine never watches how the game is running. HDR works the same way, on when the display offers it and off when it doesn't.
-- The rate is the one the system gives for the display. On an iPhone or iPad that's the rate it's running at right now, so Low Power Mode, which holds it to 60, turns the beam off. Android 11 and later say when it changes, and before that the beam is off. On a Mac with ProMotion it's the most the display can do. Linux needs RandR (`libXrandr`), and without it the beam is off.
-- The first two refreshes of a crossing share the work. The first one draws the scene and the top half of the tube's light, and the second one draws the bottom half. That way no refresh takes much longer than the others, because a late one is a flash.
+- The beam doesn't wait for the game. It runs on its own thread, at every refresh, from the last picture the GPU finished. If a picture is late, the one before it gets another whole crossing. You'd see something move a moment late, but the light stays the same, so a slow game can't make it flash. To make room, the screen has one more picture waiting than it would without the beam, which is one refresh of extra lag.
+- iPhones and iPads with a 120 Hz screen have it. Android doesn't yet, because I haven't tested it there. Everything else in Cathode is the same.
+- The rate is the one the system gives for the display. On a Mac with ProMotion it's the most the display can do. Linux needs RandR (`libXrandr`), and without it the beam is off.
+- The beam goes ahead of the game's own drawing on the GPU. Direct3D 12 has a queue for work that comes first, and on Metal it has a queue to itself. Direct3D 11 and Vulkan have no such thing, so there each picture is sent a pass at a time, with at most two waiting. The beam is never behind more than that.
 - A game that draws in between its updates with `between` shows one of those pictures for each crossing.
-- A 60 Hz tube flickers a little, and so does this. A refresh the machine misses shows as a flash. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
+- A 60 Hz tube flickers a little, and so does this. If the system itself misses a refresh, the beam carries on from where it was, so nothing goes unlit. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
 - `nshvc_picture_read` gives the steady picture. While the beam is crossing, that's the picture the crossing began with.
 
 **What's documented and what's estimated.** The forms are documented physics: a spot that's close to Gaussian and grows with beam current, light trapped in the faceplate, and red (europium) phosphor that decays slower than the sulfide green and blue. The numbers are estimates for a large, well kept consumer slot-mask set, tuned by eye and by the checks below. None of them was measured from a TV, Toshiba's or anyone's. How much stronger the mask is in HDR is an estimate too, and I haven't judged it on an HDR display yet.
@@ -1140,7 +1142,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.1.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.2.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1155,6 +1157,18 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.42.2: Cathode's beam no longer depends on how fast the game draws. It has its own thread and shows every refresh of a 120 Hz
+  or faster display from the last finished picture, so a late picture isn't a flash any more. That needs one more refresh of lag. It works
+  that way on Metal, Direct3D 11, Direct3D 12 and Vulkan, and it's off on Android until I've tested it there. If the display
+  drops under 120 Hz the beam goes off with the next refresh.
+  Cathode also takes a lot less work for the same picture everywhere. Each line's light is now worked out once
+  for each column of the window instead of at every pixel, and a scene with anything between dots is drawn at the size it needs instead of a larger one.
+  With Cathode off, a picture whose layers move by parts of a dot takes a lot less work too. Most of the pixels in a dot
+  are the same, so each part of a dot that differs is drawn once and the window is filled from those, and finding a tile no longer
+  uses slow whole-number division. On my Mac, Chrono Trigger's world map went from 2 ms of GPU time to a quarter of one, and the
+  pixels are identical.
+  Sprites between scanlines are placed exactly now, where they used to be placed to a sixth of a line. With the beam's light
+  added up, colors are within a step or two of 255 of where they were, and five at the very most. No API change.
 - 6.42.1: Every GPU draws a picture the same way: nothing asks whose it is any more. A tile layer is a rectangle for each
   stretch of tiles that show, in place of an instance for every tile: a world map of 95,000 vertices takes about 2,000. A picture
   of tiles and sprites that lies between dots is drawn once at a whole number of pixels to a dot, one sample each, and enlarged,

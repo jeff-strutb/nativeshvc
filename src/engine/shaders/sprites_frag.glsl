@@ -45,15 +45,15 @@ void main()
 #ifdef POW2
             uint col = uint(q.x >> ls), row = uint(q.y >> ls);
 #else
-            uint col = uint(q.x / s), row = uint(q.y / s);
+            uint col = uint(fdiv(q.x, s)), row = uint(fdiv(q.y, s));
 #endif
             uint t = (tile & 0xFF00u) | (((tile & 0xF0u) + row * 16u) & 0xF0u) | (((tile & 0xFFu) + col) & 0x0Fu);
 #ifdef POW2
             int tx = int(t) & (cols - 1), ty = int(t) >> lc;
             int px = q.x & (s - 1), py = q.y & (s - 1);
 #else
-            int tx = int(t) % cols, ty = int(t) / cols;
-            int px = q.x % s, py = q.y % s;
+            int ty = fdiv(int(t), cols), tx = int(t) - ty * cols;
+            int px = q.x - int(col) * s, py = q.y - int(row) * s;
 #endif
 #ifdef SOLID
             uint c = texelFetch(ti0, ivec2(tx * s + px, ty * s + py), 0).r;

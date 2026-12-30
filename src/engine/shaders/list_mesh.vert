@@ -51,9 +51,7 @@ void main()
        near itself, and the stored depth near / Z has float's steps at their finest where Z is large. Without one, the
        picture's slice (z0 to z1, swapped for NEAR_1) */
     float z01 = u.f[6].w - u.f[6].z, zc = (u.f[6].z + z01 * da) * Z - z01 * db;
-    vec4 g = oriented(pz * (2.0 / u.f[1].xy) - vec2(Z), zc);
-    g.w = Z;
-    gl_Position = g;
+    gl_Position = oriented(pz * (2.0 / u.f[1].xy) - vec2(Z), zc, Z);
     gl_ClipDistance[0] = Z - near;
     gl_ClipDistance[1] = dz;
     gl_ClipDistance[2] = (dmax - da) * Z + db;

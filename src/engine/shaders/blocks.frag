@@ -47,8 +47,8 @@ uvec3 texel(vec2 b0)
             ly = imod(ly, mh * th);
         } else if (lx < 0 || ly < 0 || lx >= mw * tw || ly >= mh * th)
             return uvec3(0u);
-        uint e = texelFetch(ti1, ivec2(lx / tw, ly / th), 0).r;
-        int px = lx % tw, py = ly % th;
+        uint e = texelFetch(ti1, ivec2(fdiv(lx, tw), fdiv(ly, th)), 0).r;
+        int px = imod(lx, tw), py = imod(ly, th);
         if (((e >> 20) & 1u) != 0u)
             px = tw - 1 - px;
         if (((e >> 21) & 1u) != 0u)

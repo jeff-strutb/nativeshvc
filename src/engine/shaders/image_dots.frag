@@ -14,6 +14,14 @@ void main()
     ivec2 k, last = u.i[0].xy - 1;
     vec2 w;
     sharp(v_t, k, w);
+    if (u.i[7].y > 0 && u.i[0].z > 0) {
+        /* a texel for each of a dot's few stretches along the line (i[0].z: how many, f[5]: where they end), one picture of them below
+           another, from row i[0].w */
+        float in_ = fract(v_t.x + 0.0004);
+        k = clamp(k, ivec2(0), last);
+        o = texelFetch(tc0, ivec2(k.x, k.y + u.i[0].w + u.i[0].y * (int(in_ >= u.f[5].x) + int(in_ >= u.f[5].y) + int(in_ >= u.f[5].z))), 0);
+        return;
+    }
     if ((w.x == 0.0 || w.x == 1.0) && (w.y == 0.0 || w.y == 1.0)) {
         o = texelFetch(tc0, clamp(k - 1 + ivec2(w), ivec2(0), last), 0);
         if (u.i[7].y == 0)
