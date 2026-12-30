@@ -25,20 +25,23 @@ vec2 row_step(vec2 p)
     return dot(up, up) <= dot(down, down) ? up : down;
 }
 
-/* the plane's texel `cell` seen by weight wt of the pixel, added to acc as the layer draws it (premultiplied:
-   rgb * wt, wt): nothing where see-through, as the kind (i[6].x: 1 BG1, 2 and 3 BG2's priorities) says */
-void add_texel(inout vec4 acc, ivec2 cell, float wt)
+/* the plane's texel `cell` as the layer draws it, its colour and 1: all 0 where see-through, as the kind (i[6].x: 1 BG1, 2 and 3
+   BG2's priorities) says. It gives the colour back, and the loop that asks adds it up: with the sum handed in to be added to
+   (inout), an Adreno 740 lost every second texel of the loop, and the ground had a dark grid along its texels' edges */
+vec4 texel_seen(ivec2 cell)
 {
     int kind = u.i[6].x, prow = u.i[2].w;
     uint p = m7_texel(cell, u.i[6].y, 0, u.i[6].z);
-    if (p == 0x100u)
-        return;
-    if (kind == 1) {
-        if (p != 0u)
-            acc += vec4((u.i[3].z != 0 ? direct(p, 0u) : palette(p, prow)) * wt, wt);
-    } else if ((p & 0x7Fu) != 0u && (p >> 7) == uint(kind - 2)) {
-        acc += vec4(palette(p & 0x7Fu, prow) * wt, wt);
+    vec4 c = vec4(0.0);
+    if (p != 0x100u) {
+        if (kind == 1) {
+            if (p != 0u)
+                c = vec4(u.i[3].z != 0 ? direct(p, 0u) : palette(p, prow), 1.0);
+        } else if ((p & 0x7Fu) != 0u && (p >> 7) == uint(kind - 2)) {
+            c = vec4(palette(p & 0x7Fu, prow), 1.0);
+        }
     }
+    return c;
 }
 
 /* The footprint: a parallelogram of centre t and edges dx and dy, in some texture's texels, and the share of its area in each
@@ -134,16 +137,14 @@ vec4 magnified(vec2 t, vec2 dx, vec2 dy)
     vec4 acc = vec4(0.0);
     float total = 0.0;
     footprint(t, dx, dy);
-    if (foot_area == 0.0) {
-        add_texel(acc, foot_from, 1.0);
-        return acc;
-    }
+    if (foot_area == 0.0)
+        return texel_seen(foot_from);
     for (int cj = 0; cj < foot_n.y; cj++)
         for (int ci = 0; ci < foot_n.x; ci++) {
             float wt = foot_part(ivec2(ci, cj));
             if (wt > 1e-7) {
                 total += wt;
-                add_texel(acc, foot_from + ivec2(ci, cj), wt);
+                acc += texel_seen(foot_from + ivec2(ci, cj)) * wt;
             }
         }
     return total > 0.0 ? acc / total : acc;
