@@ -1140,7 +1140,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.0.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.42.1.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1155,6 +1155,10 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.42.1: Every GPU draws a picture the same way: nothing asks whose it is any more. A tile layer is a rectangle for each
+  stretch of tiles that show, in place of an instance for every tile: a world map of 95,000 vertices takes about 2,000. A picture
+  of tiles and sprites that lies between dots is drawn once at a whole number of pixels to a dot, one sample each, and enlarged,
+  in place of twice at the window's size with four. Its places are within a pixel of the window of where they were. No API change.
 - 6.42.0: Adds `nshvc_image_between`. Fixes Cathode's beam flickering on a phone when pictures came late. A few sprites between
   dots no longer have the whole picture drawn finely, only the area they're in. An all-black picture is worked out like any other,
   so a fade doesn't slow the GPU down. Metal reuses its targets and makes its pipelines ahead of time. The beam is on when the

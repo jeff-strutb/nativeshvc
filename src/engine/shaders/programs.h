@@ -5,8 +5,8 @@
 #define ENGINE_PROGRAMS_H
 
 #define P_FILL 0        /* rectangles of one colour */
-#define P_TILES 1       /* a tile layer's mixed tiles (some texels 0): an instance a tile's 8 x 8 texels */
-#define P_BLOCKS 2      /* a layer under mosaic: an instance a block of one texel */
+#define P_TILES 1       /* a tile layer's stretches of tiles with some texels 0: a rectangle each, the tiles found by the fragment stage */
+#define P_BLOCKS 2      /* a layer under mosaic: its rectangle, the blocks found by the fragment stage */
 #define P_MODE7 3       /* Mode 7's plane, textured through its matrix */
 #define P_SPRITES 4     /* sprites: an instance each */
 #define P_IMAGE 5       /* an image as a layer */
@@ -17,7 +17,7 @@
 #define P_TINT 10       /* Mode 7's plane (or its tile 0) in colour, with its smaller levels */
 #define P_OVERLAY 11    /* an overlay in window pixels */
 #define P_PLACED 12     /* a draw list drawn into a side target, placed where its layer is */
-#define P_TILES_SOLID 13 /* a tile layer's solid tiles (no texel 0): tiles.vert, a fragment stage that rejects nothing */
+#define P_TILES_SOLID 13 /* a tile layer's stretches of solid tiles (no texel 0): tiles.vert, a fragment stage that rejects nothing */
 #define P_SPRITES_SOLID 14 /* sprites all of whose tiles are solid: sprites.vert, a fragment stage that rejects nothing */
 #define P_SPRITES_P2 15 /* sprites from a tile set whose texels a side and tiles a row are powers of two: shifts for the divisions */
 #define P_SPRITES_SOLID_P2 16 /* both */

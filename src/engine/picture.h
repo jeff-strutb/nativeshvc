@@ -25,6 +25,7 @@ extern eng_tiles eng_tiles_of[ENG_OBJECTS];
 extern eng_map eng_maps_of[ENG_OBJECTS];
 extern eng_image eng_images_of[ENG_OBJECTS];
 extern uint32_t eng_ntiles, eng_nmaps, eng_nimages;
+const uint32_t *eng_map_entries(uint32_t id);    /* a map's entries as its texture has them, a row after the other */
 
 /* a draw list: filled by the game or by a job given it */
 typedef struct {

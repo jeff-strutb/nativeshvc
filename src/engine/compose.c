@@ -2,15 +2,16 @@
  * (rr.h), at the window's resolution. Each capability a game calls becomes
  * geometry and GPU state:
  *
- *   tile layers   an instance for each 8 x 8 texels of a tile the screen
- *                 shows, placed by scroll, its map entry read by the vertex
- *                 stage, which also reads the tile's class (kept when the game
- *                 writes the tile: blank, solid or mixed) and keeps only the
- *                 instances a draw is for: one draw for the solid tiles
- *                 (tiles_solid, whose fragment stage rejects nothing, so the
- *                 GPU skips what they hide), one for the mixed (tiles), none
- *                 for the blank; offset-per-tile moves each column's
- *   mosaic        an instance for each block, of the one texel it shows (blocks)
+ *   tile layers   a rectangle for each stretch of tiles of one class (kept
+ *                 when the game writes the tile: blank, solid or mixed) and
+ *                 priority the screen shows, found in the map here; the
+ *                 fragment stage finds each pixel's tile. The solid ones
+ *                 (tiles_solid) reject nothing, so the GPU skips what they
+ *                 hide; the mixed (tiles); blank ones are not drawn. A layer
+ *                 whose columns move on their own (offset-per-tile), or of
+ *                 very many stretches, is drawn whole, once a priority
+ *   mosaic        a rectangle for each priority, each block of the one texel
+ *                 it shows (blocks)
  *   Mode 7        a quad textured through the matrix (mode7), from a plane drawn
  *                 into a texture from its map and tiles when they change
  *                 (plane); where it is smaller than its texels, the plane in
@@ -54,6 +55,7 @@
  * mixed (common.glsl, and the samples at geometry's edges). Nothing of a layer
  * is worked out per pixel but the texels the pixel shows. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -860,25 +862,71 @@ static void tile_fields(rr_uniform *u, rr_cmd *d, const eng_state *s, int n)
 
 static int floordiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
 
-/* each tile set's classes in this frame's words, once (as a list's vertices are): two bits a tile, 16 a word */
-static uint32_t cls_at[ENG_OBJECTS];
-static uint8_t cls_put[ENG_OBJECTS];
-
-static uint32_t class_words(uint32_t set)
+/* What of a tile layer a rectangle shows: the stretches of tiles along each row that are of one class and one priority, a stretch
+   joined to the one above it that is as wide and alike. Blank tiles are in none, so nothing is drawn where a layer is empty, and
+   a solid stretch rejects nothing, so the GPU skips what it hides. Kept by priority and class: [0] solid, [1] mixed. 0: they are
+   more than STRETCHES_MOST, and the layer is better drawn whole */
+#define STRETCHES_MOST 512
+#define STRETCH_COLS 2048
+typedef struct { uint16_t c0, r0, c1, r1; } Stretch;
+static Stretch stretches[2][2][STRETCHES_MOST];
+static int nstretches[2][2];
+static uint16_t stretch_at[2][2][STRETCH_COLS];     /* the last stretch that starts at a column */
+static int stretches_find(const nshvc_layer *a, const rr_uniform *u, int c0, int r0, int cols, int rows)
 {
-    const eng_tiles *t = &eng_tiles_of[set];
-    size_t n = (t->count + 15) / 16;
-    if (!cls_put[set]) {
-        cls_at[set] = words(n);
-        memcpy(&F->data[cls_at[set]], t->cls, n * 4);
-        cls_put[set] = 1;
+    const eng_tiles *t = &eng_tiles_of[a->tiles.id];
+    const uint32_t *map = eng_map_entries(a->map.id);
+    int mw = u->i[1][0], mh = u->i[1][1], tw = u->i[1][2] / 8, th = u->i[1][3] / 8, wrap = u->i[2][2], r, c, n = 0;
+    memset(nstretches, 0, sizeof nstretches);
+    if (!map || cols > STRETCH_COLS || rows > 0xFFFF)
+        return 0;
+    for (r = 0; r < rows; r++) {
+        int from = 0, was = -1;
+        int ty = floordiv(r0 + r, th), sy = r0 + r - ty * th;
+        if (wrap)
+            ty = ((ty % mh) + mh) % mh;
+        for (c = 0; c <= cols; c++) {
+            int is = -1;        /* the char's priority * 2 + mixed; -1 blank, or past the row's end */
+            if (c < cols) {
+                int tx = floordiv(c0 + c, tw), sx = c0 + c - tx * tw;
+                if (wrap)
+                    tx = ((tx % mw) + mw) % mw;
+                if (tx >= 0 && ty >= 0 && tx < mw && ty < mh) {
+                    uint32_t e = map[(size_t)ty * (size_t)mw + (size_t)tx], tile, cls;
+                    tile = (e & 0xFFFF) + (uint32_t)((e >> 20) & 1 ? tw - 1 - sx : sx) + 16u * (uint32_t)((e >> 21) & 1 ? th - 1 - sy : sy);
+                    cls = tile < t->count ? (t->cls[tile >> 4] >> ((tile & 15) * 2)) & 3u : ENG_TILE_BLANK;
+                    if (cls != ENG_TILE_BLANK)
+                        is = (int)((e >> 19) & 1) * 2 + (cls == ENG_TILE_MIXED);
+                }
+            }
+            if (is == was)
+                continue;
+            if (was >= 0) {
+                Stretch *list = stretches[was >> 1][was & 1];
+                int *count = &nstretches[was >> 1][was & 1], k = stretch_at[was >> 1][was & 1][from];
+                if (k < *count && list[k].c0 == from && list[k].c1 == c && list[k].r1 == r) {
+                    list[k].r1 = (uint16_t)(r + 1);
+                } else {
+                    if (++n > STRETCHES_MOST)
+                        return 0;
+                    k = (*count)++;
+                    stretch_at[was >> 1][was & 1][from] = (uint16_t)k;
+                    list[k].c0 = (uint16_t)from;
+                    list[k].c1 = (uint16_t)c;
+                    list[k].r0 = (uint16_t)r;
+                    list[k].r1 = (uint16_t)(r + 1);
+                }
+            }
+            from = c;
+            was = is;
+        }
     }
-    return cls_at[set];
+    return 1;
 }
 
-/* a tile layer over a rectangle: its solid tiles by tiles_solid, then its mixed tiles by tiles (a blank
-   tile draws nothing), each a draw of the same rectangle, uniforms, depth, stencil, colour settings and
-   palette; under mosaic, one draw of blocks */
+/* a tile layer over a rectangle: its stretches of solid tiles by tiles_solid, then of mixed ones by tiles, those of each priority
+   a draw; or the whole rectangle for each priority. All with the same uniforms, stencil, colour settings and palette. Under
+   mosaic, one draw of blocks */
 static void emit_tiles(int v, const eng_state *s, int n, int x0, int y0, int x1, int y1)
 {
     const nshvc_layer *a = &s->l[n];
@@ -887,42 +935,44 @@ static void emit_tiles(int v, const eng_state *s, int n, int x0, int y0, int x1,
     int mosaic = a->mosaic > 1 ? a->mosaic : 1;
     if (mosaic > 1) {
         int gx = P->ox, gy = P->oy + s->anchor[n];
-        int bx0 = floordiv(x0 - gx, mosaic), bx1 = floordiv(x1 - 1 - gx, mosaic);
-        int by0 = floordiv(y0 - gy, mosaic), by1 = floordiv(y1 - 1 - gy, mosaic);
         d = draw(P_BLOCKS, &u);
         tile_fields(u, d, s, n);
         u->f[6][0] = (float)mosaic;
         u->f[6][1] = (float)gx;
         u->f[6][2] = (float)gy;
-        u->i[0][0] = bx0;
-        u->i[0][1] = by0;
-        u->i[0][2] = bx1 - bx0 + 1;
-        u->i[0][3] = by1 - by0 + 1;
-        d->instances = (uint32_t)((bx1 - bx0 + 1) * (by1 - by0 + 1));
+        d->instances = 2;           /* one a priority */
     } else {
-        int pass;
-        for (pass = 0; pass < 2; pass++) {
-            int sxs, sys, c0, c1, rows;
-            double offx, offy;
-            d = draw(pass ? P_TILES : P_TILES_SOLID, &u);
+        int k, whole, c0 = 0, r0 = 0;
+        rr_uniform at;
+        rr_cmd to;
+        memset(&at, 0, sizeof at);
+        memset(&to, 0, sizeof to);
+        tile_fields(&at, &to, s, n);
+        whole = opt_on(s, n);
+        if (!whole) {
+            /* the chars the rectangle's layer pixels fall in, from the first pixel's to the last's */
+            double sx = at.f[4][0], sy = at.f[4][1], ox = at.f[4][2], oy = at.f[4][3];
+            c0 = (int)floor((sx * x0 + ox) / 8.0);
+            r0 = (int)floor((sy * y0 + oy) / 8.0);
+            whole = !stretches_find(a, &at, c0, r0, (int)ceil((sx * x1 + ox) / 8.0) - c0, (int)ceil((sy * y1 + oy) / 8.0) - r0);
+        }
+        for (k = 0; k < (whole ? 2 : 4); k++) {
+            int mixed = whole || k >= 2, high = k & 1;
+            if (!whole && !nstretches[high][mixed])
+                continue;
+            d = draw(mixed ? P_TILES : P_TILES_SOLID, &u);
             tile_fields(u, d, s, n);
-            sxs = (int)u->f[4][0];
-            sys = (int)u->f[4][1];
-            offx = (double)u->f[4][2];
-            offy = (double)u->f[4][3];
-            /* the chars the rectangle's layer pixels fall in: from the first pixel's to the last's; a scroll with a
-               fraction (6.10) may reach one more (whole, these are floordiv(sxs x0 + offx, 8), floordiv(sxs x1 + offx - 1, 8)) */
-            c0 = (int)floor((sxs * x0 + offx) / 8.0);
-            c1 = (int)ceil((sxs * x1 + offx) / 8.0) - 1;
-            rows = opt_on(s, n) ? (sys * (y1 - y0) + 7) / 8 + 1
-                                : (int)ceil((sys * y1 + offy) / 8.0) - 1 - (int)floor((sys * y0 + offy) / 8.0) + 1;
-            u->i[0][0] = c0;
-            u->i[0][2] = c1 - c0 + 1;
-            u->i[0][3] = rows;
-            u->i[6][0] = pass ? ENG_TILE_MIXED : ENG_TILE_SOLID;
-            u->i[6][1] = (int32_t)class_words(s->l[n].tiles.id);
-            u->i[6][2] = (int32_t)eng_tiles_of[s->l[n].tiles.id].count;
-            d->instances = (uint32_t)((c1 - c0 + 1) * rows);
+            u->i[6][0] = whole;
+            u->i[6][2] = (int32_t)eng_tiles_of[a->tiles.id].count;
+            u->i[6][3] = high;
+            if (!whole) {
+                uint32_t w = words((size_t)nstretches[high][mixed] * 2);
+                memcpy(&F->data[w], stretches[high][mixed], (size_t)nstretches[high][mixed] * sizeof(Stretch));
+                u->i[0][0] = c0;
+                u->i[0][1] = r0;
+                u->i[6][1] = (int32_t)w;
+                d->instances = (uint32_t)nstretches[high][mixed];
+            }
             rect_of(u, (float)x0, (float)y0, (float)x1, (float)y1);
             u->f[3][0] = flag_of(v, s, n);
             colour_set(u, d, v, s);
@@ -1517,7 +1567,6 @@ static void emit_m7(const Ctx *c, const eng_state *s, int x0, int y0, int x1, in
             continue;
         if (mosaic > 1) {
             int gx = P->ox, gy = P->oy + s->anchor[0];
-            int bx0 = floordiv(a - gx, mosaic), bx1 = floordiv(e - 1 - gx, mosaic), by0 = floordiv(b - gy, mosaic), by1 = floordiv(f - 1 - gy, mosaic);
             rr_uniform *u;
             rr_cmd *d = draw(P_BLOCKS, &u);
             m7_affine(u, s, y0);
@@ -1529,11 +1578,7 @@ static void emit_m7(const Ctx *c, const eng_state *s, int x0, int y0, int x1, in
             u->f[6][0] = (float)mosaic;
             u->f[6][1] = (float)gx;
             u->f[6][2] = (float)gy;
-            u->i[0][0] = bx0;
-            u->i[0][1] = by0;
-            u->i[0][2] = bx1 - bx0 + 1;
-            u->i[0][3] = by1 - by0 + 1;
-            d->instances = (uint32_t)((bx1 - bx0 + 1) * (by1 - by0 + 1));
+            d->instances = 2;
             colour_set(u, d, v, s);
             pal_set(u, a, b, e, f);
             stencil_of(d, v, s, n);
@@ -2149,7 +2194,6 @@ static void plane_pass(void)
     d->tex[3] = (int32_t)m->tex;
     d->tex[4] = (int32_t)t->tex;
     d->space = RR_SPACE_TARGET;
-    d->instances = (uint32_t)(plane_side / 8) * (uint32_t)(plane_side / 8);
     pass_end();
 }
 
@@ -2668,13 +2712,35 @@ static int var_of(const eng_state *s, int kind)
     return -1;
 }
 
+/* the window's pixels a pixel of the picture has, across and down; with no window, the size the renderer is asked for (rr.h, RR_SIZE) */
+static void dot_pixels(double *x, double *y)
+{
+    int w = 0, h = 0;
+    host_window_pixels(&w, &h);
+    if (w <= 0 || h <= 0) {
+        const char *e = getenv("RR_SIZE");
+        w = F->width;
+        h = F->height;
+        if (e)
+            sscanf(e, "%dx%d", &w, &h);
+    }
+    if (F->aspect > 0.0f) {
+        double tall = (double)h < w / (double)F->aspect ? (double)h : w / (double)F->aspect;
+        *x = tall * F->aspect / P->w;
+        *y = tall / P->h;
+    } else {
+        *x = (double)w / P->w;
+        *y = (double)h / P->h;
+    }
+}
+
 static void tint_passes(void)
 {
     static Want *wants;
     static int32_t *order;
     static size_t cap_wants, cap_order;
     size_t nv = (size_t)P->npalettes, nw = 0, k, c;
-    int r, kind, pw = 0, ph = 0;
+    int r, kind;
     double sx, sy;
     const eng_state *base_of[3] = {NULL, NULL, NULL};
     int tile0_out[3] = {0, 0, 0};       /* by kind: whether any row has tile 0 outside the plane */
@@ -2682,22 +2748,11 @@ static void tint_passes(void)
     nvars[0] = nvars[1] = nvars[2] = 0;
     if (!nv)
         return;
-    /* window pixels a picture pixel, across and down */
-    host_window_pixels(&pw, &ph);
-    if (pw <= 0 || ph <= 0) {
-        pw = F->width;
-        ph = F->height;
-    }
     if (raster_w) {
         sx = (double)raster_w / P->w;
         sy = (double)raster_h / P->h;
-    } else if (F->aspect > 0.0f) {
-        double h = (double)ph < pw / (double)F->aspect ? (double)ph : pw / (double)F->aspect;
-        sx = h * F->aspect / P->w;
-        sy = h / P->h;
     } else {
-        sx = (double)pw / P->w;
-        sy = (double)ph / P->h;
+        dot_pixels(&sx, &sy);
     }
     if (!(sx > 0.0) || !(sy > 0.0))
         sx = sy = 1.0;
@@ -2921,6 +2976,7 @@ static void lists_picture(void)
 
 /* the side targets it is drawn into: the lists' first two, as a picture of whole dots shows no list */
 enum { DOTS_SUB, DOTS_MAIN, DOTS_WHO, DOTS_UNDER, DOTS_BEHIND, SMALL_WHO, SMALL_UNDER, SMALL_BEHIND };     /* the last three a picture shader's: the layer each dot shows, the one behind it, and its colour; and the same three a pixel a dot, where those are of more (apart_fill). Fewer than LIST_SIDES: no picture has both */
+#define FINE_MOST 4096      /* the largest side of a target every GPU the renderers open on has */
 static int dots_only;       /* a picture shader's: this picture is DOTS_MAIN and no more */
 
 /* which way anything state s shows lies between dots, or is finer than one (bits: 1 along the rows, 2 down them): that is drawn
@@ -3031,29 +3087,57 @@ static void dots_pass(uint32_t k, int v, int wide, int32_t from)
     }
 }
 
-/* The picture drawn at its own size, then into the window by one draw, sharp: only a window pixel that an edge between
-   dots crosses is mixed, by how much of it each covers. The black outside the part shown and the overlays are the
-   window's own, at its resolution. */
-static void dots_picture(void)
+/* A picture drawn at its own size, or `across` and `down` times that, into the window by one draw, sharp: only a window pixel that an edge
+   between its pixels crosses is mixed, by how much of it each covers. The black outside the part shown and the overlays are
+   the window's own, at its resolution. */
+static void enlarged(int32_t from, int across, int down)
 {
     rr_uniform *u;
     rr_cmd *d;
+    pass_begin(RR_TARGET_WINDOW, 0);
+    F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
+    d = draw(P_IMAGE_DOTS, &u);
+    rect_of(u, 0.0f, 0.0f, (float)P->w, (float)P->h);
+    u->f[4][0] = (float)across;
+    u->f[4][1] = (float)down;
+    u->i[0][0] = P->w * across;
+    u->i[0][1] = P->h * down;
+    d->tex[0] = from;
+    show_rects();
+    overlay_draws();
+    pass_end();
+}
+
+static void dots_picture(void)
+{
     if (any_state(need_sub)) {
         sub_tex = RR_TEX_SIDE0 - DOTS_SUB;
         dots_pass(DOTS_SUB, V_SUB, P->w, 0);
     }
     dots_pass(DOTS_MAIN, V_MAIN, P->w, 0);
-    pass_begin(RR_TARGET_WINDOW, 0);
-    F->passes[F->npasses - 1].clear[3] = 1.0f;     /* opaque black */
-    d = draw(P_IMAGE_DOTS, &u);
-    rect_of(u, 0.0f, 0.0f, (float)P->w, (float)P->h);
-    u->f[4][0] = u->f[4][1] = 1.0f;
-    u->i[0][0] = P->w;
-    u->i[0][1] = P->h;
-    d->tex[0] = RR_TEX_SIDE0 - DOTS_MAIN;
-    show_rects();
-    overlay_draws();
-    pass_end();
+    enlarged(RR_TEX_SIDE0 - DOTS_MAIN, 1, 1);
+}
+
+/* A picture of tiles and sprites, some of them between dots, is drawn as one of whole dots is, but a few pixels to a dot, as
+   many as the window has or the next whole number: each pixel is one dot's own colour, so it takes one sample, and what lies
+   between dots is on the nearest of them, less than a pixel of the window from its place. How many, across and down; 0: this
+   picture is not one */
+static int times_of(double pixels, int dots)
+{
+    int n = (int)ceil(pixels - 1e-6);
+    while (n > 1 && dots * n > FINE_MOST)
+        n--;
+    return n < 1 ? 1 : n;
+}
+static int fine_times(int *across, int *down)
+{
+    double x, y;
+    if (P->plain || whole_dots() || !eng_scene_points())     /* a plain picture is lists alone: it has no states to look at */
+        return 0;
+    dot_pixels(&x, &y);
+    *across = times_of(x, P->w);
+    *down = times_of(y, P->h);
+    return 1;
 }
 
 static void compose_scene(rr_frame *f, const eng_picture *p)
@@ -3099,7 +3183,6 @@ static void compose_scene(rr_frame *f, const eng_picture *p)
     fade_table();
     window_table();
     memset(list_put, 0, sizeof list_put);
-    memset(cls_put, 0, sizeof cls_put);
     sprite_pieces();
     image_passes();
     plane_pass();
@@ -3282,7 +3365,7 @@ static int scene_at(int below, int k) { return k ? SCENE_MORE + 2 * (k - 1) + be
 
 /* Every pass that draws a part of the scene at the window's size (the screens, the lists' sides, the window's own) is drawn at
    the raster's instead, and what reads them reads those. */
-void eng_scene_divert(int fresh)
+static void divert(int fresh)
 {
     size_t p, i, kept = 0;
     int k;
@@ -3343,6 +3426,11 @@ void eng_scene_divert(int fresh)
             }
             pass_end();
         }
+}
+
+void eng_scene_divert(int fresh)
+{
+    divert(fresh);
     pass_begin(RR_TARGET_SIDE, 0);
     F->passes[F->npasses - 1].layer = SCENE_ROUND;
     F->passes[F->npasses - 1].round = 1;
@@ -3492,13 +3580,21 @@ rr_cmd *eng_shader_more(rr_uniform **u)
 void eng_compose(rr_frame *f, const eng_picture *p)
 {
     const eng_picture_shader *shader = eng_shader_now();
+    int fine, across = 1, down = 1;
     F = f;
     P = p;
     raster_w = raster_h = raster_points = raster_times = dots_only = apart[2] = 0;
     nany_seen = 0;
+    fine = shader ? 0 : fine_times(&across, &down);
     if (shader)
         shader->plan(f, p);
+    else if (fine)
+        eng_scene_raster(p->w * across, p->h * down, 1);
     compose_scene(f, p);
+    if (fine) {
+        divert(1);
+        enlarged(RR_TEX_SIDE0 - SCENE_MAIN, across, down);
+    }
     if (shader && f->npasses && f->passes[f->npasses - 1].target == RR_TARGET_WINDOW)
         shader->show(f, p);
     else

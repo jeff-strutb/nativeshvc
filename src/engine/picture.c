@@ -135,6 +135,7 @@ uint8_t *eng_texture_write(rr_frame *f, uint32_t id, uint32_t x, uint32_t y, uin
    update's, is the one left if it is made the same. */
 enum { ART_TILES, ART_MAP, ART_IMAGE, ART_MESH, ART_KINDS, ART_LIST = ART_KINDS, ART_PALETTE, ART_OVERLAY };
 static uint8_t *art_of[ART_KINDS][ENG_OBJECTS];
+const uint32_t *eng_map_entries(uint32_t id) { return (const uint32_t *)art_of[ART_MAP][id]; }
 static uint32_t ahead_from[ART_KINDS + 1];      /* the first of a kind the steps ahead made, or 0 */
 static uint32_t left_to[ART_KINDS];             /* one past the last id left empty by them */
 

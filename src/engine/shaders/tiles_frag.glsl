@@ -1,18 +1,19 @@
-#version 450
-#extension GL_GOOGLE_include_directive : require
-/* tiles_flat: a tile layer's pixel: the 2 x 2 texels around the nearest texel edge, each from its own tile (tiles.vert finds
-   a tile, and tiles.frag mixes, as this does) */
+/* tiles_frag: a tile layer's pixel: the 2 x 2 texels around the nearest texel edge, each from its own tile, mixed by how much of
+   the pixel each covers; none from past the stretch of tiles drawn (tiles.vert). A texel 0 is see-through; SOLID: there is none,
+   so nothing rejects a pixel (no discard, no sample mask), and the GPU can skip what a solid tile hides */
 #include "common.glsl"
 layout(location = 0) in vec2 v_p;
+layout(location = 1) flat in ivec4 v_run;
 layout(location = 0) out vec4 o;
 #include "tiles_colour.glsl"
 
 /* the layer's char column that column c of the screen shows (x), and how far down its rows are moved (y): c and 0
-   but with offset-per-tile (tiles.vert) */
+   but with offset-per-tile */
 ivec2 moved(int c)
 {
     int cc = c, down = 0;
     if (u.i[3].w != 0) {
+        /* this char's column of the screen takes its scroll from BG3's map */
         int sx = u.i[5].y, sy = u.i[5].z, hires = u.i[5].w;
         int optw = hires != 0 ? 16 : 8, fine = hires != 0 ? ((sx << 1) & 7) : (sx & 7);
         float hx = float(c * 8 + 4) - u.f[4].x * float(sx);
@@ -36,6 +37,10 @@ ivec2 moved(int c)
                 if (((vv >> bit) & 1u) != 0u)
                     nsy = int(vv & 0x3FFu);
             }
+            /* the looked-up offset replaces the scroll's whole characters, as the console takes it
+               (fetchNameTable: hoffset = pixel + (lookup & ~7) + (scroll & 7)): the lookup in the layer's
+               own pixels (a hires layer's, not doubled), the scroll doubled where the layer is hires,
+               so a character's shift is their difference in eights of a pixel; the scroll's fine part stays */
             if (look >= 0)
                 cc = c + (look - ((sx * int(u.f[4].x)) & ~7)) / 8;
             down = nsy - sy;
@@ -59,7 +64,7 @@ uint texel(int cc, int tx, int ty, bool alone, out uint e)
         return 0u;
     }
     e = texelFetch(ti1, ivec2(mx, my), 0).r;
-    if (alone && (((e >> 19) & 1u) != 0u) != (u.i[6].x == 2))
+    if (alone && u.i[6].x != 0 && int((e >> 19) & 1u) != u.i[6].w)
         return 0u;
     int subx = imod(cc, tw / 8), suby = imod(row, th / 8);
     if (((e >> 20) & 1u) != 0u) {
@@ -83,16 +88,20 @@ void main()
     float tpp = float(u.i[2].x);
     vec2 span = fwidth(v_p) * u.f[4].xy * tpp;
     vec2 at = (v_p * u.f[4].xy + u.f[4].zw) * tpp;
-    if (u.i[3].w == 0 && u.i[7].y <= 0) {
-        /* one texel carries the whole pixel, as most do at a window's size */
+    if (u.i[3].w == 0) {
+        /* one texel carries the whole pixel: every pixel of a raster of single texels (common.glsl sharp), and most at a window's size */
         vec2 b = floor(at + 0.5), d = max(span, vec2(1.0 / 256.0)), g = clamp((at - b) / d + 0.5, 0.0, 1.0);
-        if ((g.x == 0.0 || g.x == 1.0) && (g.y == 0.0 || g.y == 1.0)) {
-            ivec2 q = ivec2(b) - 1 + ivec2(g);
+        bool point = u.i[7].y > 0;
+        if (point || ((g.x == 0.0 || g.x == 1.0) && (g.y == 0.0 || g.y == 1.0))) {
+            ivec2 q = point ? ivec2(floor(at + 0.0004)) : ivec2(b) - 1 + ivec2(g);
+            q = clamp(q, v_run.xy, v_run.zw);
             int c = fdiv(q.x, s);
             uint e, t = texel(c, q.x - c * s, q.y, true, e);
+#ifndef SOLID
             if (t == 0u)
                 discard;
             gl_SampleMask[0] = cover_mask(1.0);
+#endif
             o = nshvc_maths(colour(t, (e >> 16) & 7u, row_palette(v_p)), u.f[3].x, v_p, hh);
             return;
         }
@@ -113,7 +122,7 @@ void main()
         }
         if ((i == 0 ? 1.0 - w.x : w.x) <= 0.0)
             continue;
-        int tx = k.x - 1 + i, c = fdiv(tx, s);
+        int tx = clamp(k.x - 1 + i, v_run.x, v_run.z), c = fdiv(tx, s);
         ivec2 m = moved(c);
         float ay = at.y + float(m.y) * tpp;
         if (u.i[7].y > 0) {
@@ -129,7 +138,7 @@ void main()
             uint e, t;
             if (wt <= 0.0)
                 continue;
-            t = texel(m.x, tx - c * s, k.y - 1 + j, wt >= 1.0, e);
+            t = texel(m.x, tx - c * s, clamp(k.y - 1 + j, v_run.y, v_run.w), wt >= 1.0, e);
             if (t == 0u)
                 continue;
             if (prow < 0)
@@ -141,10 +150,12 @@ void main()
                 by.x += wt;
         }
     }
+#ifndef SOLID
     int n = cover_mask(acc.a);
-    /* a pixel is drawn once, whole, at the depth of the priority that covers more of it */
-    if (n == 0 || (by.y > by.x) != (u.i[6].x == 2))
+    /* the whole rectangle: a pixel is drawn once, whole, at the depth of the priority that covers more of it */
+    if (n == 0 || (u.i[6].x != 0 && (by.y > by.x) != (u.i[6].w != 0)))
         discard;
     gl_SampleMask[0] = n;
+#endif
     o = nshvc_maths(acc.rgb / acc.a, u.f[3].x, v_p, hh);
 }

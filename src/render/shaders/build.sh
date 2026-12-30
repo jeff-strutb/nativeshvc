@@ -63,15 +63,6 @@ for p in $programs; do
   echo "/* $n: $name */" >> "$spv"
   n=$((n + 1))
 done
-# Vulkan's alone: tile layers, mosaic and Mode 7's plane as rectangles, for the GPUs that lose their instances (rr_vulkan.c, powervr)
-for p in tiles_flat blocks_flat plane_flat; do
-  for st in vert frag; do
-    s=vs; d=
-    [ $st = frag ] && { s=fs; d=-DFRAG; }
-    glslangValidator -V $d -I"$engine" --vn "k_${p}_$s" -o "$tmp/flat.h" "$engine/$p.$st" > /dev/null
-    sed -n '/^const uint32_t/,$p' "$tmp/flat.h" | sed 's/^const/static const/' >> "$spv"
-  done
-done
 for f in "$spv" "$msl" "$dxil" "$hlsl"; do
   [ "$f" != "$dxil" ] || [ -n "$have_dxc" ] || continue
   {

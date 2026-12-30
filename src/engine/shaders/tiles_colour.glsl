@@ -1,5 +1,5 @@
 /* tiles_colour.glsl: a tile layer's colour of a texel c (not 0) in a tile with palette bits
-   pal, as tiles.frag and tiles_solid.frag both read it; u.i[3]: bits a texel, mode 0's
+   pal, as tiles_frag.glsl reads it; u.i[3]: bits a texel, mode 0's
    palette group, direct colour */
 vec3 colour(uint c, uint pal, int prow)
 {
