@@ -21,13 +21,14 @@ layout(binding = 12) uniform sampler2D taux;   /* and the main screen alone, for
    API's clip y is down (else up); bits 1-2, quarter turns clockwise; bit 3,
    mirrored left to right first: a window-sized target the display is turned
    from is drawn turned (the backend turns its viewport and scissors to match);
-   bit 4, the target is the first half of a viewport twice its size, both ways
-   (rr.h rr_twice). `n` is times `w`, the clip space's own */
+   bit 4, the target holds pictures one below another, as many as the bits from 5 on
+   say, and the draw is moved by u.f[0].xy, in the target's -1 to 1, from the place of
+   the first (rr.h rr_moved). `n` is times `w`, the clip space's own */
 vec4 oriented(vec2 n, float depth, float w)
 {
     int code = int(u.f[0].w);
     if ((code & 16) != 0)
-        n = 0.5 * n - 0.5 * w;
+        n = vec2(n.x, (n.y + w) / float(code >> 5) - w) + u.f[0].xy * w;
     if ((code & 8) != 0)
         n.x = -n.x;
     switch ((code >> 1) & 3) {
@@ -44,7 +45,7 @@ vec4 clip_at(vec2 p, float depth)
     return oriented(p * (2.0 / u.f[1].xy) - 1.0, depth, 1.0);
 }
 
-/* a target pixel's position as window pixels, u.f[0].xy the target's size (unturned) */
+/* a target pixel's position as window pixels, u.f[0].xy the target's size (unturned): not for a draw that is moved */
 vec4 clip_at_target(vec2 p)
 {
     return oriented(p * (2.0 / u.f[0].xy) - 1.0, 0.0, 1.0);

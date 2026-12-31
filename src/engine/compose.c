@@ -3061,17 +3061,24 @@ static void area_on(int k, int w, int h, int r[4])
     r[3] = (d[3] * h + P->h - 1) / P->h;
 }
 
-/* the draws first to first + n once more, kept to a rectangle */
-static void drawn_again(size_t first, size_t n, const int only[4], float aside, float down)
+/* the draws first to first + n once more, kept to a rectangle; and moved: then each has a uniform block of its own, which says by how
+   much (rr.h rr_moved) */
+static void drawn_again(size_t first, size_t n, const int only[4], int moved, float aside, float down)
 {
     size_t i;
     int j;
     F->cmds = (rr_cmd *)grow(F->cmds, &F->cap_cmds, F->ncmds + n, sizeof *F->cmds);
+    if (moved)
+        F->uniforms = (rr_uniform *)grow(F->uniforms, &F->cap_uniforms, F->nuniforms + n, sizeof *F->uniforms);
     for (i = first; i < first + n; i++) {
         rr_cmd *d = &F->cmds[F->ncmds++];
         *d = F->cmds[i];
         d->aside = aside;
         d->down = down;
+        if (moved) {
+            F->uniforms[F->nuniforms] = F->uniforms[d->uniform];
+            d->uniform = (uint32_t)F->nuniforms++;
+        }
         for (j = 0; j < 4; j++)
             d->only[j] = (uint16_t)only[j];
     }
@@ -3097,7 +3104,7 @@ static void dots_apart(int line)
     for (k = 0; k < areas[0].of.n; k++)
         for (j = 0; j < beside.n && (line < 0 || k == line); j++) {
             const int below = (k * beside.n + j) * P->h, only[4] = { 0, below, P->w, below + P->h };
-            drawn_again(first, n, only, 0.5f - beside_at[j], (float)below + 0.5f - areas[0].at[k]);
+            drawn_again(first, n, only, 1, 0.5f - beside_at[j], (float)below + 0.5f - areas[0].at[k]);
         }
     ps->count = F->ncmds - ps->first;
 }
@@ -3113,7 +3120,7 @@ static void apart_fill(int32_t from, int w, int h)
     ps->first = F->ncmds;
     for (k = 1; k < nareas; k++) {
         area_on(k, w, h, at[k - 1]);
-        drawn_again(first, n, at[k - 1], 0.0f, 0.0f);
+        drawn_again(first, n, at[k - 1], 0, 0.0f, 0.0f);
     }
     /* the rest: bands with the same pieces across them, and in each what is between those */
     for (y = 0; y < h; y = below) {
@@ -3633,7 +3640,7 @@ static int areas_draw(rr_pass *ps)
             area_on(k, raster_w, raster_h, only);
             only[1] += below;
             only[3] += below;
-            drawn_again(first, n, only, 0.0f, (float)below + 0.5f - areas[k].at[j]);
+            drawn_again(first, n, only, 1, 0.0f, (float)below + 0.5f - areas[k].at[j]);
         }
     ps->count = F->ncmds - ps->first;
     return apart < nareas;

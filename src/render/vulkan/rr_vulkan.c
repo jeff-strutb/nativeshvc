@@ -121,8 +121,7 @@ static uint32_t family;
 static host_mutex *turn;                /* the queue's: two threads send to it while a pass is run at every refresh (scan_thread) */
 static atomic_int scan_bad;             /* found by that thread: the swapchain no longer fits: 1, or 2 where its surface is lost */
 static VkFormat depth_format;
-static uint32_t shift_bits, sub_bits;    /* the parts of a pixel a viewport is placed by, and a corner (rr_shifts) */
-static int twice_fits;                  /* it has viewports of twice the largest target the engine moves draws in (compose.c FINE_MOST) */
+static uint32_t sub_bits;               /* the parts of a pixel a corner is placed by (rr_shifts) */
 static int have_d32;                    /* a 32-bit float depth attachment (rr_depth_own) */
 static VkSurfaceKHR surface;
 static VkSwapchainKHR swapchain;
@@ -625,8 +624,7 @@ static VkRenderPass render_pass(VkFormat f, int samples, int screen, VkAttachmen
 }
 
 int rr_depth_own(void) { return have_d32; }
-int rr_shifts(void) { return shift_bits >= 8 && sub_bits >= 8; }
-static int twice(const rr_pass *ps, const rr_cmd *c) { return twice_fits && rr_twice(ps, c); }
+int rr_shifts(void) { return sub_bits >= 8; }
 int rr_depth_float(void) { return depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT; }
 
 static int integer_kind(int kind) { return kind == KIND_INDEX || kind == KIND_INDEX32; }
@@ -1464,8 +1462,6 @@ int rr_open(void)
         VkImageFormatProperties fp;
         VkSampleCountFlags have;
         vkGetPhysicalDeviceProperties(phys, &pp);
-        shift_bits = pp.limits.viewportSubPixelBits;
-        twice_fits = pp.limits.maxViewportDimensions[0] >= 8192 && pp.limits.maxViewportDimensions[1] >= 8192;
         sub_bits = pp.limits.subPixelPrecisionBits;
         have = pp.limits.framebufferColorSampleCounts & pp.limits.framebufferDepthSampleCounts & pp.limits.framebufferStencilSampleCounts;
         if (vkGetPhysicalDeviceImageFormatProperties(phys, COLOUR, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &fp) ==
@@ -2166,7 +2162,9 @@ static void patch_uniforms(const rr_frame *f, int ow, int oh, int turns, int mir
             u.f[0][0] = (float)(wsized ? ow : tw);
             u.f[0][1] = (float)(wsized ? oh : th);
             u.f[0][2] = (float)samples;
-            u.f[0][3] = (float)(1 | (wsized ? turns << 1 | mirror << 3 : twice(ps, &f->cmds[i]) ? 16 : 0));
+            u.f[0][3] = (float)(1 | (wsized ? turns << 1 | mirror << 3 : 0));
+            if (!wsized)
+                rr_moved(&u, ps, &f->cmds[i], tw, th);
             rr_place(&u, &f->cmds[i], aspect, ow, oh, 1 | turns << 1 | mirror << 3, glow);
             if (windowed)
                 rr_scan_still(&u, ps);
@@ -2558,17 +2556,13 @@ static void record_passes(const rr_frame *f, int ow, int oh, int turns, int mirr
             if (!pl || !c->vertices || !c->instances)
                 continue;
             /* in the picture's orientation (a window-sized target's), then turned to the display's */
-            int px = view ? vx : 0, py = view ? vy : 0, pw = view ? vw : wsized ? ow : tw, ph = view ? vh : wsized ? oh : ps->tall ? (int)ps->tall : th;
+            int px = view ? vx : 0, py = view ? vy : 0, pw = view ? vw : wsized ? ow : tw, ph = view ? vh : wsized ? oh : th;
             if (wsized)
                 turn_rect(&px, &py, &pw, &ph, ow, oh, turns, mirror);
-            vp.x = (float)px + (view ? 0.0f : c->aside);
-            vp.y = (float)py + (view ? 0.0f : c->down);
+            vp.x = (float)px;
+            vp.y = (float)py;
             vp.width = (float)pw;
             vp.height = (float)ph;
-            if (!wsized && twice(ps, c)) {
-                vp.width *= 2;
-                vp.height *= 2;
-            }
             vp.minDepth = 0;
             vp.maxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sc.offset.x = sc.offset.y = 0;

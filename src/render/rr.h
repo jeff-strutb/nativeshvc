@@ -191,7 +191,7 @@ enum { RR_SPACE_VIEW, RR_SPACE_TARGET, RR_SPACE_RASTER };
    number: bit 0 set if the API's clip y is down (else up), bits 1-2 the
    quarter turns clockwise and bit 3 the mirroring, left to right first, that
    a window-sized target is drawn with where the display is turned from the
-   picture, and bit 4 rr_twice (common.glsl oriented); the rest is the program's. A texture
+   picture, and bit 4 that the draw is moved (rr_moved: f[0] is then its own); the rest is the program's. A texture
    target is never turned. A window-sized target's own size is the turned
    one: width and height in f[0] are the picture's orientation's, which
    normalise the units, and the backend turns the draw's viewport and
@@ -218,8 +218,8 @@ typedef struct rr_cmd {
     uint32_t vertices, instances;
     uint16_t only[4];           /* kept to this rectangle of the target's pixels (x0, y0, x1, y1) as well, in a light target or a side target
                                    with a size of its own; all 0: everywhere */
-    float aside, down;          /* in RR_SPACE_TARGET, moved right and down this many pixels: by part of one, what lies at its pixels' middles
-                                   moves the other way */
+    float aside, down;          /* in RR_SPACE_TARGET, of a pass with `tall`: moved right and down this many pixels: by part of one, what lies
+                                   at its pixels' middles moves the other way. A draw moved its own way has a uniform block of its own */
     float depth_max;            /* (6.21) the depth clip z 1 is put at, as a viewport's far depth (its near 0): the draw's depths
                                    scaled by it after clipping, bias and its steps with them; 0 is 1. A power of two keeps
                                    every float depth exact, their order as the draw gave it */
@@ -253,17 +253,26 @@ typedef struct rr_pass {
                                    but one whose own such pass has the same `keep`, and it waits until they are no longer shown. rr_draw
                                    returns once a crossing begins. With no window it is run once, as it is */
     float from_hz;              /* and only while the display is at this many refreshes a second or more (host_display_rate) */
-    uint32_t tall;              /* the height its draws in RR_SPACE_TARGET have there, in pixels; 0: the target's. It then holds some of them, one
-                                   below another (rr_cmd.down) */
+    uint32_t tall;              /* the height its draws in RR_SPACE_TARGET have there, in pixels; 0: the target's. It then holds a whole number of
+                                   them, one below another (rr_cmd.down) */
     float clear[4];             /* the colour it is cleared to */
     size_t first, count;        /* its draws */
 } rr_pass;
 
-/* Whether a draw is given a viewport twice the target's size (bit 4 of f[0].w), so that its far edges are nowhere near what is drawn:
-   a pass's whose draws are moved by part of a pixel. A Radeon keeps to the whole pixels of a viewport, in every API of Windows, and
-   one that ends within the last pixel would leave that out. Its scissor is then what keeps it to its place. All the draws of one
-   uniform block are given the same */
-static inline int rr_twice(const rr_pass *ps, const rr_cmd *c) { return ps->tall && c->space == RR_SPACE_TARGET; }
+/* A draw in a target of tw x th that is moved (rr_cmd.aside and down), or that has a part of its height, is moved by its vertex
+   stage: f[0] is how far, in the target's -1 to 1, then the samples, then the orientation code with bit 4 and, from bit 5 on, how
+   many pictures the target holds (common.glsl oriented). Its viewport is the target like any other draw's, and its `only` is what
+   keeps it to its place. A viewport moved by part of a pixel, or larger than the target, is not to be had everywhere: a Radeon
+   leaves out the last pixel of one that ends within it, and Intel's Direct3D 12 driver cuts what is drawn with a stencil in one
+   that goes past the target's right or bottom edge */
+static inline void rr_moved(rr_uniform *u, const rr_pass *ps, const rr_cmd *c, int tw, int th)
+{
+    if (!ps->tall || c->space != RR_SPACE_TARGET)
+        return;
+    u->f[0][0] = 2.0f * c->aside / (float)tw;
+    u->f[0][1] = 2.0f * c->down / (float)th;
+    u->f[0][3] += (float)(16 | (th / (int)ps->tall) << 5);
+}
 
 /* a texture made (or made again, its contents lost) or written: a write's
    texels are rows of w texels, tightly packed, at `at` in the upload bytes */

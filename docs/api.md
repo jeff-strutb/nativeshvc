@@ -1153,7 +1153,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.43.1.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.43.2.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1168,6 +1168,11 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.43.2: Meant to fix sprites that were cut off, missing or flickering on some Intel GPUs, outside the top left quarter of the
+  picture, whenever anything in it lay between dots. Since 6.42.2 those pictures were drawn through a viewport twice the size of their
+  target, and going by reports from Intel's own forum, their driver cuts that down as soon as a draw uses the stencil, which only sprites
+  do. Now the viewport is exactly the target on every GPU, and the shader does the moving. I don't have an Intel GPU here, so I haven't run
+  it on one. Pictures are the same as before, but for a few pixels here and there with Cathode on. No API change.
 - 6.43.1: Mode 7's shader adds up a pixel's texels in another way, meant to end the dark grid that a phone with an Adreno 740 drew
   along the texels' edges. Not tried on such a phone yet. The picture is the same elsewhere. No API change.
 - 6.43.0: iPhones, iPads and Android are held to 60 pictures a second, each exactly one update on from the last, and Cathode's beam

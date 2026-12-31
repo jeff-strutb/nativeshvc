@@ -872,7 +872,7 @@ static void encode(id<MTLCommandBuffer> cb, const rr_frame *f, int ow, int oh, f
             }
             {
                 double far = c->depth_max > 0.0f ? (double)c->depth_max : 1.0;
-                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ c->aside, c->down, tw, ps->tall ? ps->tall : (uint32_t)th, 0, far };
+                vp = view ? (MTLViewport){ vx, vy, vw, vh, 0, far } : (MTLViewport){ 0, 0, tw, th, 0, far };
             }
             [e setViewport:vp];
             if (c->scissor) {
@@ -1317,6 +1317,7 @@ int rr_draw(rr_frame *f)
                 u.f[0][1] = (float)th;
                 u.f[0][2] = (float)samples;
                 u.f[0][3] = 0.0f;               /* the orientation code (rr.h): clip y up, not turned */
+                rr_moved(&u, ps, &f->cmds[i], tw, th);
                 rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, ps->when == RR_READ ? plain : glow);
                 memcpy((char *)[ubuf contents] + (size_t)f->cmds[i].uniform * 256, &u, sizeof u);
             }

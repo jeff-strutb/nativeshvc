@@ -1506,10 +1506,10 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
             int view = c->space == RR_SPACE_VIEW;
             if (!pl || !c->vertices || !c->instances || !table_of(c->tex, &table))
                 continue;
-            vp.TopLeftX = view ? (FLOAT)vx : (FLOAT)c->aside;
-            vp.TopLeftY = view ? (FLOAT)vy : (FLOAT)c->down;
+            vp.TopLeftX = view ? (FLOAT)vx : 0;
+            vp.TopLeftY = view ? (FLOAT)vy : 0;
             vp.Width = view ? (FLOAT)vw : (FLOAT)tw;
-            vp.Height = view ? (FLOAT)vh : ps->tall ? (FLOAT)ps->tall : (FLOAT)th;
+            vp.Height = view ? (FLOAT)vh : (FLOAT)th;
             vp.MinDepth = 0;
             vp.MaxDepth = c->depth_max > 0.0f ? c->depth_max : 1.0f;
             sr.left = sr.top = 0;
@@ -1526,10 +1526,6 @@ static void record_passes(const rr_frame *f, int ow, int oh, float aspect, int w
                 sr.top = y0;
                 sr.right = x1;
                 sr.bottom = y1;
-            }
-            if (rr_twice(ps, c)) {
-                vp.Width *= 2;
-                vp.Height *= 2;
             }
             if (c->only[2]) {
                 int x0 = (int)sr.left, y0 = (int)sr.top, x1 = (int)sr.right, y1 = (int)sr.bottom;
@@ -2000,7 +1996,8 @@ int rr_draw(rr_frame *f)
             u.f[0][0] = (float)tw;
             u.f[0][1] = (float)th;
             u.f[0][2] = (float)samples;
-            u.f[0][3] = rr_twice(ps, &f->cmds[i]) ? 16.0f : 0.0f;   /* the orientation code (rr.h): clip y up, not turned */
+            u.f[0][3] = 0.0f;       /* the orientation code (rr.h): clip y up, not turned */
+            rr_moved(&u, ps, &f->cmds[i], tw, th);
             rr_place(&u, &f->cmds[i], aspect, ow, oh, 0, ps->when == RR_READ ? plain : glow);
             if (swapchain)
                 rr_scan_still(&u, ps);
