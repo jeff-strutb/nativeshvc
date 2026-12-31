@@ -87,74 +87,90 @@ void main()
     float tpp = float(u.i[2].x);
     vec2 span = fwidth(v_p) * u.f[4].xy * tpp;
     vec2 at = (v_p * u.f[4].xy + u.f[4].zw) * tpp;
+    vec3 rgb = vec3(0.0);
+#ifndef SOLID
+    int n = 0;
+#endif
+    bool handled = false;
     if (u.i[3].w == 0) {
         /* one texel carries the whole pixel: every pixel of a raster of single texels (common.glsl sharp), and most at a window's size */
         vec2 b = floor(at + 0.5), d = max(span, vec2(1.0 / 256.0)), g = clamp((at - b) / d + 0.5, 0.0, 1.0);
         bool point = u.i[7].y > 0;
         if (point || ((g.x == 0.0 || g.x == 1.0) && (g.y == 0.0 || g.y == 1.0))) {
+            handled = true;
             ivec2 q = point ? ivec2(floor(at + 0.0004)) : ivec2(b) - 1 + ivec2(g);
             q = clamp(q, v_run.xy, v_run.zw);
             int c = fdiv(q.x, s);
             uint e, t = texel(c, q.x - c * s, q.y, true, e);
-#ifndef SOLID
-            if (t == 0u)
-                discard;
-            gl_SampleMask[0] = cover_mask(1.0);
+#ifdef SOLID
+            rgb = colour(t, (e >> 16) & 7u, row_palette(v_p));
+#else
+            if (t != 0u) {
+                n = cover_mask(1.0);
+                rgb = colour(t, (e >> 16) & 7u, row_palette(v_p));
+            }
 #endif
-            o = nshvc_maths(colour(t, (e >> 16) & 7u, row_palette(v_p)), u.f[3].x, v_p, hh);
-            return;
         }
     }
-    vec4 acc = vec4(0.0);
-    vec2 by = vec2(0.0);          /* what the texels of each priority cover */
-    ivec2 k;
-    vec2 w;
-    for (int i = 0; i < 2; i++) {
-        /* a column's texels, then that column's rows: offset-per-tile moves each column's on its own */
-        if (u.i[7].y > 0) {
-            k.x = int(floor(at.x + 0.0004));
-            w.x = 1.0;
-        } else {
-            float b = floor(at.x + 0.5);
-            w.x = clamp((at.x - b) / max(span.x, 1.0 / 256.0) + 0.5, 0.0, 1.0);
-            k.x = int(b);
-        }
-        if ((i == 0 ? 1.0 - w.x : w.x) <= 0.0)
-            continue;
-        int tx = clamp(k.x - 1 + i, v_run.x, v_run.z), c = fdiv(tx, s);
-        ivec2 m = moved(c);
-        float ay = at.y + float(m.y) * tpp;
-        if (u.i[7].y > 0) {
-            k.y = int(floor(ay + 0.0004));
-            w.y = 1.0;
-        } else {
-            float b = floor(ay + 0.5);
-            w.y = clamp((ay - b) / max(span.y, 1.0 / 256.0) + 0.5, 0.0, 1.0);
-            k.y = int(b);
-        }
-        for (int j = 0; j < 2; j++) {
-            float wt = share(w, i, j);
-            uint e, t;
-            if (wt <= 0.0)
+    if (!handled) {
+        vec4 acc = vec4(0.0);
+        vec2 by = vec2(0.0);          /* what the texels of each priority cover */
+        ivec2 k;
+        vec2 w;
+        for (int i = 0; i < 2; i++) {
+            /* a column's texels, then that column's rows: offset-per-tile moves each column's on its own */
+            if (u.i[7].y > 0) {
+                k.x = int(floor(at.x + 0.0004));
+                w.x = 1.0;
+            } else {
+                float b = floor(at.x + 0.5);
+                w.x = clamp((at.x - b) / max(span.x, 1.0 / 256.0) + 0.5, 0.0, 1.0);
+                k.x = int(b);
+            }
+            if ((i == 0 ? 1.0 - w.x : w.x) <= 0.0)
                 continue;
-            t = texel(m.x, tx - c * s, clamp(k.y - 1 + j, v_run.y, v_run.w), wt >= 1.0, e);
-            if (t == 0u)
-                continue;
-            if (prow < 0)
-                prow = row_palette(v_p);
-            acc += vec4(colour(t, (e >> 16) & 7u, prow) * wt, wt);
-            if (((e >> 19) & 1u) != 0u)
-                by.y += wt;
-            else
-                by.x += wt;
+            int tx = clamp(k.x - 1 + i, v_run.x, v_run.z), c = fdiv(tx, s);
+            ivec2 m = moved(c);
+            float ay = at.y + float(m.y) * tpp;
+            if (u.i[7].y > 0) {
+                k.y = int(floor(ay + 0.0004));
+                w.y = 1.0;
+            } else {
+                float b = floor(ay + 0.5);
+                w.y = clamp((ay - b) / max(span.y, 1.0 / 256.0) + 0.5, 0.0, 1.0);
+                k.y = int(b);
+            }
+            for (int j = 0; j < 2; j++) {
+                float wt = share(w, i, j);
+                uint e, t;
+                if (wt <= 0.0)
+                    continue;
+                t = texel(m.x, tx - c * s, clamp(k.y - 1 + j, v_run.y, v_run.w), wt >= 1.0, e);
+                if (t == 0u)
+                    continue;
+                if (prow < 0)
+                    prow = row_palette(v_p);
+                acc += vec4(colour(t, (e >> 16) & 7u, prow) * wt, wt);
+                if (((e >> 19) & 1u) != 0u)
+                    by.y += wt;
+                else
+                    by.x += wt;
+            }
         }
+#ifdef SOLID
+        rgb = acc.rgb / acc.a;
+#else
+        /* the whole rectangle: a pixel is drawn once, whole, at the depth of the priority that covers more of it */
+        if (u.i[6].x == 0 || (by.y > by.x) == (u.i[6].w != 0))
+            n = cover_mask(acc.a);
+        if (n != 0)
+            rgb = acc.rgb / acc.a;
+#endif
     }
 #ifndef SOLID
-    int n = cover_mask(acc.a);
-    /* the whole rectangle: a pixel is drawn once, whole, at the depth of the priority that covers more of it */
-    if (n == 0 || (u.i[6].x != 0 && (by.y > by.x) != (u.i[6].w != 0)))
+    if (n == 0)
         discard;
     gl_SampleMask[0] = n;
 #endif
-    o = nshvc_maths(acc.rgb / acc.a, u.f[3].x, v_p, hh);
+    o = nshvc_maths(rgb, u.f[3].x, v_p, hh);
 }
