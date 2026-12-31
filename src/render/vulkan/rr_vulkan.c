@@ -18,9 +18,6 @@
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
-#if defined(__ANDROID__)
-#include <android/log.h>
-#endif
 #include <stdio.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -187,10 +184,6 @@ static uint64_t views_gen = 1;          /* changes whenever a view or buffer a s
 static void fail(const char *what, VkResult r)
 {
     fprintf(stderr, "rr: vulkan: %s failed (VkResult %d)\n", what, (int)r);
-#if defined(__ANDROID__)
-    /* an app's stderr goes nowhere there */
-    __android_log_print(ANDROID_LOG_ERROR, "nativeshvc", "rr: vulkan: %s failed (VkResult %d)", what, (int)r);
-#endif
     exit(70);
 }
 

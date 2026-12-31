@@ -4,6 +4,7 @@
  * package's assets. Android keeps the activity's thread; the game's main runs
  * on a thread of its own.
  */
+#define _GNU_SOURCE
 #include <stdatomic.h>
 #include <android/choreographer.h>
 #include <android/log.h>
@@ -769,10 +770,39 @@ static void *game_thread(void *arg)
     return NULL;
 }
 
+/* An app's stderr goes nowhere, so here it is the system's log, a line at a time. Each is there before the call that wrote its end
+   returns: many are the last thing said before exit. */
+static int log_write(void *cookie, const char *s, int n)
+{
+    enum { MOST = 1000 };               /* of a line at once: __android_log_print cuts off what is past 1023 */
+    int at = 0, k;
+    (void)cookie;
+    while (at < n) {
+        for (k = 0; k < MOST && at + k < n && s[at + k] != '\n'; k++)
+            ;
+        if (k)
+            __android_log_print(ANDROID_LOG_ERROR, "nativeshvc", "%.*s", k, s + at);
+        at += k;
+        if (at < n && s[at] == '\n')
+            at++;
+    }
+    return n;
+}
+
+static void log_open(void)
+{
+    FILE *f = funopen(NULL, NULL, log_write, NULL, NULL);
+    if (!f)
+        return;
+    setvbuf(f, NULL, _IOLBF, 1024);
+    stderr = f;
+}
+
 void android_main(struct android_app *a)
 {
     pthread_t t;
     int started = 0;
+    log_open();
     app = a;
     scale_read();
     a->onAppCmd = on_cmd;
