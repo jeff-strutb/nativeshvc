@@ -19,6 +19,7 @@ static int drawn, over, width, height;
 static uint32_t *begun;                 /* the first refresh of that crossing */
 static float *whole, *sum;              /* the steady picture's light, and the crossing's so far */
 static unsigned char *lit;              /* how many of its refreshes lit a pixel */
+static float *peak;                     /* the most light a pixel gives in one of them */
 static double hue_worst, long_worst;
 
 static void fail(const char *what, double got)
@@ -78,6 +79,7 @@ static void look(const uint32_t *p, int w, int h)
         whole = calloc(n * 3, sizeof *whole);
         sum = calloc(n * 3, sizeof *sum);
         lit = calloc(n, 1);
+        peak = calloc(n, sizeof *peak);
     }
     if (at == STEADY - 1)
         for (i = 0; i < n * 3; ++i)
@@ -100,6 +102,7 @@ static void look(const uint32_t *p, int w, int h)
             most_whole = fmaxf(most_whole, whole[i * 3 + (size_t)k]);
         }
         lit[i] += most > 0.0005f;
+        peak[i] = fmaxf(peak[i], most);
         /* each gun's share is the steady picture's, where there is light enough for a byte to say so (a step at 0.3 is 1.5% of it) */
         if (most > 0.3f && most_whole > 0.3f)
             for (int k = 0; k < 3; ++k)
@@ -110,7 +113,7 @@ static void look(const uint32_t *p, int w, int h)
     /* a burst is as bright as the display goes, but no more than twice white (screen.frag BURST) */
     const char *e = getenv("RR_HDR");
     double above = e && atof(e) > 1 ? atof(e) : 1, longer = above > 2 ? above / 2 : 1;
-    double worst = 0, mean = 0, all = 0;
+    double worst = 0, mean = 0, all = 0, uneven = 0;
     for (i = 0; i < n * 3; ++i) {
         double off = fabs((double)sum[i] - whole[i]);
         worst = fmax(worst, off);
@@ -121,9 +124,11 @@ static void look(const uint32_t *p, int w, int h)
         float most = fmaxf(whole[i * 3], fmaxf(whole[i * 3 + 1], whole[i * 3 + 2]));
         /* a burst of this share of a crossing touches at most so many refreshes and one more */
         long_worst = fmax(long_worst, lit[i] - (ceil((double)most * longer * over * 1.02) + 1.0));
+        /* and it starts with a refresh wherever on the screen it is, so the first has all of it that fits */
+        uneven = fmax(uneven, fabs((double)peak[i] - fmax(most, fmin(1.0 / longer, most * over))));
     }
     if (getenv("RR_SAY"))
-        printf("worst %.4f mean %.5f hue %.4f long %.1f\n", worst, mean / all, hue_worst, long_worst);
+        printf("worst %.4f mean %.5f hue %.4f long %.1f uneven %.4f\n", worst, mean / all, hue_worst, long_worst, uneven);
     if (worst > 0.012)
         fail("a pixel's light over a crossing, off the steady picture's by", worst);
     if (fabs(mean / all) > 0.002)
@@ -132,6 +137,8 @@ static void look(const uint32_t *p, int w, int h)
         fail("a moment's hue, off by", hue_worst);
     if (long_worst > 0)
         fail("a point lit for more refreshes than its light asks", long_worst);
+    if (uneven > 0.03)
+        fail("a point's burst is shared out by where on the screen it is, off by", uneven);
 }
 
 static void update(const nshvc_input *in)

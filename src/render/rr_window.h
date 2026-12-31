@@ -131,7 +131,11 @@ static inline rr_glow rr_glow_of(const rr_frame *f, int windowed, int code)
 /* where the picture is in the window, for the picture shaders' programs, which read the finished picture and draw over the
    whole window: f[7] the view (rr_view, the picture's orientation), i[6] the window's width and height the same way up and
    the orientation code its pixels are drawn with (rr.h f[0].w). The last, and what works out the light it shows, also
-   get what the window can show: f[6] */
+   get what the window can show: f[6]. The tube's light is kept as a share of the brightest of that, which can be another by the time
+   it is shown (rr_tube_held, by rr_pass.keep): RR_CATHODE_TUBE is given its set in f[3].y, and RR_CATHODE_SCAN its two pictures' in
+   f[3].y and .z, in place of which it gets what theirs was. Only a set that is neither shown nor waiting to be is ever written */
+static float rr_tube_held[RR_KEEPS];
+
 static inline void rr_place(rr_uniform *u, const rr_cmd *c, float aspect, int ow, int oh, int code, rr_glow g)
 {
     int x, y, w, h, k;
@@ -160,6 +164,11 @@ static inline void rr_place(rr_uniform *u, const rr_cmd *c, float aspect, int ow
         u->f[6][2] = (float)g.code;
         u->f[6][3] = (float)g.curve;
     }
+    if (c->program == RR_CATHODE_TUBE)
+        rr_tube_held[(int)u->f[3][1]] = g.headroom;
+    if (c->program == RR_CATHODE_SCAN)
+        for (k = 1; k < 3; k++)
+            u->f[3][k] = rr_tube_held[(int)u->f[3][k]];
 }
 
 #endif

@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 #define NSHVC_VERSION_MAJOR 6
-#define NSHVC_VERSION_MINOR 43
-#define NSHVC_VERSION_PATCH 2
+#define NSHVC_VERSION_MINOR 44
+#define NSHVC_VERSION_PATCH 0
 
 /* ---- input ------------------------------------------------------------------- */
 
@@ -316,13 +316,21 @@ void nshvc_screen_set(const nshvc_screen *s);
 typedef enum nshvc_picture_shader {
     NSHVC_SHADER_NONE,          /* the plain picture */
     NSHVC_SHADER_CATHODE,       /* Cathode: a slot-mask television, at any window size. On a display that can go brighter than
-                                   its white (HDR) it uses that by itself, and on one of 120 Hz or more it draws the
-                                   picture as a beam does, for sharper motion */
+                                   its white (HDR) it uses that by itself */
     NSHVC_SHADERS               /* how many there are */
 } nshvc_picture_shader;
 void nshvc_picture_shader_set(nshvc_picture_shader shader);
 /* its name, for a game that lists them: "None", "Cathode"; NULL past the last. Any thread */
 const char *nshvc_picture_shader_name(nshvc_picture_shader shader);
+/* (6.44) Game thread. Cathode's beam scan: 1, on a display of 120 Hz or more it draws the picture from the top down over
+   the refreshes, as a television's beam does, for sharper motion; 0, the default, it holds the picture steady. From the next
+   picture on, and kept while another shader is chosen. For the player to turn on: a display that does not show every
+   refresh on time flickers with it. No effect where it is not offered */
+void nshvc_cathode_beam_scan(int on);
+/* (6.44) Game thread. 1 while the beam scan can run: the display the window is on is at 120 Hz or more, and this is no
+   phone or tablet, which are held to 60. Where it is 0, a game tells the player who chooses the beam scan that it needs such a
+   display. It can change at any time, as the window goes to another display, so ask each time */
+int nshvc_cathode_beam_offered(void);
 
 /* the same by the names it had before 6.41 */
 typedef nshvc_picture_shader nshvc_filter;

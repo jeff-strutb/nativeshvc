@@ -12,9 +12,8 @@ _Static_assert(sizeof shaders / sizeof *shaders == NSHVC_SHADERS, "a picture sha
 
 static const eng_picture_shader *chosen, *showed;      /* the game's; and the one the last picture was shown through */
 static eng_time now;
-int eng_shader_trying;
 
-const eng_picture_shader *eng_shader_now(void) { return eng_shader_trying ? &eng_cathode : chosen; }
+const eng_picture_shader *eng_shader_now(void) { return chosen; }
 int eng_shader_smooths(void) { return chosen && chosen->smooths; }
 const eng_time *eng_shader_time(void) { return &now; }
 
@@ -23,12 +22,6 @@ void eng_shader_shown(const eng_picture_shader *d)
     if (showed && showed != d)
         showed->stop();
     showed = d;
-}
-
-void eng_shader_try(int on)
-{
-    eng_shader_trying = on;
-    eng_shader_shown(NULL);     /* nothing of what was tried stays on the tube */
 }
 
 void eng_shader_start(unsigned hz)

@@ -41,22 +41,25 @@ static int tubed;               /* the light of the picture before is in the one
 static int shape[3];            /* the size the other was drawn at in the picture before; 0 none was */
 static double before_at;        /* the game's time at the picture before, in seconds */
 
-/* The beam's crossing. On a display at 120 Hz or more the television draws each picture as a set does, from the top down, over a
-   whole number of refreshes (a fraction would pulse), so what moves stays sharp. Whether this computer does it is found once, as the
-   game starts (loop.c beam_find), and how the pictures come in play is not looked at. After that only the display's rate counts
-   (host_display_rate), as a window can be moved to a slower one: under 120 the beam is gone from the next picture.
-   A refresh longer than the others is a flash, some of the screen lit twice and some not at all, so none may be late. The renderer
-   therefore runs the beam's pass at every refresh by itself, from the last pictures finished, and a picture that is late is only
-   late (render/rr_scan.h). With no window, a test's RR_SCAN=N has a picture here for each refresh. */
+/* The beam's crossing. A television draws a picture from the top down, so what moves stays sharp, and a display that shows several
+   refreshes to a picture can do the same, over a whole number of them (a fraction would pulse). Only where the game asks for it
+   (nshvc_cathode_beam_scan), as its player does: a refresh that lasts longer than the others is a flash, some of the screen lit twice and
+   some not at all, and no system promises that none will be. And only while the display is at 120 Hz or more, as a window can be
+   moved to a slower one. The renderer runs the beam's pass at every refresh by itself, from the last pictures finished, so a
+   picture that is late is only late (render/rr_scan.h). With no window, a test's RR_SCAN=N has a picture here for each refresh. */
 #define SCAN_LEAST_HZ 50.0      /* a crossing seen fewer times a second than this flickers: a slower game's pictures are each drawn more than once */
 #define SCAN_MOST 16            /* refreshes to a crossing */
 static struct {
     int on, over;               /* over: the refreshes a crossing takes */
     int at;                     /* a test's: the refresh of the crossing this picture is, from 1 */
 } scan;
-static eng_beam_asked beam = ENG_BEAM_OFF;      /* eng_beam_is */
-void eng_beam_is(eng_beam_asked how) { beam = how; }
+static int beam_scan;           /* the game's (nshvc_cathode_beam_scan) */
 
+void nshvc_cathode_beam_scan(int on)
+{
+    if (eng_on("nshvc_cathode_beam_scan", ENG_GAME) && !eng_ahead)
+        beam_scan = on != 0;
+}
 
 static struct { int there, times; uint64_t update, hash; } held;    /* the picture before (same_picture); times: how often it has been asked for again */
 
@@ -184,7 +187,7 @@ static int same_picture(void)
             laid.there &= laid.tex[k] != wrote[i];
     scene.since++;
     laid.since++;
-    return held.times > 0 && held.times < KEPT_FOR && !eng_shader_trying;
+    return held.times > 0 && held.times < KEPT_FOR;
 }
 
 /* The scene's passes, all there are so far, are in the frame. If they draw what the last ones drawn did, to the bit, what those
@@ -199,7 +202,7 @@ static int scene_still(void)
     host_window_sizes(&size[0], &size[1], &points[0], &points[1]);      /* the picture's shape can be the window's */
     h = hash_on(hash_on(hash_on(h, F->cmds, F->ncmds * sizeof *F->cmds), F->passes, F->npasses * sizeof *F->passes), size, sizeof size);
     h = hash_on(h, &F->aspect, sizeof F->aspect);
-    if (scene.there && !eng_shader_trying && !scene.changed && h == scene.hash && scene.since < KEPT_FOR) {
+    if (scene.there && !scene.changed && h == scene.hash && scene.since < KEPT_FOR) {
         for (i = 0; i < F->npasses; i++)
             if (!F->passes[i].width)            /* those of a size of their own are the scene's: what lies round it is the window's */
                 F->passes[kept++] = F->passes[i];
@@ -246,24 +249,37 @@ static void over_still(size_t at)
     memcpy(laid.tex, tex, (size_t)laid.ntex * sizeof *tex);
 }
 
-/* the refreshes a crossing takes on the window's display, for a game of this rate; under 2 the beam does not cross it. RR_SCAN=N: a
-   test's, with no window */
+/* RR_SCAN=N: the refreshes a crossing takes, under 2 for no beam, whatever the game asks for; never in a window */
 static int scan_test(void)
 {
     const char *e = host_windowed() ? NULL : getenv("RR_SCAN");
     return e ? atoi(e) : 0;
 }
-static int scan_over(void)
+/* and RR_SCAN_PART=P, a test's too: how much of a refresh, 0 to 1, the crossings begin after one does, as they come to in a window
+   (rr_scan.h RR_SCAN_CREEPS) */
+static float scan_part(void)
+{
+    const char *e = scan_test() ? getenv("RR_SCAN_PART") : NULL;
+    return e ? (float)atof(e) : 0.0f;
+}
+/* the refreshes a crossing would take on the window's display, for a game of this rate; under 2 there can be no beam (any thread) */
+static int scan_fits(void)
 {
     const double hz = eng_shader_time()->hz, rate = host_display_rate();
-    const double shows = beam == ENG_BEAM_OFF ? 0 : beam == ENG_BEAM_AUTO && rate < RR_SCAN_FROM_HZ ? 0 : rate > 0 ? rate : 120.0;
     double crossings = hz;
-    int over;
-    if (eng_shader_trying)
-        return 2;
+    if (!host_windowed() || host_phone() || !(rate >= RR_SCAN_FROM_HZ))
+        return 0;
     while (crossings < SCAN_LEAST_HZ)
         crossings += hz;
-    over = !host_windowed() ? scan_test() : (int)(1.03 * shows / crossings);
+    return (int)(1.03 * rate / crossings);
+}
+
+int nshvc_cathode_beam_offered(void) { return eng_on("nshvc_cathode_beam_offered", ENG_GAME) && scan_fits() >= 2; }
+
+/* the refreshes a crossing takes; under 2 there is no beam */
+static int scan_over(void)
+{
+    const int over = host_windowed() ? beam_scan ? scan_fits() : 0 : scan_test();
     return over > SCAN_MOST ? SCAN_MOST : over;
 }
 
@@ -433,8 +449,8 @@ static void plan(rr_frame *f, const eng_picture *p)
     int ways, rows, coarse;
     F = f;
     P = p;
-    ways = P->h <= LINES_MOST && !eng_shader_trying ? eng_scene_between() : 3;
-    on_points = ways && P->h <= 300 && !eng_shader_trying && eng_scene_points();
+    ways = P->h <= LINES_MOST ? eng_scene_between() : 3;
+    on_points = ways && P->h <= 300 && eng_scene_points();
     on_dots = !ways || (on_points && ways == 2);
     tube_size(&t);
     if (!ways)
@@ -555,8 +571,11 @@ static void show(rr_frame *f, const eng_picture *p)
         tube_beam(&t, now, BEAM);
         tubed = !scan.on ? 0 : tubed + 1;
         if (scan.on)                /* in two halves, so that no one pass is long: the beam cannot come in the middle of one */
-            for (k = 0; k < 2; k++)
-                tube_lit(&t, RR_CATHODE_TUBE, TUBE + 2 * keep + k, now, BEAM)->f[3][0] = (float)k;
+            for (k = 0; k < 2; k++) {
+                u = tube_lit(&t, RR_CATHODE_TUBE, TUBE + 2 * keep + k, now, BEAM);
+                u->f[3][0] = (float)k;
+                u->f[3][1] = (float)keep;       /* rr_window.h rr_tube_held */
+            }
     }
     if (scan.on) {
         const int was = tubed > 1 ? (keep + RR_KEEPS - 1) % RR_KEEPS : keep;        /* with none before it, as if it had been there already */
@@ -568,10 +587,12 @@ static void show(rr_frame *f, const eng_picture *p)
         ps->when = RR_SHOWN;
         ps->refreshes = (uint8_t)scan.over;
         ps->keep = (uint8_t)keep;
-        ps->from_hz = beam == ENG_BEAM_ON ? 0.0f : RR_SCAN_FROM_HZ;
-        u->f[5][0] = (float)(scan.at - 1) / (float)scan.over;
-        u->f[5][1] = (float)scan.at / (float)scan.over;
+        ps->from_hz = RR_SCAN_FROM_HZ;
+        u->f[5][0] = ((float)(scan.at - 1) - scan_part()) / (float)scan.over;
+        u->f[5][1] = ((float)scan.at - scan_part()) / (float)scan.over;
         u->f[3][0] = 1.0f;
+        u->f[3][1] = (float)keep;
+        u->f[3][2] = (float)was;
         F->cmds[F->ncmds - 1].tex[10] = LIGHT_OF(TUBE + 2 * keep);
         d = eng_shader_more(&u);
         u->f[3][0] = 2.0f;
@@ -598,7 +619,7 @@ static void stop(void)
 
 static void start(void)
 {
-    turn = 0;
+    turn = beam_scan = 0;
     steady = getenv("RR_STEADY") != NULL;
     before_at = 0;
     stop();

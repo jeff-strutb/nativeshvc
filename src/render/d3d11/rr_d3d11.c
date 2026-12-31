@@ -1781,7 +1781,7 @@ static int scan_refresh(rr_scan_picture *now, rr_scan_picture *was, float from, 
     ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
     ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &sr);
     for (d = 0; d < now->count; d++) {
-        const rr_uniform u = rr_scan_uniform(now, d, w, h, 0, from, till);
+        const rr_uniform u = rr_scan_uniform(now, was, d, w, h, 0, from, till);
         ID3D11ShaderResourceView *v[SLOTS];
         D3D11_MAPPED_SUBRESOURCE m;
         for (i = 0; i < SLOTS; i++)

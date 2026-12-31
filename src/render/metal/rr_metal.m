@@ -1070,7 +1070,7 @@ static void scan_encode(id<MTLCommandBuffer> cb, id<MTLTexture> to, id<MTLTextur
     if (scan_kept[k].round)
         [e setFragmentTexture:scan_kept[k].round atIndex:2];
     for (d = 0; d < now->count; d++) {
-        rr_uniform u = rr_scan_uniform(now, d, (int)to.width, (int)to.height, 0, from, till);
+        rr_uniform u = rr_scan_uniform(now, was, d, (int)to.width, (int)to.height, 0, from, till);
         [e setVertexBytes:&u length:sizeof u atIndex:0];
         [e setFragmentBytes:&u length:sizeof u atIndex:0];
         [e setVertexBytes:&u length:16 atIndex:1];          /* the frame's words: it reads none */

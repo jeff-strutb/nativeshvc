@@ -1760,7 +1760,7 @@ static int scan_refresh(rr_scan_picture *now, rr_scan_picture *was, float from, 
     ID3D12GraphicsCommandList_SetPipelineState(scan_list, scan_kept[k].pipe[sc_wide]);
     for (d = 0; d < now->count; d++) {
         const int at = slot * RR_SCAN_CMDS + d;
-        rr_uniform u = rr_scan_uniform(now, d, w, h, 0, from, till);
+        rr_uniform u = rr_scan_uniform(now, was, d, w, h, 0, from, till);
         memcpy((char *)scan_ubuf.at + at * 256, &u, sizeof u);
         scan_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(scan_heap, &sh);
         scan_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(scan_heap, &sg);

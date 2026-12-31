@@ -2344,7 +2344,7 @@ static int scan_refresh(rr_scan_picture *now, rr_scan_picture *was, float from, 
     vkCmdSetStencilWriteMask(c, VK_STENCIL_FRONT_AND_BACK, 0);
     for (d = 0; d < now->count; d++) {
         const uint32_t off = (at * RR_SCAN_CMDS + (uint32_t)d) * 256;
-        const rr_uniform u = rr_scan_uniform(now, d, sc_ew, sc_eh, code, from, till);
+        const rr_uniform u = rr_scan_uniform(now, was, d, sc_ew, sc_eh, code, from, till);
         VkImageView v[RR_TEX_SLOTS];
         for (i = 0; i < RR_TEX_SLOTS; i++)
             v[i] = i >= 9 || i < 3 ? none_colour.v : i >= 6 ? none_array.v : none_index.v;

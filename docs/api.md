@@ -163,6 +163,8 @@ void nshvc_screen_set(const nshvc_screen *s);
 typedef enum nshvc_picture_shader { NSHVC_SHADER_NONE, NSHVC_SHADER_CATHODE, NSHVC_SHADERS } nshvc_picture_shader;
 void nshvc_picture_shader_set(nshvc_picture_shader shader);        /* (6.41) */
 const char *nshvc_picture_shader_name(nshvc_picture_shader shader);
+void nshvc_cathode_beam_scan(int on);                             /* (6.44) Cathode's beam, off at first */
+int  nshvc_cathode_beam_offered(void);                            /* (6.44) 1: this display can show it */
 
 typedef struct nshvc_limits {
     uint16_t sprites_per_line;  /* 32 the SNES's; 0 none */
@@ -210,7 +212,7 @@ A scene that stands still from one update to the next isn't worked out again eit
 | `gun` | The beam along each line, worked out once for each line however tall the window is. It gives the light that lands, from a spot as wide as each gun's own current and the amplifiers' 8 MHz make it, and how tall that spot is. It also adds the phosphor's glow from the picture before |
 | `glass` | Light spread inside the faceplate, near and far (about 3% and 1% of the light). A twentieth of the far part is what the front of the glass reflects whole, and it lands no nearer than 1.75 thicknesses of the glass from where it left |
 | `screen` | The lines, each as tall as the beam pass says, plus the slot mask and the glass, at the window's own pixels |
-| `tube` | The same light, worked out once for each picture and kept while the beam scans. `screen` then only decides how much of it each refresh shows (6.41.4) |
+| `tube`, `scan` | With the beam scan on (below), the same light, worked out once for each picture and kept while the beam crosses, and how much of it each refresh shows (6.41.4) |
 
 **Scanlines.** These are Gaussian beams integrated over each window pixel. Each point of a line has the width its own light gives it, gun by gun. The gap between lines is dark up to the middle grays and narrows toward white, but it never closes (6.39.1). Below white, no light is lost, because the line is as much brighter as it is narrower.
 
@@ -240,7 +242,7 @@ Measured in a picture of 2880 rows, an edge takes about 1.1 of a 256-dot line's 
 
 **Bloom** (6.40). It's real light: what a dot gives to it is taken from the dot, and none is added. A gun driven hard has more electrons in its beam than the lens can bring to one spot, so a bright dot flares and a middle tone hardly does. That light, along with what scatters in the powder and the glass, falls off fast. Beside a white block 30 dots wide it's about 2% of white's light two dots away, 0.6% at four and 0.2% at ten.
 
-It lands on the slots like any other light, so you see the phosphor pattern in it. Beyond it there's a fainter ring about ten lines out, from light that meets the front of the glass too flat to leave and comes back. On a display where the beam scans (below), bloom flares as the beam passes and is dark until the next picture. On a slower one it's steady, at the same light.
+It lands on the slots like any other light, so you see the phosphor pattern in it. Beyond it there's a fainter ring about ten lines out, from light that meets the front of the glass too flat to leave and comes back. With the beam scan on (below), bloom flares as the beam passes and is dark until the next picture. Without it, it's steady, at the same light.
 
 **Brightness and color.** Brightness is kept. A flat color from black to near white comes out within 0.5% of its light, and white within 1%. Black is 0.
 
@@ -262,20 +264,27 @@ How far it goes follows what the display can show at that moment, and with no he
 
 Because it's narrow, it leaves most of a letter's strokes alone. It takes no more from a place than stands out there from the dots on both sides, so it doesn't draw faint columns beside a strong edge the way a narrow filter alone does. For the same reason, the outermost few columns of a striped area keep some of their stripes.
 
-**The beam (motion).** If a display shows at least two pictures for each of the tube's, the picture is drawn from the top down over that many refreshes, like a TV's is. You see moving things for less long, so they stay sharp as your eye follows them.
+**The beam scan (motion).** A real tube draws its picture from the top down, and Cathode can do that too. It's a setting, off until a game turns it on (6.44):
+
+```c
+nshvc_cathode_beam_scan(1);                     /* on; 0 is off, the default */
+if (nshvc_cathode_beam_offered()) ...           /* it can run on this display */
+```
+
+With it on, each picture is spread over the display's refreshes. You see moving things for less long, so they stay sharp as your eye follows them. Off, each picture is held steady.
+
+I made it a choice because it can flicker. It runs apart from the game, so a slow game can't disturb it, but it does need the system to show every refresh on time. One late refresh is a flash, and no system promises there won't be any. So leave it to the player: list "Cathode" and "Cathode (Beam Scan)" in your menu, start with the first, and look at `nshvc_cathode_beam_offered` when they pick the second. It says 1 when the display is at 120 Hz or more, and never on phones and tablets, which run at 60. While it says 0 the setting does nothing, so tell the player why and go back to Cathode. My games put up "120hz+ Display Required" in one of their own windows.
+
+Ask again whenever you draw the menu, because the window can move to another display. You don't have to turn the setting off for a slower one. The beam stops by itself with the next refresh, and it's back when the window is.
 
 Each point gives exactly the light it would have had, in one burst no brighter than the window's white (twice that at most in HDR). All three guns' bursts are the same length, so brightness and hue stay put. A dim point's burst is short. In SDR full white never goes out, so the brightest things gain the least. The method follows the CRT beam simulator by Mark Rejhon (Blur Busters) and Timothy Lottes (blurbusters.com/crt). The code is this engine's own.
 
 - It takes a whole number of refreshes to a crossing, because a fraction would pulse: 2 at 120, 144 and 165 Hz, and 4 at 240. A game under 50 updates a second has each picture drawn more than once.
-- When the game starts, the engine finds out once whether the computer can do it. The display has to be at 120 Hz or more, and the GPU has to draw Cathode's most expensive picture, at the display's full size, inside a 120th of a second three times in a row. You don't see any of it. It takes half a second at the most, and nothing at all on a slower display.
-- The answer stands for as long as the game runs. The engine never watches how the game is doing. The one thing that turns the beam off later is the display itself: move the window to one under 120 Hz and it's gone with the next refresh, and it's back when you move it back.
-- Players can overrule the test in `settings.txt` (section 8), which has `beam=auto`, `on` or `off`. It isn't meant for your settings menu.
-- The beam doesn't wait for the game. It runs on its own thread, at every refresh, from the last picture the GPU finished. If a picture is late, the one before it gets another whole crossing. You'd see something move a moment late, but the light stays the same, so a slow game can't make it flash. To make room, the screen has one more picture waiting than it would without the beam, which is one refresh of extra lag.
-- Phones and tablets don't have it, because they run at 60. Everything else in Cathode is the same there.
-- The rate is the one the system gives for the display. On a Mac with ProMotion it's the most the display can do, or 60 in Low Power Mode. Linux needs RandR (`libXrandr`), and without it the beam is off.
+- The beam doesn't wait for the game. It runs on its own thread, at every refresh, from the last picture the GPU finished. If a picture is late, the one before it gets another whole crossing. You'd see something move a moment late, but the light stays the same. To make room, the screen has one more picture waiting than it would without the beam, which is one refresh of extra lag.
+- The rate is the one the system gives for the display. On a Mac with ProMotion it's the most the display can do, or 60 in Low Power Mode. Linux needs RandR (`libXrandr`), and without it the beam isn't offered.
 - The beam goes ahead of the game's own drawing on the GPU. Direct3D 12 has a queue for work that comes first, and on Metal it has a queue to itself. Direct3D 11 and Vulkan have no such thing, so there each picture is sent a pass at a time, with at most two waiting. The beam is never behind more than that.
 - A game that draws in between its updates with `between` shows one of those pictures for each crossing.
-- A 60 Hz tube flickers a little, and so does this. If the system itself misses a refresh, the beam carries on from where it was, so nothing goes unlit. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
+- A 60 Hz tube flickers a little, and so does this. The start of the crossing moves on by a refresh about every 16 seconds, so an LCD isn't driven unevenly and left with a ghost.
 - `nshvc_picture_read` gives the steady picture. While the beam is crossing, that's the picture the crossing began with.
 
 **What's documented and what's estimated.** The forms are documented physics: a spot that's close to Gaussian and grows with beam current, light trapped in the faceplate, and red (europium) phosphor that decays slower than the sulfide green and blue. The numbers are estimates for a large, well kept consumer slot-mask set, tuned by eye and by the checks below. None of them was measured from a TV, Toshiba's or anyone's. How much stronger the mask is in HDR is an estimate too, and I haven't judged it on an HDR display yet.
@@ -294,6 +303,8 @@ RR_SIZE=1371x893 tests/crt_check --headless --updates 9
 RR_SIZE=1371x893 tests/crt_look --headless --updates 126
 RR_SIZE=1371x893 RR_HDR=2.2 tests/crt_look --headless --updates 126
 RR_SIZE=1371x893 RR_SCAN=4 tests/crt_scan --headless --updates 40
+RR_SIZE=1371x893 RR_SCAN=1 RR_DRAWS=2 tests/crt_headroom --headless --updates 60
+RR_SIZE=1371x893 RR_SCAN=2 RR_SCAN_PART=0.3 tests/crt_headroom --headless --updates 100
 RR_SIZE=1371x893 tests/crt_scroll --headless --updates 140
 RR_SIZE=1371x893 tests/crt_surge --headless --updates 130
 RR_SIZE=1371x893 tests/crt_twice --headless --updates 60
@@ -305,7 +316,8 @@ RR_SIZE=1371x893 tests/crt_paused --headless --updates 30
 
 - `crt_check` checks the energy, the edges, the interlaced path and the unfiltered one. It doesn't know about `RR_HDR`.
 - `crt_look` checks tones and primaries, 56 colors flat and in small squares against what was asked for, evenness, the halo, the decay of red and green, the two fields and the picture's shape. It also checks dithering against a letter's stroke and against writing at two columns to a dot (an overlay's, a hires row's, finer tiles'). `RR_SAY=1` prints its numbers.
-- `crt_scan` adds up the refreshes of a crossing and holds every pixel's light and hue to the steady picture's. Then it changes the picture and checks that what the beam hasn't reached yet still shows the old one. `RR_SCAN=N` draws each picture as one of N refreshes.
+- `crt_scan` adds up the refreshes of a crossing and holds every pixel's light and hue to the steady picture's. Then it changes the picture and checks that what the beam hasn't reached yet still shows the old one. `RR_SCAN=N` draws each picture as one of N refreshes. It also checks that a point's burst is the same wherever it is on the screen. `RR_SCAN_PART=0.3` starts the crossings that far into a refresh.
+- `crt_headroom` changes how much brighter than white the display can go, and checks that no part of a still picture gets brighter or darker for it. The first line above does that to the steady picture, between two refreshes of one update. The second does it to the beam.
 - `crt_scroll` holds a stroke's light and place to those on a whole dot, at eleven fractions of a dot in both directions.
 - `crt_surge` checks that a picture that's suddenly brighter swells by the right amount, and that a held or settled picture doesn't swell at all. The others run without the surge (`RR_STEADY=1`, for tests).
 - `crt_twice` draws every update three times and checks that the picture stays the same to the bit, however much moves from one update to the next, and that a draw that does change something still shows it. `RR_DRAWS=N` draws each update N times with no window.
@@ -1059,11 +1071,6 @@ changed. If a copy fails, the marker isn't written and the next start tries agai
 **`PORT_SAVEDIR`**, where a host has it, names the save folder outright and wins over all of this. Nothing is chosen, carried
 over or reported.
 
-**`settings.txt`** (6.43) is in the same folder on macOS, Windows and Linux. The engine writes it the first time the game
-starts and never changes it after that. It's for settings a player changes by hand in a text editor, and there's one so far:
-`beam=auto` lets the engine decide whether Cathode's beam can run (section 3.1), `beam=on` skips the test and `beam=off` leaves
-the beam out. Turned on, it still needs a display that refreshes fast enough. The game reads it when it starts.
-
 **If you package a game**, keep its save folder when you replace a build. That's `save` beside the program on Windows and
 Linux, and `<id>-save` beside the `.app` on macOS. A rebuild or update that clears the output folder deletes the player's
 records. Ship the game without that folder, since it's made on the first start, and never ship one with your own saves in it.
@@ -1153,7 +1160,7 @@ Two environment variables help here:
 
 ## 11. Stability rules
 
-`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.43.2.
+`NSHVC_VERSION_MAJOR`, `_MINOR` and `_PATCH` say which version a build is. This version is 6.44.0.
 
 - **Major (7.0):** the only release that may change or remove anything a game uses.
 - **Minor (6.1):** may only add calls, settings, or fields at the end of a struct that a zeroed struct leaves off. A 6.0 game
@@ -1168,6 +1175,11 @@ Everything added since 6.0 is off or unchanged until you use it, so a game that 
 a version did change something for every game, its entry says so. Entries marked "no API change" only touch the engine.
 Before 6.41, Cathode was called the display filter.
 
+- 6.44.0: Cathode's beam scan is a setting now, `nshvc_cathode_beam_scan`, and it's off until your game turns it on. Before,
+  it came on by itself on any computer that could do it. `nshvc_cathode_beam_offered` says whether the display can show it, so
+  your menu can tell the player when it can't. This version also fixes two ways it flickered on MacBook Pros: the picture before was
+  lit wrong whenever the display changed how bright it could go, and a slow band crept up the screen. The test at launch is gone,
+  and so is `settings.txt`: the engine no longer writes or reads it, and one that's already there does nothing.
 - 6.43.2: Meant to fix sprites that were cut off, missing or flickering on some Intel GPUs, outside the top left quarter of the
   picture, whenever anything in it lay between dots. Since 6.42.2 those pictures were drawn through a viewport twice the size of their
   target, and going by reports from Intel's own forum, their driver cuts that down as soon as a draw uses the stencil, which only sprites

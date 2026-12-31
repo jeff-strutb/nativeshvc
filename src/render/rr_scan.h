@@ -234,13 +234,15 @@ static inline void rr_scan_still(rr_uniform *u, const rr_pass *ps)
 static inline uint32_t rr_scan_rest_ms(void) { return (uint32_t)(1000.0 / RR_SCAN_FROM_HZ); }
 
 /* a draw's block for this refresh, in a window of ow x oh; code: the orientation's (rr.h f[0]) */
-static inline rr_uniform rr_scan_uniform(const rr_scan_picture *now, int draw, int ow, int oh, int code, float from, float till)
+static inline rr_uniform rr_scan_uniform(const rr_scan_picture *now, const rr_scan_picture *was, int draw, int ow, int oh, int code, float from, float till)
 {
     rr_uniform u = now->uniforms[draw];
     u.f[0][0] = (float)ow;
     u.f[0][1] = (float)oh;
     u.f[0][2] = 1.0f;
     u.f[0][3] = (float)code;
+    u.f[3][1] = (float)(now - rr_scan.keep);
+    u.f[3][2] = (float)(was - rr_scan.keep);
     u.f[5][0] = from;
     u.f[5][1] = till;
     rr_place(&u, &now->cmds[draw], now->aspect, ow, oh, code, now->glow);

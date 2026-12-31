@@ -96,6 +96,7 @@
  *                 white, and dimmed N times so that a read holds all of it; a window ignores it
  *   RR_SCAN=N     with no window: Cathode's beam takes N pictures to cross the screen, as on
  *                 a display that shows N to one of the tube's, and a read holds each; a window ignores it
+ *   RR_SCAN_PART=P  with RR_SCAN: the crossings begin that part of a refresh, 0 to 1, after one does
  *   RR_STEADY=1   Cathode's picture does not swell when it is suddenly brighter, for tests that compare
  *                 pictures; read once, at nshvc_run
  */
