@@ -7,7 +7,7 @@
 - There's one header, `nshvc/nshvc.h`. It's C11 with no platform types, and everything in it starts with `nshvc_`.
 - The API uses the SNES's own units wherever a value defines how something looks or sounds: 15-bit color, its tile formats, its pitch and envelope scales, its 8-bit volumes. That way a converted game's numbers carry straight across. Where the SNES had a limit, such as screen size, sprite count or sample memory, the API takes a wider type and the limit becomes a setting.
 - There are no addresses, registers, ports or clock. You work with objects you create, and you hold them by handles such as `nshvc_tiles` and `nshvc_map`. Positions are in pixels. Time is the update count and real time.
-- If you use the API wrong, the engine reports it and names the call and the bad value. A debug build ends the run there. A release build reports it once and ignores the call.
+- If you use the API wrong, the engine reports it and names the call and the bad value. A debug build ends the run there. A release build reports it once and ignores the call. Reports go to stderr: on Windows that's `log.txt` in the save folder, and on Android the system's log, under the tag `nativeshvc`.
 
 ## 1. The game and the loop
 
